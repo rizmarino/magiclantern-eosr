@@ -34,10 +34,16 @@
 #define SR_TGW      20
 #define SR_NSNAP    48
 #define SR_NBUF     (SR_NLV + 1)        /* LV lists + still list */
+/* v5.27 (HFR probe, read-only): extra Mem1Path words (+0x1c h18, +0x20/+0x24 alt size, +0x28 size source, +0x58 MEM1
+ * address), the raw tap flag and Canon's RECORDING state, so one Watch shows the SAP size / alt size / buffer in
+ * Canon's HFR standby and during Canon's own REC. Same reads as tall4k/rawlv already do; no writes. */
+#define SR_M1X      6
+static const uint16_t sr_m1x_off[SR_M1X] = { 0x1c, 0x20, 0x24, 0x28, 0x58, 0 };
 #define SR_VOLAT    3                   /* v4.59: a register that changed this often stops triggering snapshots */
 
 struct sr_snap {
     uint32_t ms, mode, m1w, m1h, m1w18, lvbase, stbase;
+    uint32_t m1x[SR_M1X], rec;          /* v5.27 HFR probe: Mem1Path +1c/+20/+24/+28/+58, tap flag 0x1311C+4; RECORDING */
     uint32_t sd[SR_SDW], tg[SR_TGW];
     uint32_t lv[SR_NLV][SR_LVW];
     uint32_t st[SR_STW];
@@ -66,6 +72,13 @@ static uint32_t sr_read(struct sr_snap *s)
     s->m1h = *(volatile uint32_t *)(SR_M1P + 0x14);
     s->m1w18 = *(volatile uint32_t *)(SR_M1P + 0x18);
     h = sr_fnv(h, s->mode); h = sr_fnv(h, s->m1w); h = sr_fnv(h, s->m1h);
+    for (int i = 0; i < SR_M1X; i++)
+    {
+        s->m1x[i] = sr_m1x_off[i] ? *(volatile uint32_t *)(SR_M1P + sr_m1x_off[i]) : *(volatile uint32_t *)(0x1311C + 4);
+        h = sr_fnv(h, s->m1x[i]);
+    }
+    s->rec = RECORDING ? 1 : 0;
+    h = sr_fnv(h, s->rec);
     for (int i = 0; i < SR_SDW; i++) s->sd[i] = *(volatile uint32_t *)(SR_SDRV + i * 4);
     for (int i = 0; i < SR_TGW; i++) s->tg[i] = *(volatile uint32_t *)(SR_TG + i * 4);
     for (int i = 0x70 / 4; i <= 0x80 / 4; i++) h = sr_fnv(h, s->sd[i]);    /* fps slot + line timing only */
@@ -114,6 +127,8 @@ static const uint32_t *sr_list(const struct sr_snap *s, int b, int *n)
 static int sr_worthy(const struct sr_snap *ref, const struct sr_snap *cur)
 {
     if (ref->mode != cur->mode || ref->m1w != cur->m1w || ref->m1h != cur->m1h || ref->m1w18 != cur->m1w18) return 1;
+    if (ref->rec != cur->rec) return 1;
+    for (int i = 0; i < SR_M1X; i++) if (ref->m1x[i] != cur->m1x[i]) return 1;
     for (int i = 0x70 / 4; i <= 0x80 / 4; i++) if (ref->sd[i] != cur->sd[i]) return 1;
     int worthy = 0;
     for (int b = 0; b < SR_NBUF; b++)
@@ -197,7 +212,7 @@ static int sr_save(void)
     sr_f = FIO_CreateFileOrAppend(SR_LOG);
     if (!sr_f) return -2;
     int n = sr_n;
-    sr_printf("=== sensreg v4.59 save at %d ms: %d snapshots (%d lost), %d polls (%d volatile-only), bad pointers %d\n",
+    sr_printf("=== sensreg v5.27 save at %d ms: %d snapshots (%d lost), %d polls (%d volatile-only), bad pointers %d\n",
               (int)get_ms_clock(), n, sr_lost, sr_polls, sr_quiet, sr_bad_ptr);
     if (sr_cnt)
     {
@@ -219,6 +234,8 @@ static int sr_save(void)
                   sr_saved_total + k, (int)s->ms, (int)s->mode, (int)s->m1w, (int)s->m1h, (int)s->m1w18,
                   (int)s->sd[0x70 / 4], (int)s->sd[0x78 / 4], (int)s->sd[0x7c / 4], (int)s->sd[0x80 / 4],
                   (int)s->lvbase, (int)s->stbase);
+        sr_printf("  v5.27: REC %d, m1 +1c %d +20 %d +24 %d +28 %x +58 addr %x, tap flag %d\n", (int)s->rec,
+                  (int)s->m1x[0], (int)s->m1x[1], (int)s->m1x[2], (int)s->m1x[3], (int)s->m1x[4], (int)s->m1x[5]);
         sr_words("sdrv cfd4", s->sd, SR_SDW, 0);
         sr_words("tg 5825c", s->tg, SR_TGW, 0);
         for (int b = 0; b < SR_NLV; b++)
