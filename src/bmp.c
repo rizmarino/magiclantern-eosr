@@ -308,6 +308,12 @@ void refresh_yuv_from_rgb(void)
     uint64_t r_t0 = get_us_clock();
     int r_menu_opaque_pass = 0;
 #endif
+#if defined(CONFIG_R) && !defined(CONFIG_INSTALLER)
+    /* M-Film eosr.3: cleared here, before the layer is read, not after the pass: a request made while a pass ran
+     * (a draw that finished mid-pass) was wiped at its end, and the rows drawn after the pass had read them stayed
+     * stale until something else asked for a refresh (stale bands on the M-Film shelf, camera 2026-11-28) */
+    ml_refresh_display_needed = 0;
+#endif
     // get our indexed buffer, convert into our real rgb buffer
     uint8_t *b = bmp_vram_indexed;
     uint32_t *rgb_data = NULL;
@@ -327,7 +333,9 @@ void refresh_yuv_from_rgb(void)
     /* v4.5: the ML menu (and games/tools drawn over it) used the full conversion on every refresh: 518k pixels,
      * ~100-400 ms each, so Arkanoid ran at a few fps (user). The changed-pixels path serves the menu too now, with
      * transparent pixels drawn opaque black (v4.4). */
-    const int r_menu_up = gui_menu_shown();
+    /* M-Film: its pages own the whole layer like the ML menu does (Canon's mode-104 dialog is behind it), so draw
+     * them opaque too: transparent pixels and the layer outside 720x480 black, not the dialog showing through */
+    const int r_menu_up = gui_menu_shown() || r_ext_palette;
     if (r_menu_up) r_menu_opaque_pass = 1;
     /* v4.29: always this path on the R. The other one (no overlays running) skips transparent pixels - upstream's
      * "limited alpha" for a layer shared with Canon - so an erase to COLOR_EMPTY (NotifyBox timeout, status line)
@@ -413,7 +421,7 @@ void refresh_yuv_from_rgb(void)
     { uint32_t c = (uint32_t)(r_t1 - r_t0); if (c > r_conv_us_max) r_conv_us_max = c; }
     /* v4.4: the menu closed while this pass painted transparent pixels black: menu_close's clrscr may already have
      * run, and later passes skip transparent pixels, so the black would stay over live view. Clear and redo. */
-    if (r_menu_opaque_pass && !gui_menu_shown())
+    if (r_menu_opaque_pass && !(gui_menu_shown() || r_ext_palette))
     {
         rgba_buffer_clear();
         ml_refresh_display_needed = 1;
@@ -431,7 +439,9 @@ void refresh_yuv_from_rgb(void)
 #if defined(CONFIG_R) && !defined(CONFIG_INSTALLER)
     { uint32_t x = (uint32_t)(get_us_clock() - r_t1); if (x > r_ximr_us_max) r_ximr_us_max = x; }
 #endif
+#if !(defined(CONFIG_R) && !defined(CONFIG_INSTALLER))
     ml_refresh_display_needed = 0;
+#endif
 }
 
 void rgba_buffer_clear()
