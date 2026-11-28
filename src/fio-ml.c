@@ -414,6 +414,71 @@ int FIO_RemoveFile(const char * filename)
     return _FIO_RemoveFile(new_filename);
 }
 
+#ifdef FIO_FINDFILE_TABLE
+/* Canon's FirstEnt files every FindFirst result in m_findFile (FIO_FINDFILE_SLOTS slots), its odd error code too
+ * when the folder isn't there, and only FindClose empties a slot, which refuses odd handles (as ML does not close
+ * a failed listing). So each failed FindFirst keeps a slot until power-off. With all of them taken, a listing that
+ * works gets none ("setFindFile Over Size"): FindNext and FindClose can't find its drive (getStorageID), so it
+ * stops after the first name and its directory is never closed; after a few of those no folder lists at all
+ * (EOS R, M-Film eosr.10 .. eosr.21: shooting and developing needed a power cycle between them). The table is read
+ * only by FindNext and FindClose, both after refusing an odd handle, so an odd slot is dead: emptied here before
+ * and after every FindFirst. One aligned word store per slot, and only of a slot no other code will write: FirstEnt
+ * takes empty slots only, FindClose clears its own even handle's. */
+static int fio_findfile_sweep = 1;
+static int findfile_emptied = 0;
+
+void fio_findfile_sweep_set(int on)
+{
+    fio_findfile_sweep = on;
+}
+
+static int findfile_table_ok(void)
+{
+    return *(volatile uint32_t *) FIO_FINDFILE_TABLE_LIT == FIO_FINDFILE_TABLE;
+}
+
+static void findfile_empty_dead(void)
+{
+    if (!fio_findfile_sweep || !findfile_table_ok()) return;
+    volatile uint32_t *t = (volatile uint32_t *) FIO_FINDFILE_TABLE;
+    for (int i = 0; i < FIO_FINDFILE_SLOTS; i++)
+    {
+        if (t[2 * i] & 1)
+        {
+            t[2 * i] = 0;
+            findfile_emptied++;
+        }
+    }
+}
+
+/* -1: no table on this camera / firmware; else 0, with the slots held by dead (failed) and live listings, and the
+ * dead ones emptied since boot */
+int fio_findfile_stats(int *dead, int *live, int *emptied)
+{
+    *dead = *live = 0;
+    *emptied = findfile_emptied;
+    if (!findfile_table_ok()) return -1;
+    volatile uint32_t *t = (volatile uint32_t *) FIO_FINDFILE_TABLE;
+    for (int i = 0; i < FIO_FINDFILE_SLOTS; i++)
+    {
+        uint32_t h = t[2 * i];
+        if (h & 1) (*dead)++;
+        else if (h) (*live)++;
+    }
+    return 0;
+}
+#else
+void fio_findfile_sweep_set(int on)
+{
+}
+
+int fio_findfile_stats(int *dead, int *live, int *emptied)
+{
+    *dead = *live = *emptied = 0;
+    return -1;
+}
+#endif
+
 struct fio_dirent * _FIO_FindFirstEx(const char * dirname, struct fio_file * file);
 struct fio_dirent * FIO_FindFirstEx(const char * dirname, struct fio_file * file)
 {
@@ -424,7 +489,14 @@ struct fio_dirent * FIO_FindFirstEx(const char * dirname, struct fio_file * file
     }
 
     fixup_filename(new_dirname, dirname, sizeof(new_dirname));
+#ifdef FIO_FINDFILE_TABLE
+    findfile_empty_dead();
+    struct fio_dirent * d = _FIO_FindFirstEx(new_dirname, file);
+    if (IS_ERROR(d)) findfile_empty_dead();
+    return d;
+#else
     return _FIO_FindFirstEx(new_dirname, file);
+#endif
 }
 
 // This func allows a module to get the cam to alloc space,
