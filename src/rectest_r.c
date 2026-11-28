@@ -83,9 +83,11 @@ static void  (*const EdmacReset)(int port)                      = (void *)0xE053
 #define RT_CHUNK_TGT  (16 * 1024 * 1024)
 #define RT_SPLIT      0x7F000000u       /* new part file before ~2.1 GB */
 #define RT_MAXFR      3000
+#define RT_MAXFR_HFR  7200              /* v5.29: 60 s at 119.88 (57.6 KB, fio_malloc'd per HFR clip) */
+static int rt_maxfr = RT_MAXFR, fl_fio;
 #define RT_MAXW       1024
 #define RT_MAXTL      480               /* 250 ms timeline samples */
-#define RT_MAXIRQ     96
+#define RT_MAXIRQ     160               /* v5.29: was 96 (0.8 s of the survey at 119.88 fps); malloc'd once */
 #define RT_NSMP       1000              /* survey: 1 ms samples */
 #define RT_LOGLEN     0x10000
 #define RT_TIMEOUT    500               /* ms per DMA wait */
@@ -118,7 +120,7 @@ static const uint16_t rt_crop_wh[][2] = { { 1920, 1080 }, { 1920, 960 }, { 1920,
  * turns the clip into a standard uncompressed MLV. No audio and no pre-record with it yet. */
 static CONFIG_INT("r.rawrec.crx", rr_crx, 0);
 static CONFIG_INT("r.rawrec.crxsrc", rr_crx_src, 0);
-static CONFIG_INT("r.rawrec.xsplit", rr_xsplit, 1);   /* v4.32: Direct copy-out on HPCopy + EDMAC (v4.31) or HPCopy only; v4.48: 2 = pipelined */    /* v4.28: 0 copy, 1 direct, 2 direct + RAWC verify frames */
+static CONFIG_INT("r.rawrec.xsplit", rr_xsplit, 1);   /* v4.32: Direct copy-out on HPCopy + EDMAC (v4.31) or HPCopy only; v4.48: 2 = pipelined */    /* v4.28: 0 copy, 1 direct, 2 direct + RAWV verify frames */
 #define RT_CROP_FULL 3
 static const int rt_dur_s[] = { 10, 20, 40 };
 static const char *rt_sync_name[] = { "auto", "IRQ", "timer" };
@@ -192,6 +194,54 @@ static volatile uint32_t rr_t0_ms;
 static int rt_runs = 0;
 static int rt_run_id;
 static char rt_last[80] = "";
+#define RT_VER "v5.29"                  /* build of the recorder, printed in the run / clip lines */
+
+/* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
+ * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
+ * Mem1Path +0x1c 922 rows with alt size +0x20/+0x24 = 2304x786 and +0x28 = 1, 59.94 / 50 fps. Only while Canon itself
+ * records: m_SensorMode 9, slot 10 (119.88) / 11 (100), +0x1c 786, alt fields 0, MEM1 2304x786 at the usual buffer.
+ * ML's RECORDING reads 0 there, so Canon's REC is detected from mode + slot. With Movie > RAW video (R) > HFR with Canon
+ * REC ON, a REC press in HFR standby goes through to Canon and arms the recorder; it starts once mode 9 + slot 10/11 +
+ * 786 rows have been stable for RR_HFR_SETTLE_MS (pack unit set only then: Canon's 8->9 rebuild rewrites +0x18), and
+ * stops when Canon leaves mode 9 (REC stopped, card full, 7:29 limit). Canon re-registers the port-3 CBR at each switch:
+ * the hook is re-installed over Canon's own CBR (hfrprobe_r.c). Lossless 10-bit, Direct source only (data rate). */
+#ifndef RT_HOST
+#define RR_SMODE() MEM(0xef24 + 0xc)    /* m_SensorMode */
+#define RR_SLOT()  MEM(0xcfd4 + 0x70)   /* SensorDrive fps slot */
+#define RR_HD()    MEM(0xcfd4 + 0x78)   /* SensorDrive HD (line time) */
+#endif
+#define RR_HFR_W         2304
+#define RR_HFR_H         786
+#define RR_HFR_HSTBY     922            /* standby (59.94 / 50) rows */
+#define RR_HFR_SETTLE_MS 250
+#define RR_HFR_WAIT_MS   6000           /* REC press -> Canon in mode 9 */
+#define RR_OB_TOP_HFR    24             /* HFR 2304x786 top OB rows: ROM readout record 0xE1C759EC says 24 (FHD's said 24,
+                                         * 22 measured): check on the first clip (the MLV keeps rows 0..785) */
+#define RR_HFR_PADR      16             /* right-edge columns that read ~2060 sd 6-10 in HFR (pad/dark?): outside the active area */
+static CONFIG_INT("r.rawrec.hfr", rr_hfr_on, 1);   /* Movie > RAW video (R) > HFR with Canon REC */
+static volatile int rr_hfr_req;         /* the REC press that started rr_task came in HFR standby */
+static volatile int rr_hfr_wait;        /* armed, waiting for Canon's REC (status line) */
+static int c_hfr, c_hfr_slot;           /* this clip is an HFR clip; its slot (10/11) */
+static volatile int rr_hfr_exit;        /* why the HFR capture stopped (rr_hfr_tick) */
+static volatile uint32_t rr_hfr_rehooks, rr_hfr_reflex, rr_hfr_exit_t, rr_hfr_exit_w18, rr_hfr_exit_f2, rr_hfr_exit_m;
+static int rr_hfr_slot_ok(uint32_t s) { return s == 10 || s == 11; }
+static int rr_hfr_rec_now(void) { return RR_SMODE() == 9 && rr_hfr_slot_ok(RR_SLOT()) && MEM(0x133CC + 0x1c) == RR_HFR_H; }
+/* HFR standby (Canon's HFR movie mode on, not recording): mode 8, slot 0/1, alt size 2304x786 selected */
+static int rr_hfr_standby_now(void)
+{
+    return RR_SMODE() == 8 && RR_SLOT() <= 1 && MEM(0x133CC + 0x28) == 1 && MEM(0x133CC + 0x20) == RR_HFR_W &&
+           MEM(0x133CC + 0x24) == RR_HFR_H;
+}
+/* card breadcrumbs for the HFR steps (file closed per line: survives a battery pull) */
+static void rr_hfr_bc(const char *fmt, ...)
+{
+    char b[200];
+    va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    FILE *f = FIO_CreateFileOrAppend("ML/LOGS/HFRREC.TXT");
+    if (f) { FIO_WriteFile(f, b, MIN(n, (int)sizeof(b) - 1)); FIO_CloseFile(f); }
+}
 
 /* ---- log ---- */
 static char *rt_logbuf;
@@ -614,6 +664,13 @@ static void rt_survey(void)
     k = 0;
     for (int i = 1; i < nb; i++) tmp[k++] = d20(bt[i], bt[i - 1]);
     sv_est = median_u32(tmp, k);
+    uint32_t est_med = sv_est;
+    if (sv_est && sv_est < 12000 && k >= 10)   /* v5.29: 1 ms samples make an 8.34 ms period 8 or 9 ms: median 8.0, use the mean */
+    {
+        uint64_t sum = 0; int ok = 1;
+        for (int i = 0; i < k; i++) { sum += tmp[i]; if (tmp[i] < sv_est / 2 || tmp[i] > sv_est * 3 / 2) ok = 0; }
+        if (ok) sv_est = (uint32_t)(sum / k);
+    }
     k = 0;                              /* readout: top change -> following bottom change */
     for (int i = 0; i < nb; i++)
     {
@@ -653,6 +710,19 @@ static void rt_survey(void)
     if (sv_readout && r_bot > r_top + 64 && m1_h > pm && r_bot < m1_h - pm)
         lim += (uint32_t)((uint64_t)(m1_h - pm - r_bot) * sv_readout / (r_bot - r_top));
     lim = MIN(lim, 20000);
+    /* v5.29: HFR (period < 12 ms): 119.88 has only ~1.2 ms between the frame-end IRQ and the next top row (vertical blank,
+     * ROM SensorDrive slot 10), 100 fps ~2.9 ms. The fixed "no top change within 1 ms" and "bottom change < 8 ms" tests
+     * were set for 24-30p; scale them with the measured period / blank (blank from the readout over the whole frame). */
+    uint32_t ntmin = 1000;
+    if (sv_est && sv_est < 12000)
+    {
+        uint32_t full = sv_readout && r_bot > r_top ? (uint32_t)((uint64_t)sv_readout * m1_h / (r_bot - r_top)) : 0;
+        uint32_t blank = full && sv_est > full ? sv_est - full : 0;
+        ntmin = MAX(300, MIN(1000, blank / 2));
+        lim = MIN(lim, sv_est / 2);
+        rt_printf("v5.29 survey: period %d us (median %d) < 12 ms: readout over the frame ~%d us, blank ~%d us -> top-row test %d us, "
+                  "bottom-row test %d us\n", sv_est, est_med, full, blank, ntmin, lim);
+    }
     if (nb)
         for (int i = 0; i < ni; i++)
         {
@@ -661,7 +731,7 @@ static void rt_survey(void)
             for (int j = 0; j < nt; j++) { uint32_t d = d20(tt[j], irq_log[i].t); if (d < nt_) nt_ = d; }
             if (ab > 500000) continue;      /* no sample coverage around this IRQ */
             sv_irq_chk++;
-            if (ab < lim && nt_ > 1000) sv_irq_settled++;
+            if (ab < lim && nt_ > ntmin) sv_irq_settled++;
         }
     rt_printf("survey: %d bottom-row changes, period %d us; readout (top->bottom crop row) %d us\n", nb, sv_est, sv_readout);
     rt_printf("survey: IRQ period %d us, %d of %d IRQ intervals had a new bottom row; IRQ %d us after the bottom-row "
@@ -716,7 +786,7 @@ static int c_crx;                       /* v4.25: lossless CRX clip */
 static uint32_t c_rb, c_ch;
 static uint32_t slot_pre, slot_null, c_x0, c_y0, c_cw, mlv_fps_nom, mlv_fps_den;
 static uint64_t mlv_guid;
-static uint32_t pk_orig[5], pk_w0;
+static uint32_t pk_orig[5], pk_w0, pk_wset;
 static uint8_t *mlv_hdr;                /* RT_HDR_BYTES, malloc'd per MLV run */
 
 /* v17: EDMAC copy self-test with the run's exact geometry: source pitch, crop byte offset, bytes per row and
@@ -792,6 +862,7 @@ static int rt_pack_apply(int bpp, int ml_order)
     MEM(RT_PATH + 0x64 + 12) = ml_order ? 0 : 1;
     sei(old);
     pk_applied = 1;
+    pk_wset = wset;                                 /* v5.29: HFR exit reflex (rr_hfr_tick) */
     msleep(300);
     rt_printf("pack cfg: f2=%d f3=%d, width field %d -> %d (port-3 line %d bytes); unit reg %08x\n", f2,
               ml_order ? 0 : 1, pk_w0, wset, (wset * 14) >> 3, MEM(0xD0422224u));
@@ -818,10 +889,46 @@ static void rt_pack_restore(void)
     rt_printf("pack cfg restored: width field %d, unit reg %08x\n", MEM(RT_PATH + 0x18), MEM(0xD0422224u));
 }
 
+/* v5.29 HFR, capture task, every frame / 20 ms timeout. 0 = keep recording, else why the clip ends:
+ * 1 Canon left mode 9, 2 slot left 10/11, 3 Canon rewrote the width field (path rebuild), 4 +0x1c not 786.
+ * Reflex (as tall4k's): once Canon has written its own width into +0x18 while our 10-bit depth is set, put Canon's
+ * 14-bit depth back at once, so the port-3 line length and depth agree again (a 14-bit line at 922 rows is 3.7 MB, far
+ * inside the 16 MB MEM1 buffer, so the mismatch can't overrun; it is logged). Also re-hooks the frame-end IRQ when
+ * Canon re-registered its own port-3 CBR (only over Canon's CBR, as hfrprobe_r.c). No logging here (not task-safe). */
+static int rr_hfr_tick(void)
+{
+    uint32_t w18 = MEM(RT_PATH + 0x18), f2 = MEM(RT_PATH + 0x64 + 8);
+    uint32_t m = RR_SMODE(), sl = RR_SLOT(), h1c = MEM(RT_PATH + 0x1c);
+    int e = m != 9 ? 1 : !rr_hfr_slot_ok(sl) ? 2 : h1c != RR_HFR_H ? 4 : 0;
+    if (pk_applied == 1 && f2 != pk_orig[2] && w18 != pk_wset)
+    {
+        uint32_t o = cli();
+        MEM(RT_PATH + 0x64 + 8) = pk_orig[2];
+        MEM(RT_PATH + 0x64 + 12) = pk_orig[3];
+        sei(o);
+        rr_hfr_reflex++;
+        if (!e) e = 3;
+    }
+    if (e)
+    {
+        rr_hfr_exit_t = rt_us(); rr_hfr_exit_w18 = w18; rr_hfr_exit_f2 = f2;
+        rr_hfr_exit_m = (m & 0xff) | (sl & 0xff) << 8 | h1c << 16;
+        return e;
+    }
+    uint32_t ent = EDMAC_CBR_TABLE + M1_PORT * 8;
+    if (hook_on && MEM(ent) == M1_CBR_CANON && MEM(RT_PATH + 0x50) == 1)
+    {
+        RT_DMB();
+        MEM(ent) = (uint32_t)&rt_m1_isr;
+        rr_hfr_rehooks++;
+    }
+    return 0;
+}
+
 static void rt_fps_of(uint32_t period_us, uint32_t *nom, uint32_t *den)
 {
     static const uint32_t c[][2] = { { 24000, 1001 }, { 24000, 1000 }, { 25000, 1000 }, { 30000, 1001 }, { 30000, 1000 },
-                                     { 50000, 1000 }, { 60000, 1001 } };
+                                     { 50000, 1000 }, { 60000, 1001 }, { 100000, 1000 }, { 120000, 1001 } };   /* v5.29: HFR */
     *nom = period_us ? (uint32_t)(1000000000ULL / period_us) : 30000; *den = 1000;
     for (int i = 0; i < COUNT(c); i++)
     {
@@ -856,6 +963,7 @@ static void rt_mlv_build_hdr(int file_num, uint32_t vframes)
     uint32_t ax = 0, ay = 0, obl = 0, obt = 0;
     if (m1_w == 2304 && m1_h == 1290) { obl = RT_OB_LEFT; obt = RT_OB_TOP; }
     if (rt_m1_4k(m1_w, m1_h)) { obl = 144; obt = 46; }   /* v17.1: 4K movie MEM1, measured on v17 RT00 (black 2049 @14-bit) */
+    if (c_hfr && m1_w == RR_HFR_W && m1_h == RR_HFR_H) { obl = RT_OB_LEFT; obt = RR_OB_TOP_HFR; }   /* v5.29 HFR 2304x786 */
     if (c_x0 < obl) ax = obl - c_x0;
     if (c_y0 < obt) ay = obt - c_y0;
     uint32_t ay2 = c_ch;
@@ -878,6 +986,9 @@ static void rt_mlv_build_hdr(int file_num, uint32_t vframes)
         ax2 = 4464;
         if (c_ch == 2478 && c_y0 == 0) ay += 2;   /* v5.05 Wide 16:9: rows 48..2477 = 2430 -> 4320x2430 (16:9, even top row) */
     }
+    if (c_hfr && c_cw == RR_HFR_W && c_x0 == 0) ax2 = c_cw - RR_HFR_PADR;
+        /* v5.29 HFR: the last 16 columns read ~2060 sd 6-10 in the v5.28 tap probe (pad / dark?, like 4K's pad columns):
+         * active area 48..2287 x 24..785 = 2240x762 until a full-row check on the PC says otherwise. */
     ri[9] = 0; ri[10] = 0; ri[11] = ax2 - ax; ri[12] = ay2 - ay;  /* jpeg crop, relative to the active area */
     ri[13] = ay; ri[14] = ax; ri[15] = ay2; ri[16] = ax2;         /* active area: y1, x1, y2, x2 */
     ri[19] = 0x02010100; ri[20] = 21;                            /* RGGB, D65 */
@@ -898,7 +1009,19 @@ static void rt_mlv_build_hdr(int file_num, uint32_t vframes)
     t[0] = now.tm_sec; t[1] = now.tm_min; t[2] = now.tm_hour; t[3] = now.tm_mday; t[4] = now.tm_mon;
     t[5] = now.tm_year; t[6] = now.tm_wday; t[7] = now.tm_yday; t[8] = now.tm_isdst;
     p += 44;
-    int wavi = 0;
+    int wavi = 0, rawc = 0;
+    if (c_hfr)                                                   /* v5.29: RAWC (mlv_rawc_hdr_t): 3x5 subsampled readout */
+    {
+        b = (struct rt_blk *)p;
+        memcpy(b->type, "RAWC", 4); b->size = 32; b->ts = 1;
+        uint16_t *r16 = (uint16_t *)(p + 16);
+        r16[0] = 6720; r16[1] = 4480; r16[2] = 100; r16[3] = 0;  /* sensor resolution, crop factor x100, reserved */
+        uint8_t *r8 = p + 24;
+        r8[0] = 3; r8[1] = 0;                                    /* columns: 3 (binning vs skipping unknown) */
+        r8[2] = 1; r8[3] = 4;                                    /* rows: 1 read of 5 (readout record {3, 5, ..}) */
+        int16_t *o16 = (int16_t *)(p + 28); o16[0] = -32768; o16[1] = -32768;   /* offset unknown */
+        p += 32; rawc = 32;
+    }
     if (ra_on)                                                   /* v19: WAVI, 48 kHz 16-bit stereo PCM */
     {
         b = (struct rt_blk *)p;
@@ -910,7 +1033,7 @@ static void rt_mlv_build_hdr(int file_num, uint32_t vframes)
         p += 32; wavi = 32;
     }
     b = (struct rt_blk *)p;                                      /* NULL padding to RT_HDR_BYTES */
-    memcpy(b->type, "NULL", 4); b->size = RT_HDR_BYTES - RT_HDR_INFO - wavi;
+    memcpy(b->type, "NULL", 4); b->size = RT_HDR_BYTES - RT_HDR_INFO - wavi - rawc;
 }
 
 /* rewrite this file's MLVI with its frame count, then close it */
@@ -1559,7 +1682,7 @@ static int rr_pre_want;
 /* v4.28 direct source: the capture task starts the encoder on MEM1 right after the frame-end IRQ (x_dstate 1), the
  * compressor waits for the result, stages it and frees it (x_dstate 0). A frame arriving while the encoder is still
  * busy is dropped. Direct+verify: about once a second the same frame is also EDMAC-copied into ch[0] and written as
- * a 'RAWC' block (an uncompressed VIDF under another name) for the PC to compare with the decoded CRX frame. */
+ * a 'RAWV' block (v5.29; 'RAWC' before, MLV's capture-info type) (an uncompressed VIDF under another name) for the PC to compare with the decoded CRX frame. */
 static int c_crxd;
 static volatile int x_dstate;
 static volatile uint32_t x_dfn, x_dts, x_dbusy, x_vn, x_vnext;
@@ -1574,6 +1697,13 @@ static volatile uint32_t x_dfn, x_dts, x_dbusy, x_vn, x_vnext;
  * X_LEAD_FHD_US: still before the IRQ (a frame counts as recorded only if its encode started before its IRQ; lead 0
  * dropped 12-27% in the harness) and ~2.5 ms under the encode time. 4K keeps X_LEAD_US (encode 10-14 ms). */
 #define X_LEAD_FHD_US 2500
+/* v5.29 HFR (period < 12 ms, 2304x786): encode ~2.4-3.7 ms (scaled from FHD), so lead <= encode - ~0.9 ms; the next
+ * frame's top row is overwritten one vertical blank after the IRQ (ROM: 1210 us at 119.88, 2860 at 100), so the
+ * deadline is IRQ + blank - X_LAT_HFR_US. The 4K/FHD rule (IRQ + top-row time - 4.5 ms) ended before the planned
+ * start at 119.88: every frame dropped (desk hfr-probe item 8). */
+#define X_LEAD_HFR_US 1500
+#define X_LAT_HFR_US  900
+static uint32_t x_top_hfr;              /* blank (us) used for the HFR deadline; 0 = not an HFR clip */
 static uint32_t x_lead = X_LEAD_US;
 static volatile int x_plan;
 static int x_primed, x_counted;         /* first IRQ of a clip: planning only */
@@ -1583,11 +1713,15 @@ struct x_flog { uint32_t fn; int16_t rel; uint16_t enc, cp, fr, cyc, wt, ring; }
 static struct x_flog *x_log;
 static volatile uint32_t x_logn;
 #define X_LOGMAX 2400
+#define X_LOGMAX_HFR 7200               /* v5.29: 60 s at 119.88 (115 KB, fio_malloc'd like the 2400 one) */
+static uint32_t x_logmax, x_logcap;      /* entries used this clip / allocated */
 
+static int x_sbmax = RT_XSB_MAX;        /* v5.29: HFR takes fewer (Canon is recording at the same time) */
+#define RT_XSB_HFR 8
 static void rt_alloc_staging(void)
 {
     nsb = 0;
-    for (int i = 0; i < RT_XSB_MAX; i++)
+    for (int i = 0; i < MIN(x_sbmax, RT_XSB_MAX); i++)
     {
         struct memSuite *s = shoot_malloc_suite_contig(RT_XSB_BYTES + 4096);
         if (!s) break;
@@ -1791,6 +1925,10 @@ static int rt_x_put(uint32_t *hd, uint32_t us, struct rt_vidf *pv, int *psi, uin
     return 0;
 }
 
+static int nfr;                         /* tentative (defined with the capture state below) */
+static volatile int c_done;
+static volatile uint32_t x_hfr_disc;    /* v5.29: encodes discarded at an HFR clip's end (their frame-end IRQ never came) */
+static inline uint32_t rt_nfr_now(void) { return (uint32_t)*(volatile int *)&nfr; }   /* (rt_crx_task has a local nfr) */
 static void rt_crx_task(void *unused)
 {
     int ri = 0, si = 0;
@@ -1827,6 +1965,18 @@ static void rt_crx_task(void *unused)
             continue;
         }
         if (!hd) { w_err = -10; break; }        /* x_dstate stays 1: no more encodes start */
+        if (c_hfr && !held && x_dfn >= rt_nfr_now())   /* v5.29: this frame's IRQ not seen yet (the encode ran ahead of it) */
+        {
+            for (int i = 0; i < 40 && x_dfn >= rt_nfr_now() && !c_done; i++) msleep(1);
+            if (x_dfn >= rt_nfr_now() && c_done)   /* the clip ended first (Canon left mode 9 / REC press): never completed */
+            {
+                crx_rec_free(hd);
+                x_hfr_disc++;
+                RT_DMB();
+                x_dstate = 0;
+                continue;
+            }
+        }
         if (held)                               /* v4.48: no encode runs now (this one is done, the next not started) */
         {
             x_stage = 6;
@@ -1862,7 +2012,7 @@ static void rt_crx_task(void *unused)
         }
         int e = rt_x_put(hd, us, &v, &si, &pos, &nfr, pipe);
         if (pipe) held = hd;                    /* freed after the next frame's encode (also on errors) */
-        if (!e && x_log && x_logn < X_LOGMAX)   /* v4.29 per-frame timing (ML/LOGS/CRXREC.TSV) */
+        if (!e && x_log && x_logn < x_logmax)   /* v4.29 per-frame timing (ML/LOGS/CRXREC.TSV) */
         {
             struct x_flog *L = &x_log[x_logn++];
             L->fn = v.frame; L->rel = rel == 0x7FFF ? 0x7FFF : (int16_t)(rel / 100);
@@ -1974,7 +2124,7 @@ static void rt_writer_crx(void *unused)
             w_fsize += r; w_bytes += r;
             continue;
         }
-        if (c_crxd == 2 && nch && ch[0].state == CH_FULL && (!w_renum || w_fn0_set))   /* v4.28 verify frame (RAWC block, whole slot); v4.29: renumbered clips only after the first VIDF set the base */
+        if (c_crxd == 2 && nch && ch[0].state == CH_FULL && (!w_renum || w_fn0_set))   /* v4.28 verify frame (RAWV block, whole slot); v4.29: renumbered clips only after the first VIDF set the base */
         {
             int e = rt_x_part_check(slot_bytes);
             if (e) { w_err = e; break; }
@@ -2354,7 +2504,7 @@ static int sp_frame(uint32_t td, uint32_t lat_us, int flags, uint32_t top_ref, u
 out:
     if (sp_rel && sp_kept) { sp_trig = 0; sp_end = 1; }  /* released: done once something is kept */
     if (flags & F_LATE) late++;
-    if (nfr < RT_MAXFR)
+    if (nfr < rt_maxfr)
     {
         fl[nfr].t_us = td - first_t; fl[nfr].dma_us = MIN(us, 65535);
         fl[nfr].lat = MIN(lat_us / 100, 255); fl[nfr].flags = flags;
@@ -2461,7 +2611,7 @@ static int sp_frame_mid(uint32_t td_irq, uint32_t lat_us, uint32_t n)
     else { ch[k].state = CH_RING; sp_ring_n++; }
 out:
     if (sp_rel && sp_kept) { sp_trig = 0; sp_end = 1; }
-    if (nfr < RT_MAXFR)
+    if (nfr < rt_maxfr)
     {
         fl[nfr].t_us = td_irq - first_t; fl[nfr].dma_us = MIN(us, 65535);
         fl[nfr].lat = MIN(lat_us / 100, 255); fl[nfr].flags = flags;
@@ -2581,7 +2731,7 @@ static int rt_frame_direct(uint32_t td, uint32_t lat_us, int flags, uint32_t top
             {
                 uint32_t dst = ch[0].base;
                 rt_mlv_slot(dst, nfr, td - first_t);
-                memcpy((void *)dst, "RAWC", 4);
+                memcpy((void *)dst, "RAWV", 4);     /* v5.29: was 'RAWC', which is MLV's raw capture info block */
                 if (rt_copy(c_src, pitch, dst + slot_pre, c_rb, c_ch, &us))
                 {
                     rt_printf("!! EDMAC timeout at frame %d, stopping\n", nfr);
@@ -2607,7 +2757,8 @@ static int rt_frame_direct(uint32_t td, uint32_t lat_us, int flags, uint32_t top
         uint32_t per = sv_irq_med ? sv_irq_med : (c_est ? c_est : 41708);
         uint32_t top = sv_irq_to_top > 300 && sv_irq_to_top < 40000 ? sv_irq_to_top : 1800;
         x_plan_t = td + per - x_lead;
-        x_plan_dl = td + per + top - X_LAT_US;
+        x_plan_dl = x_top_hfr ? td + per + (x_top_hfr > X_LAT_HFR_US ? x_top_hfr - X_LAT_HFR_US : 0)   /* v5.29 HFR */
+                              : td + per + top - X_LAT_US;
         if ((int32_t)(x_plan_dl - x_plan_t) < 0) x_plan_dl = x_plan_t;
         RT_DMB();
         x_plan = 1;
@@ -2617,7 +2768,7 @@ static int rt_frame_direct(uint32_t td, uint32_t lat_us, int flags, uint32_t top
     }
     if (!x_counted) { x_counted = 1; return 0; }   /* the planning IRQ is not a frame */
     if (flags & F_LATE) late++;
-    if (nfr < RT_MAXFR)
+    if (nfr < rt_maxfr)
     {
         fl[nfr].t_us = td - first_t; fl[nfr].dma_us = MIN(us, 65535);
         fl[nfr].lat = MIN(lat_us / 100, 255); fl[nfr].flags = flags;
@@ -2675,7 +2826,7 @@ static int rt_frame(uint32_t td, uint32_t lat_us, int flags, uint32_t top_ref, u
         }
     }
     if (flags & F_LATE) late++;
-    if (nfr < RT_MAXFR)
+    if (nfr < rt_maxfr)
     {
         fl[nfr].t_us = td - first_t; fl[nfr].dma_us = MIN(us, 65535);
         fl[nfr].lat = MIN(lat_us / 100, 255); fl[nfr].flags = flags;
@@ -2694,20 +2845,22 @@ static void rt_capture_irq(void)
     rt_irq_snapshot(&n_last, &t, &top, &bot);
     irq_armed = 1;
     int first = 1, to = 0;
+    const int tmo = c_hfr ? 20 : 200, tmax = c_hfr ? 50 : 5;   /* v5.29 HFR: look at Canon's state every 20 ms without IRQs */
     for (;;)
     {
         uint32_t now = rt_us();
         if (c_dur_s > 0 && first_t && now - first_t > (uint32_t)c_dur_s * 1000000) break;
+        if (c_hfr && (rr_hfr_exit = rr_hfr_tick())) break;  /* v5.29: Canon stopped its HFR REC (rt_task logs it) */
         if (rr_stop) { rt_printf("stop requested (REC button)\n"); break; }
         if (rr_pre && gui_menu_shown()) { rr_pre_cancel = 1; break; }   /* v4.8: ML menu cancels an armed pre-record */
         if (sp_active && sp_end) break;                                     /* v20: silent session ends */
         if (w_err) { rt_printf("writer error %d, stopping\n", w_err); break; }
         if (rt_card_low()) { rt_printf("card nearly full (%d MB written), stopping\n", (uint32_t)(w_bytes >> 20)); rr_full = 1; break; }
         rt_timeline(now);
-        if (take_semaphore(rt_fsem, 200))
+        if (take_semaphore(rt_fsem, tmo))
         {
             irq_timeouts++;
-            if (++to >= 5) { rt_printf("no frame IRQ for 1 s, stopping\n"); break; }
+            if (++to >= tmax) { rt_printf("no frame IRQ for 1 s, stopping\n"); break; }
             continue;
         }
         to = 0;
@@ -2815,7 +2968,12 @@ static void rt_copy_file(const char *src, const char *dst);
 static void rt_task(void *unused)
 {
     rt_logbuf = malloc(RT_LOGLEN);
-    fl = malloc(sizeof(*fl) * RT_MAXFR);
+    c_hfr = rr_active && rr_hfr_req;    /* v5.29: REC pressed in Canon's HFR standby (handle_rawrec_keys) */
+    rt_maxfr = c_hfr ? RT_MAXFR_HFR : RT_MAXFR;
+    fl_fio = c_hfr;                     /* v5.29: the bigger per-frame list off Canon's malloc heap */
+    x_top_hfr = 0; x_sbmax = RT_XSB_MAX; c_hfr_slot = 0;
+    rr_hfr_exit = 0; rr_hfr_rehooks = rr_hfr_reflex = rr_hfr_exit_t = rr_hfr_exit_w18 = rr_hfr_exit_f2 = rr_hfr_exit_m = 0;
+    fl = fl_fio ? fio_malloc(sizeof(*fl) * rt_maxfr) : malloc(sizeof(*fl) * rt_maxfr);
     wl = malloc(sizeof(*wl) * RT_MAXW);
     tl = malloc(sizeof(*tl) * RT_MAXTL);
     smp = malloc(sizeof(*smp) * RT_NSMP);
@@ -2830,7 +2988,7 @@ static void rt_task(void *unused)
     if (!rt_csem) rt_csem = create_named_semaphore("rt_cap", SEM_CREATE_LOCKED);
 
     if (rt_crop_sel < 0 || rt_crop_sel >= COUNT(rt_crop_wh)) rt_crop_sel = 0;
-    int full = rt_crop_sel == RT_CROP_FULL || sp_active;    /* v20: silent pictures take the whole MEM1 frame */
+    int full = rt_crop_sel == RT_CROP_FULL || sp_active || c_hfr;   /* v20: silent pictures take the whole MEM1 frame; v5.29 HFR too */
     if (tall4k_active() && !full)
     {   /* v4.85: a taller 4K frame is always recorded whole (crops of it untested) */
         rt_printf("taller 4K held: Resolution %d ignored, full frame\n", rt_crop_sel);
@@ -2854,18 +3012,34 @@ static void rt_task(void *unused)
     c_bpp = c_dng ? (sp_bits ? 12 : 10) : rt_fmt_bpp[rt_fmt_sel];
     c_crx = rr_crx && c_mlv;            /* v4.25 */
     c_crxd = c_crx ? rr_crx_src : 0;    /* v4.28 */
-    const int pre_on = rr_active && c_mlv && rr_pre_sel > 0 && rr_pre_sel < COUNT(rr_pre_ms);   /* v4.8; v4.26 also lossless */
+    if (c_hfr && c_crxd == 2) c_crxd = 1;   /* v5.29: no verify frames at 100-120 fps (EDMAC copy in the capture task) */
+    const int pre_on = rr_active && c_mlv && rr_pre_sel > 0 && rr_pre_sel < COUNT(rr_pre_ms) && !c_hfr;   /* v5.29: no pre-record in HFR */   /* v4.8; v4.26 also lossless */
     if (c_crx) rt_printf("v4.26 lossless (CRX) clip, source %s\n", c_crxd == 2 ? "direct + verify (v4.28)" : c_crxd ? "direct (v4.28)" : "copy");
     rr_pre = 0; rr_pre_trig = 0; rr_pre_cancel = 0; rr_pre_disc = rr_pre_kept = rr_pre_kept_ms = 0;
     w_renum = 0; w_wi0 = 0; w_fn0 = 0; w_ts0 = 0;
     pk_applied = 0;
     if (!rr_active) rr_t0_ms = 0;
     if (RECORDING) rt_printf("!! Canon reports movie recording active at start (H.264 shares the card)\n");
-    rt_printf("start v17 record test run %d: crop %dx%d%s, %d s%s%s, sync %s, format %s, t=%d lv=%d shooting_mode=%d movie=%d, card free %d MB\n", rt_run_id,
+    rt_printf("start v17 record test run %d: crop %dx%d%s, %d s%s%s, sync %s, format %s, t=%d lv=%d shooting_mode=%d movie=%d, card free %d MB, rec " RT_VER "\n", rt_run_id,
               crop_w, crop_h, full ? " (full frame)" : "", dur_s, rr_active ? " (REC button, until stopped)" : "", rt_osd_run ? " (status shown)" : "", rt_sync_name[rt_sync_sel],
               c_dng ? (c_bpp == 10 ? "DNG 10-bit" : "DNG 12-bit") : rt_fmt_name[rt_fmt_sel], get_ms_clock(), lv ? 1 : 0, shooting_mode, is_movie_mode() ? 1 : 0,
               get_free_space_32k(get_shooting_card()) / 32);
-    if (rr_active) rt_printf("v18 clip %s.MLV, diagnostics %s\n", rr_base, rr_diag ? "on" : "off");
+    if (rr_active) rt_printf("v18 clip %s.MLV, diagnostics %s, recorder " RT_VER "\n", rr_base, rr_diag ? "on" : "off");
+    if (c_hfr)                          /* v5.29: a line only this build prints */
+    {
+        rt_printf("v5.29 HFR: REC went to Canon; armed in standby: mode %d slot %d HD %d, Mem1Path +1c %d alt %dx%d +28 %d; "
+                  "%s, source %d, %d-bit%s%s\n", RR_SMODE(), RR_SLOT(), RR_HD(), MEM(RT_PATH + 0x1c), MEM(RT_PATH + 0x20),
+                  MEM(RT_PATH + 0x24), MEM(RT_PATH + 0x28), c_crx ? "lossless" : "uncompressed", c_crxd, c_bpp,
+                  rr_crx_src == 2 ? " (verify off in HFR)" : "", rr_audio ? ", no audio (Canon HFR has no sound)" : "");
+        rr_hfr_bc("t=%d " RT_VER " HFR armed: mode %d slot %d HD %d +1c %d +28 %d, %d-bit, source %d\n", get_ms_clock(),
+                  RR_SMODE(), RR_SLOT(), RR_HD(), MEM(RT_PATH + 0x1c), MEM(RT_PATH + 0x28), c_bpp, c_crxd);
+        if (!c_crx || !c_crxd)
+        {
+            rt_printf("v5.29 HFR: needs Compression = Lossless and Lossless source = Direct (raw at 100-120 fps is 216-362 MiB/s)\n");
+            snprintf(rt_last, sizeof(rt_last), "need Lossless Direct");
+            goto done;
+        }
+    }
     if (c_dng)
     {
         sp_run_mode = sp_mode == 2 ? 2 : 1;
@@ -2893,13 +3067,64 @@ static void rt_task(void *unused)
                   hpt_ok ? "ok" : "unusable");
     }
 
-    int st = rt_lock();
-    rt_printf("resource lock: %d (%s)\n", st, st == 0 ? "locked" : st == 0x1F ? "BUSY" : "error");
+    /* v5.29 HFR: no m2m EDMAC at all (no resource lock, self-test, first copy or raw slot): the Direct source never uses it
+     * without verify frames, and Canon records alongside (its own pipeline may want that engine) */
+    int st = c_hfr ? 0 : rt_lock();
+    if (c_hfr) rt_printf("v5.29 HFR: m2m EDMAC not used (no lock, self-test or raw slot)\n");
+    else rt_printf("resource lock: %d (%s)\n", st, st == 0 ? "locked" : st == 0x1F ? "BUSY" : "error");
     if (st) { NotifyBox(6000, "Record test: DMA busy (%d)", st); goto done; }
 
     call("lv_save_raw", 1);
     lv_raw = 1;
     msleep(500);
+    if (c_hfr)                          /* v5.29: the tap is on in standby (as in the v5.28 probe); wait for Canon's REC */
+    {
+        rr_hfr_wait = 1;
+        uint32_t t0 = get_ms_clock(), t_in = 0, t_st = t0, lst[6] = { 0xFFFFFFFF, 0, 0, 0, 0, 0 };
+        int seen = 0, ok = 0, nlog = 0, why = 0;
+        rt_printf("v5.29 HFR: waiting for Canon's REC (mode 9, slot 10/11, +0x1c %d); state changes:\n", RR_HFR_H);
+        while (!ok)
+        {
+            uint32_t now = get_ms_clock();
+            if (rr_stop) { why = 1; break; }                    /* REC pressed again (Canon got it too) */
+            if (gui_menu_shown()) { why = 2; break; }
+            if (now - t0 > RR_HFR_WAIT_MS) { why = 3; break; }
+            uint32_t v[6] = { RR_SMODE(), RR_SLOT(), MEM(RT_PATH + 0x1c), MEM(RT_PATH + 0x14), MEM(RT_PATH + 0x18),
+                              MEM(EDMAC_CBR_TABLE + M1_PORT * 8) };
+            int chg = memcmp(v, lst, sizeof(v)) != 0;
+            if (chg)
+            {
+                if (nlog++ < 24)
+                    rt_printf("  +%d ms: mode %d slot %d HD %d, +10 %d +14 %d +18 %d +1c %d +20 %d +24 %d +28 %d, port-3 CBR %08x\n",
+                              now - t0, v[0], v[1], RR_HD(), MEM(RT_PATH + 0x10), v[3], v[4], v[2], MEM(RT_PATH + 0x20),
+                              MEM(RT_PATH + 0x24), MEM(RT_PATH + 0x28), v[5]);
+                memcpy(lst, v, sizeof(v));
+                t_st = now;
+            }
+            if (rr_hfr_rec_now())
+            {
+                if (!seen) { seen = 1; t_in = now; rr_hfr_bc("t=%d HFR switch seen: slot %d +14 %d +18 %d\n", now, v[1], v[3], v[4]); }
+                /* settled: unchanged for RR_HFR_SETTLE_MS, and the tap's +0x14 caught up (it lagged 64-221 ms in v5.28) */
+                if ((v[3] == RR_HFR_H || now - t_in > 1000) && now - t_st >= RR_HFR_SETTLE_MS) ok = 1;
+            }
+            if (!ok) msleep(10);
+        }
+        rr_hfr_wait = 0;
+        c_hfr_slot = RR_SLOT();
+        if (!ok)
+        {
+            rt_printf("v5.29 HFR: %s after %d ms (Canon REC %s)\n", why == 1 ? "REC pressed again" : why == 2 ? "ML menu opened" :
+                      "timeout", get_ms_clock() - t0, seen ? "seen, not stable" : "not seen");
+            rr_hfr_bc("t=%d HFR not started: why %d seen %d\n", get_ms_clock(), why, seen);
+            snprintf(rt_last, sizeof(rt_last), "%s", why == 1 || why == 2 ? "HFR cancelled" : seen ? "Canon HFR unstable" : "no Canon HFR REC");
+            goto done;
+        }
+        rt_printf("v5.29 HFR: Canon REC at slot %d (%s fps), settled %d ms after the switch (%d ms after arming), +0x14 %d%s\n",
+                  c_hfr_slot, c_hfr_slot == 10 ? "119.88" : "100", get_ms_clock() - t_in, get_ms_clock() - t0, MEM(RT_PATH + 0x14),
+                  MEM(RT_PATH + 0x14) == RR_HFR_H ? "" : " (still lagging: height from +0x1c)");
+        rr_hfr_bc("t=%d HFR settled: slot %d, %d ms after the switch\n", get_ms_clock(), c_hfr_slot, get_ms_clock() - t_in);
+        rt_flush();
+    }
     m1_w = MEM(RT_PATH + 0x10); m1_h = MEM(RT_PATH + 0x14);
     if (tall4k_active() && m1_w == (uint32_t)tall4k_wfield() && MEM(RT_PATH + 0x18) == m1_w && MEM(RT_PATH + 0x64 + 8) == 0)
     {
@@ -2914,10 +3139,28 @@ static void rt_task(void *unused)
     rt_printf("M1 path: mode %d, alt %d, width src %dx%d, w/h %dx%d, pack cfg {%d,%d,%d,%d,%d}\n", MEM(RT_PATH),
               MEM(RT_PATH + 0x28), MEM(RT_PATH + 0x18), MEM(RT_PATH + 0x1c), m1_w, m1_h, MEM(RT_PATH + 0x64),
               MEM(RT_PATH + 0x68), MEM(RT_PATH + 0x6C), MEM(RT_PATH + 0x70), MEM(RT_PATH + 0x74));
+    if (c_hfr)                          /* v5.29: size from +0x1c (current at once; +0x10/+0x14 lag a switch) */
+    {
+        m1_h = MEM(RT_PATH + 0x1c);
+        rt_printf("v5.29 HFR: slot %d, MEM1 %dx%d (+0x14 %d), at %08x, Canon 14-bit frame %d B (%d B at the 922-row standby), buffer %d B\n",
+                  RR_SLOT(), m1_w, m1_h, MEM(RT_PATH + 0x14), MEM(RT_PATH + 0x58), RR_HFR_W * 14 / 8 * RR_HFR_H,
+                  RR_HFR_W * 14 / 8 * RR_HFR_HSTBY, RT_BUFLEN);
+        if (m1_w != RR_HFR_W || m1_h != RR_HFR_H || RR_HFR_W * 14 / 8 * RR_HFR_HSTBY > RT_BUFLEN)
+        {
+            rt_printf("v5.29 HFR: MEM1 %dx%d is not the 2304x786 HFR frame: not recording\n", m1_w, m1_h);
+            snprintf(rt_last, sizeof(rt_last), "HFR: not 2304x786");
+            goto done;
+        }
+    }
     if ((c_mlv || c_dng) && m1_w && m1_h)
     {
         if (rt_pack_apply(c_bpp, c_crx ? 0 : 1))   /* v4.25: the CRX encoder reads Canon's LSB-first order */
-        { snprintf(rt_last, sizeof(rt_last), "RT%02d: pack cfg unexpected", rt_run_id); NotifyBox(6000, "Record test: %s", rt_last); goto done; }
+        {
+            if (c_hfr) { snprintf(rt_last, sizeof(rt_last), "HFR: pack cfg refused"); goto done; }   /* v5.29: <= 40 chars with "RAW: NOT recorded: " */
+            snprintf(rt_last, sizeof(rt_last), "RT%02d: pack cfg unexpected", rt_run_id); NotifyBox(6000, "Record test: %s", rt_last); goto done;
+        }
+        if (c_hfr) rr_hfr_bc("t=%d HFR pack applied: +18 %d f2 %d f3 %d, mode %d slot %d\n", get_ms_clock(), MEM(RT_PATH + 0x18),
+                             MEM(RT_PATH + 0x6C), MEM(RT_PATH + 0x70), RR_SMODE(), RR_SLOT());
     }
     uint32_t a = MEM(RT_PATH + 0x58);
     pitch = m1_w * c_bpp / 8;
@@ -2939,6 +3182,8 @@ static void rt_task(void *unused)
      * check (mlv_check) still covers every row. v17: margin scaled with the frame height (4K mode: 183 rows),
      * since the row time there is unmeasured. */
     uint32_t pm = MAX(107, m1_h * 107 / 1290);
+    if (c_hfr) pm = MAX(pm, m1_h / 4);  /* v5.29: 107 rows are only ~0.97 ms at HFR's 9.07 us/row, under the survey's 1 ms sample
+                                         * step: ~1 in 7 bottom-row samples came after the IRQ (host) and IRQ sync was refused */
     if (m1_h > pm && r_bot > m1_h - pm) r_bot = MAX(r_top, m1_h - pm);
     if (r_bot != y0 + crop_h - 1) rt_printf("probe rows: top %d, bottom %d (crop bottom %d too close to the frame end)\n",
                                             r_top, r_bot, y0 + crop_h - 1);
@@ -2946,7 +3191,8 @@ static void rt_task(void *unused)
     slot_pre = c_dng ? SP_HDR : c_mlv ? RT_VIDF_PRE : 0;
     slot_bytes = (frame_bytes + slot_pre + 4095) & ~4095;
     slot_null = c_mlv ? slot_bytes - slot_pre - frame_bytes : 0;   /* 0 or >= 16 (frame_bytes is a multiple of 16) */
-    kslots = c_dng ? 1 : MAX(1, RT_CHUNK_TGT / slot_bytes);       /* v20: one frame per chunk (ring, DNG per slot) */
+    kslots = c_dng || c_hfr ? 1 : MAX(1, RT_CHUNK_TGT / slot_bytes);   /* v20: one frame per chunk (ring, DNG per slot); v5.29 HFR: the
+                                                                    * direct source needs no raw ring (self-test slot only) */
     rt_printf("crop %dx%d at (%d,%d), %d bytes/frame, slot %d, %d slots/chunk (%d bytes per write)\n",
               crop_w, crop_h, x0, y0, frame_bytes, slot_bytes, kslots, kslots * slot_bytes);
     if (c_mlv) rt_printf("MLV: VIDF %d + frameSpace %d before each frame, NULL block %d after\n", (int)sizeof(struct rt_vidf),
@@ -2962,7 +3208,8 @@ static void rt_task(void *unused)
                  (!sv_est || (sv_irq_med > sv_est * 95 / 100 && sv_irq_med < sv_est * 105 / 100)) &&
                  (!sv_irq_chk || sv_irq_settled >= sv_irq_chk * 9 / 10);
     if (irq_ok && !sv_irq_chk) rt_printf("sync: IRQ position not verified (no HPTimer samples)\n");
-    int timer_ok = hpt_ok && sv_est >= 8000 && sv_est <= 200000;
+    int timer_ok = hpt_ok && sv_est >= 12000 && sv_est <= 200000;   /* v5.29: was 8000; the timer loop polls up to 8 ms (a whole
+                                                                     * HFR period): HFR needs the IRQ */
     mode = rt_sync_sel;
     if (mode == SYNC_AUTO) mode = irq_ok ? SYNC_IRQ : timer_ok ? SYNC_TIMER : -1;
     else if ((mode == SYNC_IRQ && !irq_ok) || (mode == SYNC_TIMER && !timer_ok)) mode = -1;
@@ -2972,33 +3219,43 @@ static void rt_task(void *unused)
     if (mode == SYNC_TIMER) rt_unhook();
 
     if (pre_on && rr_audio) rt_printf("v4.8 pre-record: no audio in this clip\n");
-    if (rr_audio && c_mlv && !ra_buf && !pre_on)   /* v19: audio blocks before the video chunks take the memory */
+    if (rr_audio && c_mlv && !ra_buf && !pre_on && !c_hfr)   /* v19: audio blocks before the video chunks take the memory; v5.29: none in HFR */
     {
         ra_buf = fio_malloc(RA_NBUF * RA_BLK);
         if (!ra_buf) rt_printf("audio: no memory for the audio blocks, no audio\n");
     }
     /* v3.14: SRM "Extra memory" removed: Canon's 1st-job buffer is carved from the same shoot memory (no gain), and an
      * unanswered request in LV blocks all later allocations until a power cycle (lv-survey.md "SRM static RE"). */
-    rt_alloc_chunks(c_dng ? RT_MAXCH : c_crxd ? 1 : c_crx ? RT_XRAW : RT_MAXCH_VIDEO);   /* v4.28 direct: 1 = verify slot */
+    if (!c_hfr) rt_alloc_chunks(c_dng ? RT_MAXCH : c_crxd ? 1 : c_crx ? RT_XRAW : RT_MAXCH_VIDEO);   /* v4.28 direct: 1 = verify slot */
     (void)sp_srm_carve; (void)sp_srm_alloc; (void)sp_srm_sel;
     rt_printf("buffer: %d chunks = %d frames (%d MB)\n", nch, nch * kslots, nch * kslots * slot_bytes >> 20);
     rt_flush();
-    if (nch < (c_crxd ? 1 : 2)) { snprintf(rt_last, sizeof(rt_last), "not enough memory (%d)", nch); goto done; }
+    if (nch < (c_hfr ? 0 : c_crxd ? 1 : 2)) { if (c_hfr) snprintf(rt_last, sizeof(rt_last), "HFR: no memory"); else snprintf(rt_last, sizeof(rt_last), "not enough memory (%d)", nch); goto done; }
     if (c_crx)                          /* v4.25 staging buffers; v4.26: after the RT_XRAW raw chunks, all the rest */
     {
         if (!rt_xsem) rt_xsem = create_named_semaphore("rt_crx", SEM_CREATE_LOCKED);
+        x_sbmax = c_hfr ? RT_XSB_HFR : RT_XSB_MAX;   /* v5.29: leave Canon (recording too) some shoot memory */
         rt_alloc_staging();
-        if (nsb < 2) { rt_printf("lossless: only %d staging buffers\n", nsb); snprintf(rt_last, sizeof(rt_last), "not enough memory (staging)"); goto done; }
-        if (crx_rec_begin()) { snprintf(rt_last, sizeof(rt_last), "CRX encoder not found"); goto done; }
+        if (c_hfr)
+        {
+            rt_printf("v5.29 HFR memory while Canon records: %d of %d staging buffers (%d MB of shoot memory)\n", nsb, x_sbmax,
+                      nsb * ((RT_XSB_BYTES + 4096) >> 20));
+            rr_hfr_bc("t=%d HFR memory: %d staging\n", get_ms_clock(), nsb);
+        }
+        if (nsb < 2) { rt_printf("lossless: only %d staging buffers\n", nsb); snprintf(rt_last, sizeof(rt_last), "%s", c_hfr ? "HFR: no memory" : "not enough memory (staging)"); goto done; }
+        if (crx_rec_begin()) { snprintf(rt_last, sizeof(rt_last), "%s", c_hfr ? "HFR: no CRX encoder" : "CRX encoder not found"); goto done; }
         x_stop = 0; x_done = 0; x_frames = x_enc_max = x_cp_max = x_free_max = x_wait_ms = x_big = x_max_used = 0;
         x_bytes = x_enc_sum = x_cp_sum = 0;
-        x_dstate = 0; x_dbusy = x_vn = x_vnext = 0;   /* v4.28 */
+        x_dstate = 0; x_dbusy = x_vn = x_vnext = 0; x_hfr_disc = 0;   /* v4.28; v5.29 */
         x_plan = 0; x_started_fn = 0; x_late = x_rel_bad = 0; x_logn = 0; x_primed = x_counted = 0;   /* v4.29 */
-        x_lead = m1_h < 2000 ? X_LEAD_FHD_US : X_LEAD_US;   /* v4.46 */
+        x_lead = c_hfr ? X_LEAD_HFR_US : m1_h < 2000 ? X_LEAD_FHD_US : X_LEAD_US;   /* v4.46; v5.29 HFR */
+        x_top_hfr = c_hfr ? (c_hfr_slot == 11 ? 2860 : 1210) : 0;   /* v5.29: vertical blank of SensorDrive slot 10/11 [ROM] */
+        if (c_hfr) rt_printf("v5.29 HFR timing: lead %d us, deadline IRQ + %d us (blank %d [ROM], survey IRQ->top %d, period %d / %d)\n",
+                             x_lead, x_top_hfr > X_LAT_HFR_US ? x_top_hfr - X_LAT_HFR_US : 0, x_top_hfr, sv_irq_to_top, sv_irq_med, sv_est);
         c_xch = crx_rec_hpc_channels(); c_xpar = c_xch >= 3 && c_xch <= 32 ? 2 : 1; x_cp_lost = 0;    /* v4.30 */
         rt_printf("v4.30 HPCopy: %d XDMAC channels, %d copies in flight\n", c_xch, c_xpar);
         if (rr_xsplit > 1 && !x_pipe_ok) rr_xsplit = 1;   /* v4.50: an old magic.cfg may still say Pipelined */
-        c_xpipe = c_crxd && x_pipe_ok && rr_xsplit == 2;   /* v4.48 */
+        c_xpipe = c_crxd && x_pipe_ok && rr_xsplit == 2 && !c_hfr;   /* v4.48; v5.29: never in HFR */
         x_pipe_frees = x_pipe_fmax = x_pipe_addr_moves = x_pipe_a0 = 0;
         x_ring_bytes = x_drains = x_ring_full = x_ring_disc = x_ring_max = 0; x_ring_cap = X_RING_CAP_KB; x_last_fr = x_last_cp = 0;   /* v4.49 */
         c_xsplit = c_crxd == 1 && x_split_ok && rr_xsplit == 1; xe_f64 = 27; xe_fail = xe_frames = xe_sum_e = xe_sum_h = 0;   /* v4.31: 272 vs 364 MiB/s */
@@ -3006,15 +3263,20 @@ static void rt_task(void *unused)
          * 10-bit 29.97p (~353) or 12-bit 23.98p (~339): with both copy engines on top, Canon's LV pipeline likely
          * starves. Above 390 MB/s of sensor data the copy-out stays on HPCopy alone. */
         uint32_t s_per = sv_irq_med ? sv_irq_med : sv_est, s_mbs = s_per ? (uint32_t)((uint64_t)pitch * m1_h / s_per) : 999;
-        if (c_xsplit && s_mbs > 390) { c_xsplit = 0; rt_printf("v4.34 copy-out: HPCopy only, sensor writes %d MB/s (> 390: the split froze 12-bit 29.97p)\n", s_mbs); }
+        if (c_xsplit && s_per && s_per < 12000) { c_xsplit = 0; rt_printf("v5.29 copy-out: HPCopy only, period %d us < 12 ms (no split at HFR rates)\n", s_per); }
+        else if (c_xsplit && s_mbs > 390) { c_xsplit = 0; rt_printf("v4.34 copy-out: HPCopy only, sensor writes %d MB/s (> 390: the split froze 12-bit 29.97p)\n", s_mbs); }
         else if (c_crxd == 1) rt_printf("v4.34 sensor writes %d MB/s\n", s_mbs);
         if (c_xpipe) rt_printf("v4.48 copy-out: pipelined (frame N copied on HPCopy while N+1 encodes; no EDMAC split)\n");
         else if (c_xsplit) rt_printf("v4.31 copy-out split HPCopy + EDMAC, EDMAC share starts at %d/64\n", xe_f64);
-        else if (c_crxd == 1) rt_printf("v4.32 copy-out: HPCopy only (menu)\n");
+        else if (c_crxd == 1 && !(s_per && s_per < 12000)) rt_printf("v4.32 copy-out: HPCopy only (menu)\n");
         x_bc = 0;                                                         /* v4.32 */
         FIO_RemoveFile("ML/LOGS/CRXBC.TXT");
         rt_bc("t=%d clip start: %d-bit, source %d, split %d, pipelined %d\n", get_ms_clock(), c_bpp, c_crxd, c_xsplit, c_xpipe);
-        if (c_crxd && !x_log) x_log = fio_malloc(X_LOGMAX * sizeof(struct x_flog));
+        x_logmax = c_hfr ? X_LOGMAX_HFR : X_LOGMAX;   /* v5.29: rate-aware per-frame log (CRXREC.TSV) */
+        if (c_crxd && x_log && x_logcap < x_logmax) { fio_free(x_log); x_log = 0; x_logcap = 0; }   /* compressor not running */
+        if (c_crxd && !x_log) { x_log = fio_malloc(x_logmax * sizeof(struct x_flog)); x_logcap = x_log ? x_logmax : 0; }
+        if (c_crxd && !x_log && x_logmax > X_LOGMAX) { x_logmax = X_LOGMAX; x_log = fio_malloc(x_logmax * sizeof(struct x_flog)); x_logcap = x_log ? x_logmax : 0; }
+        if (x_logmax > x_logcap) x_logmax = x_logcap;
         x_go = 0; w_xs0 = 0; w_fn0_set = 0; x_trig_fn = x_trig_ts = x_written = x_kb = w_pre_cnt = 0; memset(x_hdr0, 0, sizeof(x_hdr0));
     }
     if (pre_on && c_crx)                /* v4.26: kept compressed, in staging buffers (rt_x_pre_trim) */
@@ -3044,12 +3306,20 @@ static void rt_task(void *unused)
         goto done;
     }
 
-    rt_begin();
+    if (c_hfr && !rr_hfr_rec_now())     /* v5.29: Canon stopped during the survey / allocation */
+    {
+        rt_printf("v5.29 HFR: Canon left HFR REC before the capture started (mode %d slot %d +1c %d)\n", RR_SMODE(), RR_SLOT(), MEM(RT_PATH + 0x1c));
+        snprintf(rt_last, sizeof(rt_last), "Canon REC ended early");
+        goto done;
+    }
+    if (!c_hfr) rt_begin();             /* v5.29 HFR: no m2m (see the lock above) */
+    if (!c_hfr)
     {
         int s = rt_copy_selftest(c_x0 * c_bpp / 8, kslots * slot_bytes, nch > 1 ? ch[1].base : xsb[0].base);   /* v4.28: staging 0 is idle here */
         if (s == -2) { rt_fail(); snprintf(rt_last, sizeof(rt_last), "DMA timeout (self-test)"); goto done; }
         if (s) { snprintf(rt_last, sizeof(rt_last), "RT%02d: copy self-test failed", rt_run_id); NotifyBox(6000, "Record test: %s", rt_last); goto done; }
     }
+    if (!c_hfr)
     {
         uint32_t us;
         if (rt_copy(c_src, pitch, ch[0].base + slot_pre, c_rb, c_ch, &us))
@@ -3103,8 +3373,9 @@ static void rt_task(void *unused)
     if (c_mlv)
     {
         rt_fps_of(mode == SYNC_IRQ ? sv_irq_med : sv_est, &mlv_fps_nom, &mlv_fps_den);
+        if (c_hfr) { mlv_fps_nom = c_hfr_slot == 11 ? 100000 : 120000; mlv_fps_den = c_hfr_slot == 11 ? 1000 : 1001; }   /* v5.29: from the slot */
         mlv_guid = ((uint64_t)rt_us() << 32) ^ (uint64_t)get_ms_clock() * 2654435761u ^ rt_run_id;
-        if (rr_audio && ra_buf && !pre_on) ra_start();     /* v19: sets ra_on, so the header gets WAVI */
+        if (rr_audio && ra_buf && !pre_on && !c_hfr) ra_start();     /* v19: sets ra_on, so the header gets WAVI */
         rt_mlv_build_hdr(0, 0);
         if (FIO_WriteFile(w_file, mlv_hdr, RT_HDR_BYTES) != RT_HDR_BYTES)
         { rt_printf("cannot write MLV header\n"); FIO_CloseFile(w_file); w_file = 0; goto done; }
@@ -3154,6 +3425,7 @@ static void rt_task(void *unused)
         rt_printf("v3.11 mid-frame copy: start %d us after the frame-end IRQ (frame start + %d us)\n", sp_mid_delay, SP_MID_OFS);
         rt_flush();
     }
+    if (c_hfr) rr_hfr_bc("t=%d HFR capture starts: %d/%d fps, hook %d\n", get_ms_clock(), mlv_fps_nom, mlv_fps_den, hook_on);
     task_create("rt_capture", RT_CAP_PRIO, 0x1000, rt_capture_task, 0);   /* (rr_t0_ms: on-screen timer) */
     if (c_dng) sp_ready = 1;            /* v20: armed (status shows READY) */
     if (dur_s > 0)
@@ -3164,6 +3436,25 @@ static void rt_task(void *unused)
     else while (!c_done) take_semaphore(rt_csem, 1000);       /* REC run: until stopped or an error */
     uint32_t irq_rec = irq_n - irq0;
     uint32_t dur_us = t_last_ev - first_t;
+    if (c_hfr)                          /* v5.29: Canon's 14-bit back right away (Canon leaving mode 9 rebuilds the path) */
+    {
+        uint32_t te = rt_us();
+        for (int i = 0; i < 100 && c_crxd && x_dstate == 1; i++) msleep(2);   /* the encode in flight reads MEM1 */
+        uint32_t w18 = MEM(RT_PATH + 0x18), f2 = MEM(RT_PATH + 0x6C), m = RR_SMODE(), sl = RR_SLOT(), h1c = MEM(RT_PATH + 0x1c);
+        static const char *exn[] = { "REC press / error / card", "Canon left mode 9", "slot left 10/11", "Canon rewrote the width (path rebuild)", "+0x1c changed" };
+        if (rr_hfr_exit)
+            rt_printf("v5.29 HFR: at the exit (+%d us): mode %d slot %d +1c %d +18 %d f2 %d\n", (int)(te - rr_hfr_exit_t),
+                      rr_hfr_exit_m & 0xff, (rr_hfr_exit_m >> 8) & 0xff, rr_hfr_exit_m >> 16, rr_hfr_exit_w18, rr_hfr_exit_f2);
+        rt_printf("v5.29 HFR: capture ended: %s; now mode %d slot %d +1c %d +18 %d f2 %d; %d CBR re-hooks, %d depth reflexes\n",
+                  exn[rr_hfr_exit < 0 || rr_hfr_exit > 4 ? 0 : rr_hfr_exit], m, sl, h1c, w18, f2, rr_hfr_rehooks, rr_hfr_reflex);
+        if (pk_applied == 1 && f2 != pk_orig[2] && w18 != pk_wset)
+            rt_printf("v5.29 HFR: 10-bit depth with a %d width field (Canon's) for a %d-row frame: %d B per frame, buffer %d B (no overrun)\n",
+                      w18, h1c, (w18 * 14 >> 3) * h1c, RT_BUFLEN);
+        rt_pack_restore();
+        rt_printf("v5.29 HFR: pack restored %d ms after the capture ended\n", (rt_us() - te) / 1000);
+        rr_hfr_bc("t=%d HFR capture ended: exit %d, re-hooks %d, reflex %d, frames %d\n", get_ms_clock(), rr_hfr_exit, rr_hfr_rehooks,
+                  rr_hfr_reflex, frames);
+    }
     const int pre_armed_end = rr_pre;   /* v4.8: still armed = cancelled or stopped before the trigger */
     if (pre_on && !c_crx) rt_printf("v4.8 pre-record: %s; %d frames kept from before the trigger (%d ms), %d discarded while armed\n",
                           !pre_armed_end ? "triggered" : rr_pre_cancel ? "cancelled (ML menu)" : "not triggered",
@@ -3251,7 +3542,7 @@ static void rt_task(void *unused)
     uint16_t hist[256];
     memset(hist, 0, sizeof(hist));
     int nl = 0;
-    for (int i = 0; i < MIN(nfr, RT_MAXFR); i++) if (!(fl[i].flags & (F_DROP | F_DUP))) { hist[fl[i].lat]++; nl++; }
+    for (int i = 0; i < MIN(nfr, rt_maxfr); i++) if (!(fl[i].flags & (F_DROP | F_DUP))) { hist[fl[i].lat]++; nl++; }
     uint32_t l50 = 0, l90 = 0, lmax = 0;
     for (int v = 0, c = 0; v < 256; v++)
     {
@@ -3288,7 +3579,7 @@ static void rt_task(void *unused)
                   x_frames ? (uint32_t)(x_enc_sum / x_frames) : 0, x_enc_max, x_frames ? (uint32_t)(x_cp_sum / x_frames) : 0, x_cp_max,
                   x_free_max, x_wait_ms, x_max_used, nch * kslots, nsb, x_written, x_hdr0[0], x_hdr0[1], x_hdr0[2], x_hdr0[3], w_err);
         if (c_crxd) rt_printf("v4.29 direct source: MEM1 crop at %08x, line %d px; start %d us before the frame end, deadline %d us after it "
-                              "(top row %d us); %d frames dropped (encoder busy past the deadline: %d), %d verify frames (RAWC); timer/rel errors %d\n",
+                              "(top row %d us); %d frames dropped (encoder busy past the deadline: %d), %d verify frames (RAWV); timer/rel errors %d\n",
                               c_src, pitch * 8 / c_bpp, x_lead, (sv_irq_to_top > 300 && sv_irq_to_top < 40000 ? sv_irq_to_top : 1800) - X_LAT_US,
                               sv_irq_to_top, x_dbusy, x_late, x_vn, x_rel_bad);
         if (c_crx) rt_printf("v4.30 HPCopy: %d channels, %d in flight, %d lost completions\n", c_xch, c_xpar, x_cp_lost);
@@ -3305,7 +3596,7 @@ static void rt_task(void *unused)
             char *tb = f ? fio_malloc(64 * 1024) : 0;
             if (tb)
             {
-                int len = snprintf(tb, 256, "# %s.MLV %dx%d %d-bit, period %d us, lead %d us\nframe\tstart_rel_ms\tencode_ms\thpcopy_ms\tfree_ms\tcycle_ms\tstaging_wait_ms\tring_kb\n",
+                int len = snprintf(tb, 256, "# %s.MLV %dx%d %d-bit, period %d us, lead %d us, " RT_VER "\nframe\tstart_rel_ms\tencode_ms\thpcopy_ms\tfree_ms\tcycle_ms\tstaging_wait_ms\tring_kb\n",
                                    rr_base, c_cw, c_ch, c_bpp, sv_irq_med, x_lead);
                 for (uint32_t i = 0; i < x_logn; i++)
                 {
@@ -3327,6 +3618,11 @@ static void rt_task(void *unused)
     }
     snprintf(rt_last, sizeof(rt_last), "RT%02d %s%s: %d rec, %d miss", rt_run_id, c_mlv ? (c_bpp == 10 ? "MLV10 " : c_bpp == 12 ? "MLV12 " : "MLV14 ") : "",
              rt_sync_name[mode], frames, missed + drops);
+    if (c_hfr)                          /* v5.29 */
+        rt_printf("RESULT v5.29 HFR: slot %d, %d/%d fps, IRQ period %d us, MEM1 %dx%d %d-bit, %d frame events, %d recorded, %d written, "
+                  "%d dropped (%d past the deadline), %d missed, exit %d, %d CBR re-hooks, %d reflexes, lead %d us, %d unfinished last "
+                  "encode(s) discarded\n", c_hfr_slot, mlv_fps_nom, mlv_fps_den, sv_irq_med, m1_w, m1_h, c_bpp, nfr, frames, x_written,
+                  drops, x_late, missed, rr_hfr_exit, rr_hfr_rehooks, rr_hfr_reflex, x_lead, x_hfr_disc);
     if (rr_active)                      /* v18: clip summary for the user */
     {
         snprintf(rt_last, sizeof(rt_last), "%s.MLV %dx%d %d-bit%s, %d frames%s", rr_base, crop_w, crop_h, c_bpp,
@@ -3336,6 +3632,14 @@ static void rt_task(void *unused)
         if (missed + drops + x_ring_disc) rt_printf("!! clip lost %d frames (%d dropped: buffer full, %d missed, %d discarded: late after a ring-full stall)\n",
                                                   missed + drops + x_ring_disc, drops, missed, x_ring_disc);   /* v4.49 */
         if (pre_on && pre_armed_end) snprintf(rt_last, sizeof(rt_last), "pre-record %s", rr_pre_cancel ? "cancelled" : "stopped");
+        if (c_hfr)                      /* v5.29: short (NotifyBox "RAW: " + this <= 40 chars) */
+        {
+            int lost = missed + drops + x_ring_disc;
+            const char *err = w_err <= -10 && w_err >= -15 ? "ENC ERROR" : w_err ? "WRITE ERROR" : rr_full ? "card full" : "";
+            if (err[0]) snprintf(rt_last, sizeof(rt_last), "%s HFR: %s, %d fr", rr_base, err, (int)x_written);
+            else if (lost) snprintf(rt_last, sizeof(rt_last), "%s HFR: %d fr, %d lost", rr_base, (int)x_written, lost);
+            else snprintf(rt_last, sizeof(rt_last), "%s HFR: %d frames", rr_base, (int)x_written);
+        }
         if (w_n >= 20 && !w_err && card10 > 300) rr_card10 = card10;   /* menu's card speed */
     }
     if (c_dng)                          /* v20: silent session summary, per-frame list, INFO.TXT in the folder */
@@ -3357,9 +3661,9 @@ static void rt_task(void *unused)
             {
                 struct sp_rec *q = &sp_recs[i];
                 int32_t ms = (int32_t)(q->t_us - sp_press_us) / 1000;
-                int lat = q->seq < RT_MAXFR ? fl[q->seq].lat : 0;     /* frame event -> copy start, 0.1 ms */
+                int lat = q->seq < (uint32_t)rt_maxfr ? fl[q->seq].lat : 0;     /* frame event -> copy start, 0.1 ms */
                 int w = snprintf(b + len, cap - len, "F%04d.DNG %s%5d  %6d  %7d  %8d  %5d  %4d.%d  %s%s%s\n", i, ms < 0 ? "-" : "+",
-                                 ms < 0 ? -ms : ms, q->seq < RT_MAXFR ? fl[q->seq].dma_us : 0, q->swap_us / 1000,
+                                 ms < 0 ? -ms : ms, q->seq < (uint32_t)rt_maxfr ? fl[q->seq].dma_us : 0, q->swap_us / 1000,
                                  q->wr_us / 1000, q->chunk, lat / 10, lat % 10, (q->fl & F_TORN) ? "TORN? " : "",
                                  (q->fl & F_LATE) ? "late " : "", (q->fl & 0x100) ? "SWAP-CHECK-BAD" : "");
                 if (w > 0) len += MIN(w, cap - len - 1);
@@ -3388,10 +3692,11 @@ static void rt_task(void *unused)
         rt_flush();
         char n[32]; snprintf(n, sizeof(n), "ML/RT%02d.IDX", rt_run_id);
         FILE *f = FIO_CreateFile(n);
-        if (f) { FIO_WriteFile(f, fl, sizeof(*fl) * MIN(nfr, RT_MAXFR)); FIO_CloseFile(f); }
+        if (f) { FIO_WriteFile(f, fl, sizeof(*fl) * MIN(nfr, rt_maxfr)); FIO_CloseFile(f); }
     }
 
 done:
+    rr_hfr_wait = 0;                        /* v5.29 */
     sp_ih_on = 0; sp_mid_on = 0;            /* v3.11 */
     if (w_done) rr_pre = 0;                 /* v4.8 (never under a live writer) */
     if (ra_started) ra_stop();              /* v19: error paths */
@@ -3415,7 +3720,7 @@ done:
     else NotifyBox(8000, "Record test: DONE %s", rt_last);
 out:
     if (rt_logbuf) free(rt_logbuf);
-    if (fl) free(fl);
+    if (fl) { if (fl_fio) fio_free(fl); else free(fl); }
     if (wl) free(wl);
     if (tl) free(tl);
     if (smp) free(smp);
@@ -3442,6 +3747,7 @@ static void rr_task(void *unused)
     rt_last[0] = 0;
     rt_task(0);                         /* synchronous; clears rt_busy */
     rr_active = 0; rr_stop = 0;
+    rr_hfr_req = 0;                     /* v5.29 */
 }
 
 static void rr_key_flush(void);
@@ -3489,7 +3795,10 @@ static void rr_status_task(void *unused)
         }
         else if (rr_stop) snprintf(t, sizeof(t), " stopping... ");
         else if (rr_pre) snprintf(t, sizeof(t), " PRE-REC %d.%ds ", rr_pre_ms[rr_pre_sel & 3] / 1000, rr_pre_ms[rr_pre_sel & 3] / 100 % 10);   /* v4.8 */
+        else if (rr_hfr_wait) snprintf(t, sizeof(t), " HFR: waiting for Canon ");   /* v5.29 */
         else if (!rr_t0_ms) snprintf(t, sizeof(t), " raw: starting ");
+        else if (c_hfr && rr_hfr_req) snprintf(t, sizeof(t), " HFR %02d:%02d %dfr -%d %dMB/s ", s_rec / 60, s_rec % 60, x_frames,
+                                               drops + missed, x_rate);   /* v5.29: frames compressed, lost */
         else if (c_crx) snprintf(t, sizeof(t), " REC %02d:%02d LL%d %dMB/s ", s_rec / 60, s_rec % 60, c_bpp, x_rate);   /* v4.26: lossless: compressed rate instead of the size */
         else snprintf(t, sizeof(t), " REC %02d:%02d %dx%d %db ", s_rec / 60, s_rec % 60, c_cw, c_ch, c_bpp);   /* v18: + size */
         if (shown && !strcmp(t, last)) continue;
@@ -3693,6 +4002,16 @@ static void sp_sim_select(void *priv, int delta)
 
 extern int tall4k_keys(int k);          /* v4.79 tall4k_r.c: Taller 4K mode key guard */
 int rawrec_on(void) { return rr_on; }
+/* v5.29: REC events in Canon's HFR mode: 1 = HFR standby (the press arms an HFR clip), 2 = Canon's HFR REC runs or an HFR
+ * clip is going (the press stops it), 0 = not HFR (REC as before). In HFR every REC event goes to Canon. */
+static int rr_hfr_keys(void)
+{
+    if (!rr_hfr_on) return 0;
+    if (rr_active || rr_hfr_req) return rr_hfr_req ? 2 : 0;   /* rr_hfr_req: from the press until rr_task ends */
+    if (rr_hfr_standby_now()) return 1;
+    if (RR_SMODE() == 9 && rr_hfr_slot_ok(RR_SLOT())) return 2;
+    return 0;
+}
 int handle_rawrec_keys(struct event *event)
 {
     int p0 = event->param;
@@ -3708,6 +4027,20 @@ int handle_rawrec_keys(struct event *event)
     if (p == 0x9D) return 1;            /* GMT_OLC_INFO_CHANGED: Canon-internal, frequent */
     if (p != RR_KEY_REC_PRESS && p != RR_KEY_REC_NOTIFY && p != RR_KEY_REC_UNPRESS) return rr_key_log(p, 0);
     if (!lv || gui_menu_shown()) return rr_key_log(p, 0);
+    int hfr = lv_movie_select == LVMS_ENABLE_MOVIE ? rr_hfr_keys() : 0;
+    if (hfr)                            /* v5.29: Canon HFR: REC is Canon's; the press also arms / stops the raw clip */
+    {
+        if (p == RR_KEY_REC_PRESS)
+        {
+            if (rr_active) rr_stop = 1;     /* Canon stops too; the clip also ends when Canon leaves mode 9 */
+            else if (hfr == 1 && !rt_busy)
+            {
+                rt_busy = 1; rr_hfr_req = 1;
+                task_create("rr_task", 0x1e, 0x2000, rr_task, 0);
+            }
+        }
+        return rr_key_log(p, 0);
+    }
     if (p != RR_KEY_REC_PRESS) return rr_key_log(p, RECORDING ? 0 : 1);  /* if Canon records anyway, let its notices through */
     if (rr_active) { if (rr_pre) rr_pre_trig = 1; else rr_stop = 1; return rr_key_log(p, 1); }   /* v4.8: armed: 2nd press records */
     if (rt_busy) return rr_key_log(p, 1);   /* a test run is going: ignore, but don't start Canon recording either */
@@ -3913,6 +4246,19 @@ extern int t4_guide;                     /* v5.09 tall4k_r.c: frame guide positi
 extern MENU_UPDATE_FUNC(tall4k_height_update);
 extern int t4_view;                      /* v5.14 tall4k_r.c: screen view (CONFIG_INT t4.view) */
 extern MENU_UPDATE_FUNC(tall4k_view_update);
+/* v5.29: Canon's HFR movie mode is set (menu lines): the Mem1Path alt-size words of the HFR path build. Not m_SensorMode:
+ * Canon may change live engine state while the ML menu is open (skill rule), the path's config words stay. */
+static int rr_hfr_menu_mode(void)
+{
+    return MEM(RT_PATH + 0x28) == 1 && MEM(RT_PATH + 0x20) == RR_HFR_W && MEM(RT_PATH + 0x24) == RR_HFR_H;
+}
+static MENU_UPDATE_FUNC(rr_hfr_update)
+{
+    if (!rr_hfr_on) { MENU_SET_WARNING(MENU_WARN_INFO, "OFF: in Canon HFR, REC records 59.94p raw only."); return; }
+    if (!rr_crx || !rr_crx_src) MENU_SET_WARNING(MENU_WARN_ADVICE, "HFR needs Lossless + Direct source.");
+    else if (rr_hfr_menu_mode()) MENU_SET_WARNING(MENU_WARN_INFO, "HFR: REC starts Canon 720p + raw");
+    else MENU_SET_WARNING(MENU_WARN_INFO, "For Canon movie High Frame Rate: Enable.");
+}
 static MENU_UPDATE_FUNC(rr_main_update)
 {
     if (!rr_on) return;
@@ -3920,6 +4266,11 @@ static MENU_UPDATE_FUNC(rr_main_update)
     int bpp = rt_fmt_bpp[rt_fmt_sel ? rt_fmt_sel : 1];
     if (rt_crop_sel == RT_CROP_FULL) MENU_SET_VALUE("Full frame, %d-bit", bpp);
     else MENU_SET_VALUE("%dx%d %d-bit", rt_crop_wh[rt_crop_sel][0], rt_crop_wh[rt_crop_sel][1], bpp);
+    if (rr_hfr_on && rr_hfr_menu_mode())    /* v5.29 */
+    {
+        MENU_SET_VALUE("HFR 2304x786, %d-bit", bpp);
+        MENU_SET_WARNING(MENU_WARN_INFO, "HFR: REC starts Canon 720p + raw");
+    }
     if (tall4k_active()) MENU_SET_VALUE(t4_pmode == 1 ? "4K 16:9 4104x2312, 10-bit" : t4_pmode == 3 ? "4K wide 4320x2168, 10-bit" : t4_pmode == 4 ? "4K wide 16:9 4320x2430, 10-bit" : "4K tall 4104x2648, 10-bit");
     if (rr_active) MENU_SET_RINFO("REC");
 }
@@ -3947,6 +4298,16 @@ static MENU_UPDATE_FUNC(rr_rate_update)
 {
     if (rt_crop_sel < 0 || rt_crop_sel >= COUNT(rt_crop_wh)) rt_crop_sel = 0;
     int bpp = rt_fmt_bpp[rt_fmt_sel ? rt_fmt_sel : 1];
+    if (rr_hfr_on && rr_hfr_menu_mode())    /* v5.29: Canon HFR: 2304x786 lossless at 100 / 119.88 (typical scene) */
+    {
+        uint32_t kb = (uint32_t)RR_HFR_W * RR_HFR_H * (bpp == 10 ? 449 : bpp == 12 ? 645 : 844) / 800 / 1024;   /* KiB per frame (32-bit safe) */
+        int r100 = (int)(kb * 1000 / 1024), r120 = (int)(kb * 1200000 / 1001 / 1024);                            /* MiB/s x10 */
+        MENU_SET_VALUE("HFR %d / %d MiB/s", (r100 + 5) / 10, (r120 + 5) / 10);
+        MENU_SET_RINFO("card %d", (rr_card10 + 5) / 10);
+        if (r120 > rr_card10) MENU_SET_WARNING(MENU_WARN_ADVICE, "HFR at 100 / 119.88 fps (lossless estimate): above the card's speed.");
+        else MENU_SET_WARNING(MENU_WARN_INFO, "HFR at 100 / 119.88 fps, lossless estimate (scene dependent).");
+        return;
+    }
     uint32_t r24 = rr_rate10(rt_crop_sel, bpp, 0), r30 = rr_rate10(rt_crop_sel, bpp, 1), card = rr_card10;
     MENU_SET_VALUE("%d / %d MiB/s", (r24 + 5) / 10, (r30 + 5) / 10);
     MENU_SET_RINFO("card %d", (card + 5) / 10);
@@ -4111,6 +4472,14 @@ static struct menu_entry rr_menu[] = {
                 .choices = CHOICES("HPCopy", "HPCopy+EDMAC"),
                 .help    = "Direct source: HPCopy+EDMAC copies each compressed frame on two engines (faster, v4.31).",
                 .help2   = "HPCopy: one engine. 12-bit 4K 29.97p always uses HPCopy (any overlap froze it).",
+            },
+            {
+                .name    = "HFR with Canon REC",
+                .priv    = &rr_hfr_on,
+                .max     = 1,
+                .update  = rr_hfr_update,
+                .help    = "Canon HFR (119.88/100 fps): REC starts Canon's 720p clip and records raw 2304x786 too.",
+                .help2   = "Lossless + Direct, no audio, 3x5 subsampled (stretch 5/3 tall). Starts ~2 s after Canon.",
             },
             {
                 .name    = "Pre-record",

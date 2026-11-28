@@ -27,7 +27,7 @@ for k, b in enumerate(data):
             w, h = struct.unpack_from('<HH', b, o + 16); bpp = struct.unpack_from('<i', b, o + 20 + 24)[0]
         elif t == b'VIDF':
             vidf[struct.unpack_from('<I', b, o + 16)[0]] = (k, o)
-        elif t == b'RAWC':
+        elif t == b'RAWV' or (t == b'RAWC' and sz > 64):   # v5.29 'RAWV'; older clips: 'RAWC' with a frame
             rawc[struct.unpack_from('<I', b, o + 16)[0]] = (k, o)
 print(f'{len(vidf)} VIDF, {len(rawc)} RAWC verify frames, {w}x{h} {bpp}-bit')
 ok = bad = 0

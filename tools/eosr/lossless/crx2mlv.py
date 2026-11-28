@@ -6,8 +6,10 @@ The camera writes each frame as a VIDF block holding a 'CRXV' record: Canon's CR
 plus the compressed tile/plane entries (each padded to 64 bytes). This decodes every frame with LibRaw's CRX
 decoder (crxdec, next to this script) and writes it back as ML raw_pixblock-packed pixels at the clip's bit depth.
 All other blocks (RAWI, IDNT, RTCI, WAVI, AUDF ...) are copied in file order; MLVI gets the plain RAW class and the
-total frame count. 'RAWC' blocks (v4.28 Direct+verify test frames, uncompressed copies) and NULL padding are dropped;
-crx_verify_rawc.py checks the RAWC frames.
+total frame count. 'RAWV' blocks (v4.28 Direct+verify test frames, uncompressed copies; named 'RAWC' before v5.29, kept
+recognisable by their size) and NULL padding are dropped; a 32-byte 'RAWC' (MLV raw capture info: v5.29 HFR clips, 3x5
+subsampling) is kept, so MLV App can stretch the frame;
+crx_verify_rawc.py checks the verify frames.
 
 usage: crx2mlv.py CLIP.MLV [OUT.MLV] [--check N]   (.M00, .M01 ... parts are picked up automatically)
   --check N: also verify N frames by re-reading the written output (unpack == decoded values)
@@ -120,7 +122,7 @@ def main():
     for o, t, sz in blocks(b0):
         if t == b'VIDF':
             break
-        if t == b'RAWC':                    # v4.28 verify frame (can be written before the first VIDF)
+        if t == b'RAWV' or (t == b'RAWC' and sz > 64):   # v4.28 verify frame (can be written before the first VIDF)
             continue
         blk = bytearray(b0[o:o + sz])
         if t == b'MLVI':
@@ -137,7 +139,7 @@ def main():
             if t == b'VIDF':
                 hdr_done = True
                 seq.append(('V', len(recs))); recs.append((k, o))
-            elif not hdr_done or t in (b'RAWC', b'MLVI', b'RAWI', b'IDNT', b'RTCI', b'WAVI', b'EXPO', b'LENS', b'WBAL'):
+            elif not hdr_done or t in (b'RAWC', b'RAWV', b'MLVI', b'RAWI', b'IDNT', b'RTCI', b'WAVI', b'EXPO', b'LENS', b'WBAL'):
                 pass
             elif t != b'NULL' or prev == b'AUDF':  # AUDF etc. after the header, with the NULL padding after AUDF
                 seq.append(('B', b[o:o + sz]))
