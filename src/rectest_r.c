@@ -194,7 +194,7 @@ static volatile uint32_t rr_t0_ms;
 static int rt_runs = 0;
 static int rt_run_id;
 static char rt_last[80] = "";
-#define RT_VER "v5.29"                  /* build of the recorder, printed in the run / clip lines */
+#define RT_VER "v5.30"                  /* build of the recorder, printed in the run / clip lines */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -1593,6 +1593,8 @@ extern uint32_t *crx_rec_wait_ms(uint32_t *us, int ms);   /* v4.49 */
 extern int crx_rec_copy(uint32_t dst, uint32_t src, uint32_t len);
 extern int crx_rec_copy_n(int n, const uint32_t *dst, const uint32_t *src, const uint32_t *len, int maxpar);   /* v4.30 */
 extern int crx_rec_hpc_channels(void);
+extern volatile uint32_t crx_cs_calls, crx_cs_retry, crx_cs_max_us, crx_cs_slp_us, crx_cs_ch0;   /* v5.30 HFR copy diagnostics */
+extern void crx_cs_reset(void);
 extern void crx_rec_end(void);
 #define RT_XSB_BYTES (16 * 1024 * 1024)
 #define RT_XSB_MAX   12                 /* v4.26: was 3; the raw ring is now only RT_XRAW chunks, the rest is staging */
@@ -1711,6 +1713,12 @@ static volatile uint32_t x_plan_t, x_plan_dl, x_cmd_t, x_started_fn, x_late, x_r
 static volatile int32_t x_drel;         /* start command time - frame-end IRQ, us (negative = before) */
 struct x_flog { uint32_t fn; int16_t rel; uint16_t enc, cp, fr, cyc, wt, ring; };   /* 0.1 ms units; ring = KB used (v4.49) */
 static struct x_flog *x_log;
+/* v5.30 HFR copy diagnostics (ML/LOGS/HFRCP.TSV): why is a frame's copy-out slow? One row per recorded frame. Read-only. */
+struct x_dg { uint32_t fn, t_us; uint16_t wd, cp, slow, kb, slp; uint8_t calls, retry, ch0, wr; };
+static struct x_dg *x_dg;
+static uint32_t x_dgn, x_dgmax;
+static volatile uint32_t x_dg_t, x_dg_cp, x_dg_kb, x_dg_wr;     /* set by rt_x_put for the frame just copied */
+static volatile uint32_t w_wr_in, w_wr_cnt;                     /* the writer is inside FIO_WriteFile / writes started */
 static volatile uint32_t x_logn;
 #define X_LOGMAX 2400
 #define X_LOGMAX_HFR 7200               /* v5.29: 60 s at 119.88 (115 KB, fio_malloc'd like the 2400 one) */
@@ -1866,6 +1874,10 @@ static int rt_x_put(uint32_t *hd, uint32_t us, struct rt_vidf *pv, int *psi, uin
     cd[nc] = o; cs[nc] = ha; cl[nc++] = AL64(hs); o += AL64(hs);
     for (uint32_t i = 0; i < n; i++) if (es[i]) { cd[nc] = o; cs[nc] = ea[i]; cl[nc++] = AL64(es[i]); o += AL64(es[i]); }
     int r;
+    uint32_t dg_kb = 0; for (int i = 0; i < nc; i++) dg_kb += cl[i];
+    uint32_t dg_wr0 = w_wr_in, dg_wc0 = w_wr_cnt;   /* v5.30 */
+    crx_cs_reset();
+    x_dg_t = rt_us() - rt_t0;
     if (c_xsplit)                               /* v4.31 */
     {
         uint64_t tot = 0; for (int i = 0; i < nc; i++) tot += cl[i];
@@ -1909,6 +1921,8 @@ static int rt_x_put(uint32_t *hd, uint32_t us, struct rt_vidf *pv, int *psi, uin
     else r = crx_rec_copy_n(nc, cd, cs, cl, c_xpar);
     if (r == -2) x_cp_lost++;
     tc = (uint32_t)get_us_clock() - tc;
+    x_dg_cp = tc; x_dg_kb = dg_kb >> 10;                                    /* v5.30 */
+    x_dg_wr = (dg_wr0 & 1) | (w_wr_in << 1) | (w_wr_cnt != dg_wc0 ? 4 : 0);
     if (x_bc < XB_N) { rt_bc("t=%d frame %d: copied (r %d, %d us, EDMAC jobs %d, split %d, fail %d)\n", get_ms_clock(), x_bc, r, tc, c_xsplit ? xe_n : 0, c_xsplit, xe_fail); x_bc++; }
     if (!x_frames && !r) memcpy(x_hdr0, (void *)(b + 64 + 192), 16);   /* CMP1 start (staging copy), logged at the end */
     x_stage = 5;
@@ -1923,6 +1937,30 @@ static int rt_x_put(uint32_t *hd, uint32_t us, struct rt_vidf *pv, int *psi, uin
     x_cp_sum += tc; if (tc > x_cp_max) x_cp_max = tc;
     if (fu > x_free_max) x_free_max = fu;
     return 0;
+}
+
+/* v5.30: HPCopy speed outside the clip's own traffic. A frame's 9 chunk copies (~112 KB each) between two idle staging
+ * buffers, 20 times, then one 1 MB copy: what the copy-out costs when only Canon's own work is running. Run right after
+ * Canon's REC ended (Canon still closing its clip) and again 1.5 s later (Canon idle). Compare with the in-clip copy times. */
+static void rt_hfr_cp_base(const char *tag)
+{
+    if (nsb < 2 || !xsb[0].base || !xsb[1].base) return;
+    uint32_t d[9], sc[9], l[9];
+    for (int i = 0; i < 9; i++) { sc[i] = xsb[0].base + i * 0x40000; d[i] = xsb[1].base + i * 0x40000; l[i] = 112 * 1024; }
+    uint32_t sum = 0, mx = 0, mn = 0xFFFFFFFF, over = 0; int bad = 0;
+    crx_cs_reset();
+    for (int k = 0; k < 20; k++)
+    {
+        uint32_t t = rt_us();
+        if (crx_rec_copy_n(9, d, sc, l, c_xpar)) bad++;
+        t = rt_us() - t;
+        sum += t; if (t > mx) mx = t; if (t < mn) mn = t; if (t > 8335) over++;
+    }
+    uint32_t big = rt_us();
+    if (crx_rec_copy_n(1, d, sc, (const uint32_t[]){ 1024 * 1024 }, 1)) bad++;
+    big = rt_us() - big;
+    rt_printf("v5.30 HFR copy baseline (%s): 9 x 112 KB avg %d us (min %d, max %d, %d of 20 over 8.3 ms), %d retries, 1 MB %d us, errors %d, pool free %d\n",
+              tag, sum / 20, mn, mx, over, crx_cs_retry, big, bad, crx_cs_ch0);
 }
 
 static int nfr;                         /* tentative (defined with the capture state below) */
@@ -1964,6 +2002,7 @@ static void rt_crx_task(void *unused)
             if (x_plan) give_semaphore(rt_fsem);
             continue;
         }
+        uint32_t t_wd = rt_us();                /* v5.30: the encode's callback has run */
         if (!hd) { w_err = -10; break; }        /* x_dstate stays 1: no more encodes start */
         if (c_hfr && !held && x_dfn >= rt_nfr_now())   /* v5.29: this frame's IRQ not seen yet (the encode ran ahead of it) */
         {
@@ -2012,6 +2051,14 @@ static void rt_crx_task(void *unused)
         }
         int e = rt_x_put(hd, us, &v, &si, &pos, &nfr, pipe);
         if (pipe) held = hd;                    /* freed after the next frame's encode (also on errors) */
+        if (!e && x_dg && x_dgn < x_dgmax)      /* v5.30 */
+        {
+            struct x_dg *G = &x_dg[x_dgn++];
+            G->fn = v.frame; G->t_us = x_dg_t;
+            G->wd = MIN((t_wd - cmd_t) / 100, 65535); G->cp = MIN(x_dg_cp / 100, 65535);
+            G->slow = MIN(crx_cs_max_us / 100, 65535); G->kb = MIN(x_dg_kb, 65535); G->slp = MIN(crx_cs_slp_us / 100, 65535);
+            G->calls = MIN(crx_cs_calls, 255); G->retry = MIN(crx_cs_retry, 255); G->ch0 = MIN(crx_cs_ch0, 255); G->wr = x_dg_wr;
+        }
         if (!e && x_log && x_logn < x_logmax)   /* v4.29 per-frame timing (ML/LOGS/CRXREC.TSV) */
         {
             struct x_flog *L = &x_log[x_logn++];
@@ -2144,7 +2191,9 @@ static void rt_writer_crx(void *unused)
             if (e) { w_err = e; break; }
             if (w_renum) rt_x_renum(xsb[wi].base, bytes);   /* v4.26 */
             uint32_t t = rt_us();
+            w_wr_cnt++; w_wr_in = 1;                /* v5.30 */
             int r = FIO_WriteFile(w_file, (void *)xsb[wi].base, bytes);
+            w_wr_in = 0;
             t = rt_us() - t;
             if (w_n < RT_MAXW) { wl[w_n].t_ms = (rt_us() - rt_t0) / 1000; wl[w_n].us = t; wl[w_n].bytes = bytes; }
             w_n++;
@@ -3277,6 +3326,12 @@ static void rt_task(void *unused)
         if (c_crxd && !x_log) { x_log = fio_malloc(x_logmax * sizeof(struct x_flog)); x_logcap = x_log ? x_logmax : 0; }
         if (c_crxd && !x_log && x_logmax > X_LOGMAX) { x_logmax = X_LOGMAX; x_log = fio_malloc(x_logmax * sizeof(struct x_flog)); x_logcap = x_log ? x_logmax : 0; }
         if (x_logmax > x_logcap) x_logmax = x_logcap;
+        x_dgn = 0; x_dgmax = 0;                 /* v5.30: HFR copy diagnostics (one row per recorded frame) */
+        if (c_hfr && c_crxd)
+        {
+            if (!x_dg) x_dg = fio_malloc(X_LOGMAX_HFR * sizeof(struct x_dg));
+            if (x_dg) x_dgmax = X_LOGMAX_HFR;
+        }
         x_go = 0; w_xs0 = 0; w_fn0_set = 0; x_trig_fn = x_trig_ts = x_written = x_kb = w_pre_cnt = 0; memset(x_hdr0, 0, sizeof(x_hdr0));
     }
     if (pre_on && c_crx)                /* v4.26: kept compressed, in staging buffers (rt_x_pre_trim) */
@@ -3520,6 +3575,12 @@ static void rt_task(void *unused)
         if (!w_bytes && !w_part) { FIO_RemoveFile(w_name); rt_printf("no frames written: %s removed\n", w_name); }
     }
     else if (!w_done) rt_printf("writer still busy after %d s; file left open, buffers kept\n", c_dng ? 600 : 30);
+    if (c_hfr && c_crxd && w_done && !w_err)    /* v5.30 */
+    {
+        rt_hfr_cp_base("Canon just stopped");
+        msleep(1500);
+        rt_hfr_cp_base("1.5 s later");
+    }
     if (!c_abort) rt_end();
     rt_unhook();
 
@@ -3609,6 +3670,34 @@ static void rt_task(void *unused)
                                     L->fn, rs, L->enc / 10, L->enc % 10, L->cp / 10, L->cp % 10,
                                     L->fr / 10, L->fr % 10, L->cyc / 10, L->cyc % 10, L->wt / 10, L->wt % 10, L->ring);
                     if (len > 64 * 1024 - 100) { FIO_WriteFile(f, tb, len); len = 0; }
+                }
+                if (len) FIO_WriteFile(f, tb, len);
+                fio_free(tb);
+            }
+            if (f) FIO_CloseFile(f);
+        }
+        if (c_hfr && x_dg && x_dgn)         /* v5.30: ML/LOGS/HFRCP.TSV, appended per clip */
+        {
+            FILE *f = FIO_CreateFileOrAppend("ML/LOGS/HFRCP.TSV");
+            char *tb = f ? fio_malloc(64 * 1024) : 0;
+            if (tb)
+            {
+                int len = snprintf(tb, 256, "# %s.MLV slot %d period %d us " RT_VER "\nframe\tt_ms\twd_ms\tcopy_ms\tslowest_call_ms\tcalls\tretries\tasleep_ms\tkb\tpool_free\twriter(1 in,2 end,4 started)\n",
+                                   rr_base, c_hfr_slot, sv_irq_med);
+                for (uint32_t i = 0; i < x_dgn; i++)
+                {
+                    struct x_dg *G = &x_dg[i];
+                    len += snprintf(tb + len, 100, "%d\t%d.%d\t%d.%d\t%d.%d\t%d.%d\t%d\t%d\t%d.%d\t%d\t%d\t%d\n",
+                                    G->fn, G->t_us / 1000, (G->t_us / 100) % 10, G->wd / 10, G->wd % 10, G->cp / 10, G->cp % 10,
+                                    G->slow / 10, G->slow % 10, G->calls, G->retry, G->slp / 10, G->slp % 10, G->kb, G->ch0, G->wr);
+                    if (len > 64 * 1024 - 120) { FIO_WriteFile(f, tb, len); len = 0; }
+                }
+                len += snprintf(tb + len, 60, "# writes (start_ms, duration_ms, KB)\n");
+                for (int i = 0; i < (int)w_n && i < RT_MAXW; i++)
+                {
+                    uint32_t en = wl[i].t_ms, du = wl[i].us / 1000;
+                    len += snprintf(tb + len, 60, "# w\t%d\t%d\t%d\n", en > du ? en - du : 0, du, wl[i].bytes >> 10);
+                    if (len > 64 * 1024 - 120) { FIO_WriteFile(f, tb, len); len = 0; }
                 }
                 if (len) FIO_WriteFile(f, tb, len);
                 fio_free(tb);

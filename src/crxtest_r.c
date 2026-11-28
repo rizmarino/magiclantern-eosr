@@ -1036,10 +1036,28 @@ uint32_t crx_rec_free_q(uint32_t *hd)
     if (take_semaphore(cx_frsem, 500)) return 500000;
     return (uint32_t)(get_us_clock() - t);
 }
+/* v5.30 HFR copy diagnostics (read by rectest_r.c per frame): calls, retries for "no free channel", the slowest call,
+ * time asleep in retries, and the channel pool's free count when the frame's copy began. Read-only bookkeeping. */
+volatile uint32_t crx_cs_calls, crx_cs_retry, crx_cs_max_us, crx_cs_slp_us, crx_cs_ch0;
+void crx_cs_reset(void)
+{
+    crx_cs_calls = crx_cs_retry = crx_cs_max_us = crx_cs_slp_us = 0;
+    crx_cs_ch0 = MEM(0x4F64);
+}
 int crx_rec_copy(uint32_t dst, uint32_t src, uint32_t len)   /* HPCopy (XDMAC); 1 = no free channel, retried */
 {
     int r, tries = 0;
-    while ((r = HPCopy((void *)dst, (void *)src, len)) == 1 && tries++ < 100) msleep(1);
+    uint32_t t0 = (uint32_t)get_us_clock();
+    while ((r = HPCopy((void *)dst, (void *)src, len)) == 1 && tries++ < 100)
+    {
+        uint32_t t1 = (uint32_t)get_us_clock();
+        msleep(1);
+        crx_cs_slp_us += (uint32_t)get_us_clock() - t1;
+        crx_cs_retry++;
+    }
+    uint32_t dt = (uint32_t)get_us_clock() - t0;
+    crx_cs_calls++;
+    if (dt > crx_cs_max_us) crx_cs_max_us = dt;
     return r;
 }
 /* v4.30: several copies in flight on separate XDMAC channels. HPCopyAsync (System::HPCopy.c, 0xE0328AB0) takes a
@@ -1059,8 +1077,10 @@ int crx_rec_copy_n(int n, const uint32_t *dst, const uint32_t *src, const uint32
         if (!len[i]) continue;
         while (out >= maxpar && !err) { if (take_semaphore(cx_cpsem, 1000)) err = -2; else out--; }
         int tries = 0;
+        crx_cs_calls++;
         while (!err && HPCopyAsync((void *)dst[i], (void *)src[i], len[i], cx_cp_cb, 0) == 1)
         {
+            crx_cs_retry++;
             if (out) { if (take_semaphore(cx_cpsem, 1000)) err = -2; else out--; }
             else if (tries++ < 100) msleep(1);
             else err = 1;
