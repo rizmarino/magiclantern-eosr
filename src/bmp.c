@@ -207,6 +207,18 @@ static uint32_t *r_shadow = NULL;
 static uint32_t *r_shadow_rgb = NULL;
 static int r_full_countdown = 0;
 static volatile int r_force_full = 1;   /* v4.6: shadow known stale (clear, other conversion path): next pass full */
+
+/* M-Film (film OS module): the 256 ARGB colours of the indexed -> RGBA conversion, in place of ML's
+ * own table (DIGIC 4/5 bodies rewrite the LCD_Palette registers for this, which the R doesn't have).
+ * NULL gives ML's table back. The table is read on every refresh pass, so it must stay valid until
+ * it is replaced. A change forces one full pass, as the diff shadow only sees changed indices. */
+static const uint32_t *r_ext_palette = NULL;
+void bmp_set_palette_argb(const uint32_t *pal)
+{
+    r_ext_palette = pal;
+    r_force_full = 1;
+    ml_refresh_display_needed = 1;
+}
 uint32_t r_refresh_us_last = 0, r_refresh_us_max = 0, r_refresh_count = 0, r_refresh_words_last = 0;
 uint32_t r_conv_us_max = 0, r_ximr_us_max = 0, r_full_count = 0;
 static int r_prev_evf = -1;
@@ -586,6 +598,10 @@ static uint32_t indexed2uyvyLUT[COLOR_ORANGE + 1] = {
 
 uint32_t indexed2rgb(uint8_t color)
 {
+#if defined(CONFIG_R) && !defined(CONFIG_INSTALLER)
+    const uint32_t *ext = r_ext_palette;
+    if (ext) return ext[color];
+#endif
     if (color < RGB_LUT_SIZE)
     {
         return indexed2rgbLUT[color];

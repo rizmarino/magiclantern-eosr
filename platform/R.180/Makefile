@@ -43,6 +43,7 @@ ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/tall4k_r.o     # v4.61 taller 4K: Movie > RAW 
 # the source stays for reference (skill references/dual-iso.md)
 # v3.16: audprobe_r.o (Debug > Audio probe) and memsurvey_r.o (Debug > Memory survey) left out: finished test
 # tools; ML footprint is Canon heap (silent-burst lock-up when the buffer clears)
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/filmhook.o
 
 include ../Makefile
 .DEFAULT_GOAL := $(BUILD_DIR)/cam_complete

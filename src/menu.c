@@ -39,6 +39,7 @@
 #include "debug.h"
 #include "lvinfo.h"
 #include "powersave.h"
+#include "filmroll.h"
 
 #define CONFIG_MENU_ICONS
 //~ #define CONFIG_MENU_DIM_HACKS
@@ -5683,6 +5684,15 @@ static void close_canon_menu()
 
 static void menu_open() 
 { 
+#ifdef FEATURE_FILMROLL
+#ifdef FEATURE_FILMOS_MODULE
+    if (filmroll_menu_requested())      /* 0: the module isn't loaded, ML's menu opens */
+        return;
+#else
+    filmroll_menu_requested();
+    return;
+#endif
+#endif
     if (menu_shown)
         return;
 

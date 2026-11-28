@@ -31,6 +31,7 @@ CFLAGS += -march=$(MODULE_ARCH)
 
 # List of modules that are built by default, including
 # when building a zip for a cam.
+# lua dropped by film-mode fork (newlib header clash with gcc 14)
 ML_MODULES = \
     raw_video/mlv_lite \
     raw_video/mlv_play \
@@ -46,7 +47,6 @@ ML_MODULES = \
     arkanoid \
     deflick \
     img_name \
-    lua \
     bench \
     selftest \
     adv_int \

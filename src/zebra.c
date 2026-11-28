@@ -23,6 +23,7 @@
  */
 
 #include "zebra.h"
+#include "filmroll.h"
 #include "vectorscope.h"
 #include "electronic_level.h"
 #include "dryos.h"
@@ -419,6 +420,9 @@ extern int idle_globaldraw_disable;
 
 int get_global_draw() // menu setting, or off if 
 {
+#ifdef FEATURE_FILMROLL
+    if (filmroll_overlays_active()) return 0;
+#endif
 #ifdef FEATURE_GLOBAL_DRAW
     
     #ifdef LV_OVERLAYS_MODE

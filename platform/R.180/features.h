@@ -103,3 +103,9 @@
 // for first hardware tests, ROM dumps enable qemu-eos emulation later
 #define CONFIG_CRASH_LOG
 #define CONFIG_AUTOBACKUP_ROM
+
+/* film camera mode (src/filmroll.c) */
+#define FEATURE_FILMROLL
+
+/* film-mode fork: the film OS is a module (build_fork.sh --module) */
+#define FEATURE_FILMOS_MODULE

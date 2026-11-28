@@ -8,6 +8,7 @@
 #include <boot-hack.h>
 #include <fps.h>
 #include <zebra.h>
+#include <filmroll.h>
 #include <lens.h>
 #include <config.h>
 #include <lvinfo.h>
@@ -524,6 +525,9 @@ int handle_common_events_by_feature(struct event * event)
     #endif
 
     if (handle_rawrec_keys(event) == 0) return 0;     /* EOS R raw recorder test (rectest_r.c) */
+#ifdef FEATURE_FILMROLL
+    if (handle_filmroll_keys(event) == 0) return 0;
+#endif
     if (handle_module_keys(event) == 0) return 0;
     if (handle_flexinfo_keys(event) == 0) return 0;
 
