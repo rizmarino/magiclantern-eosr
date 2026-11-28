@@ -194,7 +194,7 @@ static volatile uint32_t rr_t0_ms;
 static int rt_runs = 0;
 static int rt_run_id;
 static char rt_last[80] = "";
-#define RT_VER "v5.30"                  /* build of the recorder, printed in the run / clip lines */
+#define RT_VER "v5.31"                  /* build of the recorder, printed in the run / clip lines */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -219,6 +219,11 @@ static char rt_last[80] = "";
                                          * 22 measured): check on the first clip (the MLV keeps rows 0..785) */
 #define RR_HFR_PADR      16             /* right-edge columns that read ~2060 sd 6-10 in HFR (pad/dark?): outside the active area */
 static CONFIG_INT("r.rawrec.hfr", rr_hfr_on, 1);   /* Movie > RAW video (R) > HFR with Canon REC */
+/* v5.31 HFR tuning (R_TESTS menu): v5.30 showed the HFR compressor task waits a mean 7.4 ms (p90 26) after Canon's encode
+ * is done and each of its 6 copy calls can stall (rt_crx runs at 0x1b, below Canon's HFR tasks). 0 = as v5.29/v5.30;
+ * 1 = compressor task at 0x16; 2 = 0x14 (just below algsmgr's 0x13); 3 = 0x14 + 2 HPCopy calls in flight (both channels:
+ * Canon's own HPCopy users were never seen holding one in the v5.30 clips, pool free = 2 every frame). HFR clips only. */
+static CONFIG_INT("r.rawrec.hfrtune", rr_hfr_tune, 0);   /* research setting, in every build for now (R_TESTS isn't defined in this file) */
 static volatile int rr_hfr_req;         /* the REC press that started rr_task came in HFR standby */
 static volatile int rr_hfr_wait;        /* armed, waiting for Canon's REC (status line) */
 static int c_hfr, c_hfr_slot;           /* this clip is an HFR clip; its slot (10/11) */
@@ -3301,7 +3306,8 @@ static void rt_task(void *unused)
         x_top_hfr = c_hfr ? (c_hfr_slot == 11 ? 2860 : 1210) : 0;   /* v5.29: vertical blank of SensorDrive slot 10/11 [ROM] */
         if (c_hfr) rt_printf("v5.29 HFR timing: lead %d us, deadline IRQ + %d us (blank %d [ROM], survey IRQ->top %d, period %d / %d)\n",
                              x_lead, x_top_hfr > X_LAT_HFR_US ? x_top_hfr - X_LAT_HFR_US : 0, x_top_hfr, sv_irq_to_top, sv_irq_med, sv_est);
-        c_xch = crx_rec_hpc_channels(); c_xpar = c_xch >= 3 && c_xch <= 32 ? 2 : 1; x_cp_lost = 0;    /* v4.30 */
+        c_xch = crx_rec_hpc_channels(); c_xpar = c_xch >= 3 && c_xch <= 32 ? 2 : 1; x_cp_lost = 0;
+        if (c_hfr && rr_hfr_tune >= 3 && c_xch >= 2 && c_xch <= 32) c_xpar = 2;   /* v5.31: both channels */    /* v4.30 */
         rt_printf("v4.30 HPCopy: %d XDMAC channels, %d copies in flight\n", c_xch, c_xpar);
         if (rr_xsplit > 1 && !x_pipe_ok) rr_xsplit = 1;   /* v4.50: an old magic.cfg may still say Pipelined */
         c_xpipe = c_crxd && x_pipe_ok && rr_xsplit == 2 && !c_hfr;   /* v4.48; v5.29: never in HFR */
@@ -3452,7 +3458,10 @@ static void rt_task(void *unused)
             xe_quit = 0; xe_alive = 1;
             task_create("rt_xcp", 0x1a, 0x1000, rt_xcp_task, 0);
         }
-        task_create("rt_crx", 0x1b, 0x1000, rt_crx_task, 0);
+        int cprio = 0x1b;                       /* v5.31 */
+        if (c_hfr) cprio = rr_hfr_tune == 1 ? 0x16 : rr_hfr_tune >= 2 ? 0x14 : 0x1b;
+        if (c_hfr) rt_printf("v5.31 HFR tuning %d: compressor task priority 0x%x\n", rr_hfr_tune, cprio);
+        task_create("rt_crx", cprio, 0x1000, rt_crx_task, 0);
     }
     else task_create("rt_writer", 0x1c, 0x1000, rt_writer, 0);
     rt_flush();
@@ -3682,8 +3691,8 @@ static void rt_task(void *unused)
             char *tb = f ? fio_malloc(64 * 1024) : 0;
             if (tb)
             {
-                int len = snprintf(tb, 256, "# %s.MLV slot %d period %d us " RT_VER "\nframe\tt_ms\twd_ms\tcopy_ms\tslowest_call_ms\tcalls\tretries\tasleep_ms\tkb\tpool_free\twriter(1 in,2 end,4 started)\n",
-                                   rr_base, c_hfr_slot, sv_irq_med);
+                int len = snprintf(tb, 256, "# %s.MLV slot %d period %d us tune %d " RT_VER "\nframe\tt_ms\twd_ms\tcopy_ms\tslowest_call_ms\tcalls\tretries\tasleep_ms\tkb\tpool_free\twriter(1 in,2 end,4 started)\n",
+                                   rr_base, c_hfr_slot, sv_irq_med, rr_hfr_tune);
                 for (uint32_t i = 0; i < x_dgn; i++)
                 {
                     struct x_dg *G = &x_dg[i];
@@ -4569,6 +4578,14 @@ static struct menu_entry rr_menu[] = {
                 .update  = rr_hfr_update,
                 .help    = "Canon HFR (119.88/100 fps): REC starts Canon's 720p clip and records raw 2304x786 too.",
                 .help2   = "Lossless + Direct, no audio, 3x5 subsampled (stretch 5/3 tall). Starts ~2 s after Canon.",
+            },
+            {
+                .name    = "HFR tuning (test)",
+                .priv    = &rr_hfr_tune,
+                .max     = 3,
+                .choices = CHOICES("Off", "Priority high", "Priority higher", "Higher + 2 copies"),
+                .help    = "Research: HFR clips only. Raises the lossless compressor task above Canon's HFR tasks (v5.31).",
+                .help2   = "Higher + 2 copies also runs 2 HPCopy calls at once (both channels). Off = v5.30. Freeze: set Off.",
             },
             {
                 .name    = "Pre-record",
