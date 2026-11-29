@@ -221,6 +221,11 @@ void bmp_set_palette_argb(const uint32_t *pal)
 }
 uint32_t r_refresh_us_last = 0, r_refresh_us_max = 0, r_refresh_count = 0, r_refresh_words_last = 0;
 uint32_t r_conv_us_max = 0, r_ximr_us_max = 0, r_full_count = 0;
+/* M-Film eosr.23: running totals, for averages over a stretch (a screen transition) */
+uint32_t r_refresh_us_sum = 0, r_conv_us_sum = 0, r_ximr_us_sum = 0, r_refresh_words_sum = 0;
+/* M-Film eosr.23 A/B: 1 = write each 4 converted pixels as two 64-bit stores (the RGBA layer is uncached, so every
+ * store goes to memory on its own), 0 = four 32-bit stores as before. Set by the film OS per session, 0 otherwise. */
+int r_store_pairs = 0;
 static int r_prev_evf = -1;
 static int r_prev_opaque = -1;
 static int r_prev_scheme = -1;
@@ -285,6 +290,7 @@ static int r_refresh_diff(const uint8_t *b, uint32_t *rgb, int opaque)
     const uint32_t *b4 = (const uint32_t *)b;
     uint32_t *s4 = r_shadow;
     uint32_t changed = 0;
+    const int pairs = r_store_pairs && !((uintptr_t) rgb & 7);
     for (size_t w = 0; w < BMP_VRAM_SIZE / 4; w++)
     {
         uint32_t v = b4[w];
@@ -292,12 +298,21 @@ static int r_refresh_diff(const uint8_t *b, uint32_t *rgb, int opaque)
         s4[w] = v;
         changed++;
         uint32_t *d = rgb + w * 4;
+        if (pairs)
+        {
+            uint64_t lo = r_lut[v & 0xFF] | ((uint64_t) r_lut[(v >> 8) & 0xFF] << 32);
+            uint64_t hi = r_lut[(v >> 16) & 0xFF] | ((uint64_t) r_lut[v >> 24] << 32);
+            ((uint64_t *) d)[0] = lo;
+            ((uint64_t *) d)[1] = hi;
+            continue;
+        }
         d[0] = r_lut[v & 0xFF];
         d[1] = r_lut[(v >> 8) & 0xFF];
         d[2] = r_lut[(v >> 16) & 0xFF];
         d[3] = r_lut[v >> 24];
     }
     r_refresh_words_last = changed;
+    r_refresh_words_sum += changed;
     return 1;
 }
 #endif
@@ -418,7 +433,7 @@ void refresh_yuv_from_rgb(void)
 
 #if defined(CONFIG_R) && !defined(CONFIG_INSTALLER)
     uint64_t r_t1 = get_us_clock();
-    { uint32_t c = (uint32_t)(r_t1 - r_t0); if (c > r_conv_us_max) r_conv_us_max = c; }
+    { uint32_t c = (uint32_t)(r_t1 - r_t0); if (c > r_conv_us_max) r_conv_us_max = c; r_conv_us_sum += c; }
     /* v4.4: the menu closed while this pass painted transparent pixels black: menu_close's clrscr may already have
      * run, and later passes skip transparent pixels, so the black would stay over live view. Clear and redo. */
     if (r_menu_opaque_pass && !(gui_menu_shown() || r_ext_palette))
@@ -437,7 +452,7 @@ void refresh_yuv_from_rgb(void)
     give_semaphore(winsys_sem);
 #endif
 #if defined(CONFIG_R) && !defined(CONFIG_INSTALLER)
-    { uint32_t x = (uint32_t)(get_us_clock() - r_t1); if (x > r_ximr_us_max) r_ximr_us_max = x; }
+    { uint32_t x = (uint32_t)(get_us_clock() - r_t1); if (x > r_ximr_us_max) r_ximr_us_max = x; r_ximr_us_sum += x; }
 #endif
 #if !(defined(CONFIG_R) && !defined(CONFIG_INSTALLER))
     ml_refresh_display_needed = 0;
@@ -509,6 +524,39 @@ void r_menu_draw_end(void)
     r_menu_hold = 0;
     ml_refresh_display_needed = 1;
 }
+
+/* M-Film (film OS module) eosr.23: the same for its frames. Its fades and shutter rewrite the whole layer ~35 times
+ * a second at priority 0x1a, above this task (0x1e), and slept only 1-10 ms between frames: a conversion started in
+ * that gap was preempted by the next frame's writes and pushed a mix of two or three frames (torn), and most frames
+ * never reached the screen at all (jerky). begin waits for the frame pushed last to be converted (else it would be
+ * dropped for this one), then stops new conversions and waits out a running one; end pushes the frame once. The hold
+ * lapses by itself after R_FRAME_HOLD_MAX ms, so a frame left open can't stop the screen. Returns the ms waited, -1
+ * when it gave up after max_wait_ms (display off, a hold elsewhere). */
+#define R_FRAME_HOLD_MAX 300
+static volatile int r_frame_hold_since;         /* get_ms_clock() at begin, 0: none */
+static int r_frame_held(void)
+{
+    int s = r_frame_hold_since;
+    return s && get_ms_clock() - s < R_FRAME_HOLD_MAX;
+}
+int r_frame_begin(int max_wait_ms)
+{
+    int t0 = get_ms_clock();
+    while ((ml_refresh_display_needed || r_in_refresh) && get_ms_clock() - t0 < max_wait_ms)
+        msleep(1);
+    r_frame_hold_since = get_ms_clock() | 1;
+    asm volatile ("dmb" ::: "memory");
+    while (r_in_refresh && get_ms_clock() - t0 < max_wait_ms)
+        msleep(1);
+    int waited = get_ms_clock() - t0;
+    return waited >= max_wait_ms ? -1 : waited;
+}
+void r_frame_end(void)
+{
+    r_frame_hold_since = 0;
+    asm volatile ("dmb" ::: "memory");
+    ml_refresh_display_needed = 1;
+}
 #endif
 
 #if defined(CONFIG_INSTALLER)
@@ -531,7 +579,8 @@ void refresh_yuv_from_rgb_task(void *unused)
         extern volatile int r_refresh_hold;     /* riz: LV silent pictures hold refreshes while frames are copied */
         r_in_refresh = 1;                       /* set before testing r_menu_hold: see r_menu_draw_begin */
         if (r_mute_step()) { /* v4.7: ML layer muted (Clear overlays) */ }
-        else if (ml_refresh_display_needed && !ml_shutdown_requested && DISPLAY_IS_ON && !r_refresh_hold && !r_menu_hold)
+        else if (ml_refresh_display_needed && !ml_shutdown_requested && DISPLAY_IS_ON && !r_refresh_hold && !r_menu_hold
+                 && !r_frame_held())
         #else
         if (ml_refresh_display_needed && !ml_shutdown_requested && DISPLAY_IS_ON)
         #endif
@@ -541,6 +590,7 @@ void refresh_yuv_from_rgb_task(void *unused)
             refresh_yuv_from_rgb();
             uint32_t dt = (uint32_t)(get_us_clock() - t0);
             r_refresh_us_last = dt;
+            r_refresh_us_sum += dt;
             if (dt > r_refresh_us_max) r_refresh_us_max = dt;
             r_refresh_count++;
             #else
@@ -551,8 +601,9 @@ void refresh_yuv_from_rgb_task(void *unused)
         r_in_refresh = 0;
         // riz/eosr: poll faster for LV overlays; menu keeps the stock 50 ms (faster refreshes caught it mid-draw)
         // v4.5: a game/tool that blocks menu redraws (arkanoid) owns the screen: 20 ms, like LV overlays
+        // M-Film eosr.23: while its palette is set (film OS open) 4 ms: each frame waits for its push (r_frame_begin)
         extern int menu_redraw_blocked;
-        msleep(gui_menu_shown() && !menu_redraw_blocked ? 50 : ml_refresh_display_needed ? 10 : 20);
+        msleep(r_ext_palette ? 4 : gui_menu_shown() && !menu_redraw_blocked ? 50 : ml_refresh_display_needed ? 10 : 20);
         #else
         msleep(50); // max 20 fps refresh
         #endif
