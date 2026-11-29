@@ -154,6 +154,10 @@ extern int FIO_GetFileSize( const char * filename, uint32_t * size );
 extern struct fio_dirent * FIO_FindFirstEx( const char * dirname, struct fio_file * file );
 extern int FIO_FindNextEx( struct fio_dirent * dirent, struct fio_file * file );
 extern void FIO_FindClose( struct fio_dirent * dirent );
+
+/* EOS R: Canon's FindFirst handle table and ML's emptying of its dead slots (fio-ml.c); -1 where there is none */
+int fio_findfile_stats(int *dead, int *live, int *emptied);
+void fio_findfile_sweep_set(int on);
 extern int FIO_RenameFile(const char * src, const char * dst);
 extern int FIO_RemoveFile(const char * filename);
 extern int FIO_GetFileSize(const char * filename, uint32_t * size);

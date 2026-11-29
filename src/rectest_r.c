@@ -194,7 +194,7 @@ static volatile uint32_t rr_t0_ms;
 static int rt_runs = 0;
 static int rt_run_id;
 static char rt_last[80] = "";
-#define RT_VER "v5.31"                  /* build of the recorder, printed in the run / clip lines */
+#define RT_VER "v5.32"                  /* build of the recorder, printed in the run / clip lines (v5.32: fio-ml.c only) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),

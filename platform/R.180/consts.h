@@ -12,6 +12,12 @@
 #define CANON_ORIG_MMU_TABLE_ADDR   0xe0000000
 #define DRYOS_SGI_HANDLERS_PTR      0x402c
 
+/* Canon's m_findFile: 10 {handle, drive letter} slots that FirstEnt (_FIO_FindFirstEx 0xE053D706) fills and only
+ * FindClose empties; the literal at 0xE053DA40 holds the table's address (checked at run time). fio-ml.c. */
+#define FIO_FINDFILE_TABLE          0x29534
+#define FIO_FINDFILE_TABLE_LIT      0xE053DA40
+#define FIO_FINDFILE_SLOTS          10
+
 #define BR_ICACHE_INV_1     0xE0040072   /* first call to icache_invalidate, before cstart */
 #define BR_DCACHE_CLN_1     0xE0040068   /* first call to dcache_clean, before cstart */
 #define BR_DCACHE_CLN_2     0xE00400A0   /* second call to dcache_clean, before cstart */
