@@ -514,9 +514,29 @@ static void film_capture_check()
  * simulation on (lv_luma_is_accurate): otherwise LiveView is Canon's auto brightness and says nothing. Once
  * every 200 ms at most; a grid of uncached reads costs about a millisecond. Clipped at +-5 EV. */
 extern float logf(float);                   /* newlib's libm, linked into the module (powf is declared already) */
+/* the latest reading, for the frame's log line; METER.TXT: a correction in 1/8 EV (+ reads brighter),
+ * to set the needle against Canon's scale without a build (eosr.30) */
+static int meter_now_ev8 = 0, meter_now_ok = 0, meter_now_t = 0, meter_ymin = 0, meter_ymax = 0;
+static int meter_offset = 0x7fffffff;
+
+static void meter_offset_read()
+{
+    meter_offset = 0;
+    int size = 0;
+    char *b = (char *) read_entire_file("ML/DARKROOM/METER.TXT", &size);
+    if (!b) return;
+    char t[16];
+    int n = size < 15 ? size : 15;
+    memcpy(t, b, n); t[n] = 0;
+    fio_free(b);
+    meter_offset = COERCE(atoi(t), -40, 40);
+    dbg("meter: correction %+d/8 EV (METER.TXT)", meter_offset);
+}
+
 static int lv_meter_ev8(int *valid)
 {
     static int last_t = 0, last_ev8 = 0, last_ok = 0, logged = 0;
+    if (meter_offset == 0x7fffffff) meter_offset_read();
     int now = get_ms_clock();
     if (now - last_t < 200) { *valid = last_ok; return last_ev8; }
     last_t = now;
@@ -556,13 +576,14 @@ static int lv_meter_ev8(int *valid)
     float ev = mean > 0.5f ? logf(mean / grey) * 1.4426950f : -5.0f;     /* log2: logf / ln 2 */
     if (ev > 5) ev = 5;
     if (ev < -5) ev = -5;
-    last_ev8 = (int) (ev * 8 + (ev >= 0 ? 0.5f : -0.5f));
+    last_ev8 = COERCE((int) (ev * 8 + (ev >= 0 ? 0.5f : -0.5f)) + meter_offset, -40, 40);
     last_ok = 1;
     *valid = 1;
-    /* the first readings and then one in 50, to set it against Canon's own scale later */
-    if (logged < 20 || ++logged % 50 == 0)
+    meter_now_ev8 = last_ev8; meter_now_ok = 1; meter_now_t = now; meter_ymin = ymin; meter_ymax = ymax;
+    /* the first few, then each frame's own (record_frame); every reading in the log was too many */
+    if (logged < 5)
     {
-        if (logged < 20) logged++;
+        logged++;
         dbg("meter: %+d/8 EV (luma %d..%d, %dx%d), ap raw %d tv raw %d iso raw %d", last_ev8, ymin, ymax, W, H,
             lens_info.raw_aperture, lens_info.raw_shutter, lens_info.raw_iso);
     }
@@ -682,6 +703,15 @@ static void record_frame(int file_number)
         return;
     }
 
+#ifdef FOS_LV_METER
+    /* the meter as the frame was taken, beside it in the log: what the picture is checked against (eosr.30) */
+    if (meter_now_ok && get_ms_clock() - meter_now_t < 3000)
+        dbg("meter at frame %d (file %d): %+d/8 EV, %d ms before (luma %d..%d), ap raw %d tv raw %d iso raw %d",
+            frames_shot + 1, file_number, meter_now_ev8, get_ms_clock() - meter_now_t, meter_ymin, meter_ymax,
+            lens_info.raw_aperture, lens_info.raw_shutter, lens_info.raw_iso);
+    else
+        dbg("meter at frame %d (file %d): no reading (exposure simulation off?)", frames_shot + 1, file_number);
+#endif
     frames_shot++;
 
     char when[32];
@@ -2886,7 +2916,7 @@ static void startup_task()
  * logged f/1.6), and it has no meter reading (no AE_VALUE). Before decoding anything, what Canon sends: the
  * raw bytes of the exposure properties, as they change, next to what ML made of them. Only properties ML's
  * core already listens to on the R (lens.c), so nothing new is asked of Canon. The handlers copy, the main
- * loop logs (no card writes in Canon's property task). ML/DARKROOM/NOPROBE.TXT turns the logging off. */
+ * loop logs (no card writes in Canon's property task). Off unless ML/DARKROOM/PROBE.TXT is on the card (eosr.30). */
 #define PROBE_N 9
 static const char *probe_name[PROBE_N] = { "APERTURE", "APERTURE_AUTO", "SHUTTER", "SHUTTER_AUTO", "ISO", "ISO_AUTO",
                                            "AE", "LENS", "LENS_DYN" };
@@ -2918,7 +2948,7 @@ PROP_HANDLER(PROP_LENS_DYNAMIC_DATA) { probe_copy(8, buf, len); }
  * every 2 s), 600 lines a boot at most */
 static void probe_step()
 {
-    if (probe_off < 0) probe_off = (int) FIO_GetFileSize_direct("ML/DARKROOM/NOPROBE.TXT") >= 0;
+    if (probe_off < 0) probe_off = (int) FIO_GetFileSize_direct("ML/DARKROOM/PROBE.TXT") < 0;   /* opt-in since eosr.30 */
     if (probe_off || probe_lines >= 600) return;
     static int dyn_t = 0;
     int now = get_ms_clock();
