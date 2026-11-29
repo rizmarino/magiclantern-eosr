@@ -2802,6 +2802,75 @@ static void startup_task()
 /* Everything runs from one task that waits for ML to finish booting, so
  * nothing touches Canon's GUI state before it exists: start screen first,
  * then frame logging and the HUD. */
+
+#if defined(CONFIG_R) && defined(MODULE)
+/* ---------------------------------------------------------------- lens and meter probe (eosr.28)
+ *
+ * The film OS showed f/1.6 on the EOS R whatever the lens and the aperture (RF 16 f/2.8 and RF 50 f/1.8 both
+ * logged f/1.6), and it has no meter reading (no AE_VALUE). Before decoding anything, what Canon sends: the
+ * raw bytes of the exposure properties, as they change, next to what ML made of them. Only properties ML's
+ * core already listens to on the R (lens.c), so nothing new is asked of Canon. The handlers copy, the main
+ * loop logs (no card writes in Canon's property task). ML/DARKROOM/NOPROBE.TXT turns the logging off. */
+#define PROBE_N 9
+static const char *probe_name[PROBE_N] = { "APERTURE", "APERTURE_AUTO", "SHUTTER", "SHUTTER_AUTO", "ISO", "ISO_AUTO",
+                                           "AE", "LENS", "LENS_DYN" };
+static volatile uint8_t probe_buf[PROBE_N][32];
+static volatile int probe_len[PROBE_N], probe_seq[PROBE_N];
+static int probe_seen[PROBE_N], probe_lines = 0, probe_off = -1;
+static uint8_t probe_last[PROBE_N][32];
+
+static void probe_copy(int k, const void *buf, unsigned len)
+{
+    if (!buf) return;
+    unsigned n = len < 32 ? len : 32;
+    for (unsigned i = 0; i < n; i++) probe_buf[k][i] = ((const uint8_t *) buf)[i];
+    probe_len[k] = (int) len;
+    probe_seq[k]++;
+}
+
+PROP_HANDLER(PROP_APERTURE)          { probe_copy(0, buf, len); }
+PROP_HANDLER(PROP_APERTURE_AUTO)     { probe_copy(1, buf, len); }
+PROP_HANDLER(PROP_SHUTTER)           { probe_copy(2, buf, len); }
+PROP_HANDLER(PROP_SHUTTER_AUTO)      { probe_copy(3, buf, len); }
+PROP_HANDLER(PROP_ISO)               { probe_copy(4, buf, len); }
+PROP_HANDLER(PROP_ISO_AUTO)          { probe_copy(5, buf, len); }
+PROP_HANDLER(PROP_AE)                { probe_copy(6, buf, len); }
+PROP_HANDLER(PROP_LENS)              { probe_copy(7, buf, len); }
+PROP_HANDLER(PROP_LENS_DYNAMIC_DATA) { probe_copy(8, buf, len); }
+
+/* from the main loop, every 100 ms: each property whose bytes changed, once (the lens's moving data at most
+ * every 2 s), 600 lines a boot at most */
+static void probe_step()
+{
+    if (probe_off < 0) probe_off = (int) FIO_GetFileSize_direct("ML/DARKROOM/NOPROBE.TXT") >= 0;
+    if (probe_off || probe_lines >= 600) return;
+    static int dyn_t = 0;
+    int now = get_ms_clock();
+    for (int k = 0; k < PROBE_N; k++)
+    {
+        if (probe_seq[k] == probe_seen[k]) continue;
+        if (k == 8 && now - dyn_t < 2000) continue;
+        probe_seen[k] = probe_seq[k];
+        int len = probe_len[k], n = len < 32 ? len : 32, show = k >= 7 ? (n < 40 ? n : 40) : (n < 8 ? n : 8);
+        uint8_t b[32];
+        for (int i = 0; i < n; i++) b[i] = probe_buf[k][i];
+        if (!memcmp(b, probe_last[k], n)) continue;
+        memcpy(probe_last[k], b, n);
+        if (k == 8) dyn_t = now;
+        char hex[3 * 32 + 1];
+        hex[0] = 0;
+        for (int i = 0; i < show; i++) snprintf(hex + 3 * i, 4, "%02x ", b[i]);
+        if (k >= 7) dbg("probe: %s len %d: %s", probe_name[k], len, hex);
+        else dbg("probe: %s len %d: %s| ML ap %d (raw %d, %d..%d) tv raw %d iso raw %d, mode %d lv %d half %d",
+                 probe_name[k], len, hex, lens_info.aperture, lens_info.raw_aperture, lens_info.raw_aperture_min,
+                 lens_info.raw_aperture_max, lens_info.raw_shutter, lens_info.raw_iso, shooting_mode, lv, get_halfshutter_pressed());
+        probe_lines++;
+    }
+}
+#else
+static void probe_step() {}
+#endif
+
 static void filmroll_task()
 {
     while (!ml_started)
@@ -2843,6 +2912,7 @@ static void filmroll_task()
             hud_step();                     /* every 100 ms */
             flip_step(0);
             expsim_step();
+            probe_step();
         }
 #if !FOS_LV_ONLY
         else if (plate_overdrawn())
