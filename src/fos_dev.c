@@ -432,6 +432,8 @@ struct fos_dev
     int bw, bh;                         /* its size, upright */
     uint16_t **brow;                    /* each row's sums, 3 per pixel */
     uint16_t *bband[BIG_BANDS];
+    int bband_bytes[BIG_BANDS];         /* each piece's size, its guard bytes after it */
+    int bguard_bad;                     /* pieces whose guard bytes were found changed, logged once */
     uint8_t *barena;                    /* the block the tables below are in */
     uint16_t *bcmap, *brmap;            /* raw column / row -> its line of the print, 0xFFFF: none */
     uint16_t *bne_r, *bno_r, *bne_c, *bno_c;    /* as ne_r ..: raw rows / columns per line, even and odd */
@@ -1203,6 +1205,39 @@ static int setup_maps(struct fos_dev *d)
     return 1;
 }
 
+/* ---- breadcrumbs (eosr.24): what the darkroom is about to do, and the memory left, in the log as
+ * it goes, so a frame that takes the camera down names its step; the port says what memory is free */
+__attribute__((weak)) void fos_port_memdesc(char *s, int n) { if (n > 0) s[0] = 0; }
+
+static void crumb(const struct fos_dev *d, const char *what)
+{
+    char mem[96], msg[200];
+    fos_port_memdesc(mem, sizeof(mem));
+    snprintf(msg, sizeof(msg), "dev: step: %s%s%s", what, mem[0] ? "; free " : "", mem);
+    fos_port_log(msg);
+}
+
+/* bytes after each piece of the big print's sums, set to a pattern: changed, something wrote past it */
+#define BIG_GUARD 64
+static int big_guards(struct fos_dev *d, const char *when)
+{
+    int bad = 0, first = -1;
+    for (int i = 0; i < BIG_BANDS; i++)
+    {
+        if (!d->bband[i]) continue;
+        const uint8_t *g = (const uint8_t *) d->bband[i] + d->bband_bytes[i];
+        for (int k = 0; k < BIG_GUARD; k++)
+            if (g[k] != 0xA5) { bad++; if (first < 0) first = i; break; }
+    }
+    char msg[160];
+    snprintf(msg, sizeof(msg), "dev: guard check %s: %d of the pieces written past%s", when, bad,
+             bad ? "" : " (none)");
+    if (bad) snprintf(msg + strlen(msg), sizeof(msg) - strlen(msg), ", the first piece %d", first);
+    fos_port_log(msg);
+    d->bguard_bad = bad;
+    return bad;
+}
+
 /* ---- the bigger print's geometry */
 
 static void big_free(struct fos_dev *d)
@@ -1272,9 +1307,11 @@ static int big_setup(struct fos_dev *d, int size)
     for (int i = 0; ok && i < nb; i++)
     {
         int rows = i == nb - 1 ? bh - i * per : per;
-        d->bband[i] = fos_port_alloc(rows * bw * 6);
+        d->bband[i] = fos_port_alloc(rows * bw * 6 + BIG_GUARD);
         if (!d->bband[i]) { ok = 0; break; }
+        d->bband_bytes[i] = rows * bw * 6;
         memset(d->bband[i], 0, rows * bw * 6);
+        memset((uint8_t *) d->bband[i] + rows * bw * 6, 0xA5, BIG_GUARD);
         for (int r = 0; r < rows; r++) d->brow[i * per + r] = d->bband[i] + r * bw * 3;
     }
     /* and room left for what the screen's print still has to take once the
@@ -1328,6 +1365,19 @@ static int big_setup(struct fos_dev *d, int size)
     snprintf(msg, sizeof(msg), "dev: a %d x %d print too (the sensor %d x %d to a pixel, %d KB in %d pieces)", bw, bh, f, f,
              bw * bh * 6 / 1024, nb);
     fos_port_log(msg);
+    {
+        uintptr_t lo = (uintptr_t) -1, hi = 0;
+        for (int i = 0; i < nb; i++)
+        {
+            uintptr_t a0 = (uintptr_t) d->bband[i], a1 = a0 + d->bband_bytes[i];
+            if (a0 < lo) lo = a0;
+            if (a1 > hi) hi = a1;
+        }
+        snprintf(msg, sizeof(msg), "dev: big print pieces %lx..%lx, the last %d KB, tables %lx (%d KB)", (unsigned long) lo,
+                 (unsigned long) hi, d->bband_bytes[nb - 1] / 1024, (unsigned long) (uintptr_t) d->barena, total / 1024);
+        fos_port_log(msg);
+    }
+    crumb(d, "big print memory taken");
     return 1;
 }
 
@@ -3607,13 +3657,21 @@ static int dev_step(struct fos_dev *d, int budget_ms)
                 }
                 if (d->done >= d->total)
                 {
+                    crumb(d, "decoded, closing the CR3");
+                    if (d->big) big_guards(d, "after decoding");
                     fos_port_close(d->f);
                     d->f = 0;
                     fos_port_free(d->buf); d->buf = 0;
                     if (d->crx) { fos_crx_close(d->crx); d->crx = 0; }
                     fos_port_free(d->crxrow); d->crxrow = 0;
+                    crumb(d, "CR3 closed");
                     d->rgb = fos_port_alloc(N * 3);
                     if (!d->rgb) return fail_mem(d, N * 3);
+                    {
+                        char m[96];
+                        snprintf(m, sizeof(m), "screen print's memory at %lx (%d KB)", (unsigned long) (uintptr_t) d->rgb, N * 3 / 1024);
+                        crumb(d, m);
+                    }
 #ifdef FOS_DEV_TEST
                     /* FOS_BARE: the film stock's table and nothing else of its
                      * look: no glow round the highlights and no grain. For the
@@ -3635,30 +3693,37 @@ static int dev_step(struct fos_dev *d, int budget_ms)
                         d->glow = fos_port_alloc(GW * GH * 4);
                         if (d->glow) memset(d->glow, 0, GW * GH * 4);
                     }
+                    crumb(d, d->glow ? "glow's memory taken" : "no glow");
                     setup_colour(d);
+                    crumb(d, "colour set up");
                     d->stage = ST_KEY;
                     return progress(d);         /* the latent image can be read once more */
                 }
                 break;
             case ST_KEY:
+                crumb(d, "key");
                 stage_key(d);
+                crumb(d, "exposing");
                 d->stage = ST_EXPOSE;
                 d->row = 0;
                 break;
             case ST_EXPOSE:
                 stage_expose(d, d->row, d->row + 8);
                 d->row += 8;
-                if (d->row >= H) d->stage = d->glow ? ST_GLOW : ST_FINISH, d->row = 0;
+                if (d->row >= H) { d->stage = d->glow ? ST_GLOW : ST_FINISH, d->row = 0; crumb(d, "exposed"); }
                 break;
             case ST_GLOW:
                 stage_glow(d);
+                crumb(d, "glow done");
                 d->stage = ST_FINISH;
                 d->row = 0;
                 break;
             case ST_FINISH:
+                if (d->row == 0) crumb(d, "finishing");
                 stage_finish(d, d->row);
                 if (++d->row == H)
                 {
+                    crumb(d, "finished");
                     if (d->stamp)
                     {
                         /* the date, on the picture (a portrait frame's is the middle of the print) */
@@ -3691,6 +3756,7 @@ static int dev_step(struct fos_dev *d, int budget_ms)
                 break;
             }
             case ST_QUANT:
+                crumb(d, "palette");
                 if (!quant_alloc(d)) return fail_mem(d, 32768 * 5 + FOS_PRINT_W * FOS_PRINT_H);
                 d->stage = ST_DITHER;
                 d->row = 0;
@@ -3701,11 +3767,30 @@ static int dev_step(struct fos_dev *d, int budget_ms)
                 if (d->row >= H) d->stage = d->big ? ST_BIG : ST_WRITE, d->row = -1;
                 break;
             case ST_BIG:
-                if (d->row < 0) { big_begin(d); d->row = 0; break; }
-                big_rows(d);
+                if (d->row < 0)
+                {
+                    big_guards(d, "before enlarging");
+                    crumb(d, "enlarging");
+                    big_begin(d);
+                    crumb(d, "enlarging begun");
+                    d->row = 0;
+                    break;
+                }
+                {
+                    int q0 = d->row * 4 / d->bh;
+                    big_rows(d);
+                    if (d->row < d->bh && d->row * 4 / d->bh != q0)
+                    {
+                        char m[48];
+                        snprintf(m, sizeof(m), "enlarged %d of %d rows", d->row, d->bh);
+                        crumb(d, m);
+                    }
+                }
                 if (d->row >= d->bh)
                 {
+                    crumb(d, "enlarged, closing the JPEG");
                     big_end(d);
+                    crumb(d, "big print done");
                     d->stage = ST_WRITE;
                 }
                 break;

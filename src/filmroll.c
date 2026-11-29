@@ -168,6 +168,8 @@ static volatile int last_key_ms = 0;    /* when a button other than the shutter 
 /* ---------------------------------------------------------------- debug log */
 
 /* field-test trace in ML/FILMROLL.LOG; turn off in System once things work */
+static void save_state(const char *why);    /* the roll's state written at once (below) */
+
 static void dbg(const char *fmt, ...)
 {
     if (!debug_log)
@@ -572,6 +574,16 @@ static void load_roll(int film, int exposures)
 
     hud_dirty = 1;
     dbg("roll %03d loaded: %s, %d exp", roll_number, fos_films[COERCE(roll_film, 0, fos_nfilms - 1)].key, roll_exposures);
+    save_state("roll loaded");
+}
+
+/* The roll's state (loaded, frames, the last file number) is in the module's settings, which ML writes
+ * at a clean power off. A crash or a battery pulled lost a rewind and brought the roll back loaded at 0,
+ * logging its frames again (eosr.23, roll 018 three times): written at once now, as it changes. */
+static void save_state(const char *why)
+{
+    module_save_configs();
+    dbg("state: saved (%s)", why);
 }
 
 static void rewind_roll()
@@ -585,6 +597,7 @@ static void rewind_roll()
     need_wind = 0;
     hud_dirty = 1;
     dbg("roll %03d rewound at %d/%d", roll_number, frames_shot, roll_exposures);
+    save_state("rewound");
 }
 
 static void record_frame(int file_number)
@@ -1773,6 +1786,12 @@ void *fos_port_alloc(int size)
     return p;
 }
 
+/* free memory, for the darkroom's breadcrumbs (fos_dev.c) */
+void fos_port_memdesc(char *s, int n)
+{
+    snprintf(s, n, "malloc %d KB, AllocateMemory %d KB", GetFreeMemForMalloc() / 1024, GetFreeMemForAllocateMemory() / 1024);
+}
+
 void fos_port_free(void *p)
 {
     if (p) free(p);
@@ -1972,7 +1991,7 @@ void fos_port_action(int action, int a, int b)
             rewind_roll();
             break;
         case FA_BUSY:
-            if (a && !dev_busy) { powersave_prohibit(); mem_bench(); dev_prio_read(); }
+            if (a && !dev_busy) { save_state("darkroom"); powersave_prohibit(); mem_bench(); dev_prio_read(); }
             if (!a && dev_busy) powersave_permit();
             dev_busy = a;
             dbg("darkroom: %s; memory free: malloc %d KB, AllocateMemory %d KB", a ? "developing" : "done",
