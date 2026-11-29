@@ -1208,6 +1208,7 @@ static int setup_maps(struct fos_dev *d)
 /* ---- breadcrumbs (eosr.24): what the darkroom is about to do, and the memory left, in the log as
  * it goes, so a frame that takes the camera down names its step; the port says what memory is free */
 __attribute__((weak)) void fos_port_memdesc(char *s, int n) { if (n > 0) s[0] = 0; }
+void fos_port_yield(void);                  /* below: the camera's other tasks get their moment */
 
 static void crumb(const struct fos_dev *d, const char *what)
 {
@@ -3003,6 +3004,12 @@ static FOS_HOT int plate_px(unsigned seed, int i, int j, int f, int w, int h, in
 
 static FOS_HOT int plate_make(int which, unsigned seed, int nf, int w, int h, int q3, int q2, int q1, int q0)
 {
+    /* A plate is built in one go, up to 49 draws a pixel at a wide clump (a Large portrait print:
+     * taps 192 27 4 1), seconds on the camera: in the darkroom's own task, at a priority above
+     * Canon's, that long without a break froze the EOS R or had it restart (eosr.23-25). So it
+     * gives the camera's other tasks their moment every 40 ms, as the decoding does. */
+    const int t_start = fos_port_ms();
+    int t_yield = t_start;
     fos_port_free(plate[which]);
     plate[which] = (int32_t *) fos_port_alloc(nf * w * h * (int) sizeof(int32_t));
     if (!plate[which]) return 0;
@@ -3012,9 +3019,12 @@ static FOS_HOT int plate_make(int which, unsigned seed, int nf, int w, int h, in
         /* the middle of the plate holds the sample from its index 6 on, where no draw the blend
          * wants falls off it */
         for (int j = 6; j < h; j++)
+        {
             for (int i = 6; i < w; i++)
                 plate[which][((size_t) f * h + j) * w + i] =
                     plate_px(seed, i, j, f, w, h, 0, two, q3, q2, q1, q0);
+            if (fos_port_ms() - t_yield >= 40) { fos_port_yield(); t_yield = fos_port_ms(); }
+        }
         /* the six rows and the six columns at its near edge do: the wrapped draws go there, so the
          * sample that runs off the plate meets the draws its other edge holds (#188, review) */
         for (int j = 0; j < h; j++)
@@ -3024,6 +3034,12 @@ static FOS_HOT int plate_make(int which, unsigned seed, int nf, int w, int h, in
                         plate_px(seed, i, j, f, w, h, 1, two, q3, q2, q1, q0);
     }
     plate_w[which] = w; plate_h[which] = h;
+    {
+        char msg[120];
+        snprintf(msg, sizeof(msg), "dev: grain plate %d built: %d x %d x %d, taps %d %d %d %d, %d ms", which, w, h, nf,
+                 q3, q2, q1, q0, fos_port_ms() - t_start);
+        fos_port_log(msg);
+    }
 #ifdef FOS_DEV_TEST
     if (getenv("FOS_PLATE_DEBUG"))
         fprintf(stderr, "plate: %d x %d x %d fields built, %.1f MB\n", w, h, nf,
