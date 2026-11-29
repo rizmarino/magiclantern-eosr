@@ -3494,13 +3494,23 @@ static FOS_HOT __attribute__((noinline)) void big_finish(struct fos_dev *d, int 
 static void big_rows(struct fos_dev *d)
 {
     const int bw = d->bw, y0 = d->row, n = d->bh - y0 < BIG_ROWS ? d->bh - y0 : BIG_ROWS;
+    /* eosr.24 diagnosis: every part of the first batches, then a batch in 16, in the log */
+    const int batch = y0 / BIG_ROWS, fine = batch < 3, note = fine || batch < 12 || batch % 16 == 0;
+    char m[80];
+    int t0 = fos_port_ms();
+    if (fine) { snprintf(m, sizeof(m), "enlarging rows %d..%d: finishing", y0, y0 + n - 1); crumb(d, m); }
     for (int i = 0; i < n; i++)
         big_finish(d, y0 + i, d->brgb + i * bw * 3);
+    int t1 = fos_port_ms();
+    if (fine) { snprintf(m, sizeof(m), "rows %d..%d finished in %d ms, to the JPEG", y0, y0 + n - 1, t1 - t0); crumb(d, m); }
     if (d->bjpeg) fos_jpeg_rows(d->bjpeg, d->brgb, bw * 3, n);
+    int t2 = fos_port_ms();
+    if (fine) { snprintf(m, sizeof(m), "rows %d..%d in the JPEG in %d ms, dithering", y0, y0 + n - 1, t2 - t1); crumb(d, m); }
     if (d->bzoom)
     {
         for (int i = 0; i < n; i++)
             big_dither(d, d->brgb + i * bw * 3, d->bidx + i * bw, y0 + i);
+        if (fine) { snprintf(m, sizeof(m), "rows %d..%d dithered in %d ms, to the zoom file", y0, y0 + n - 1, fos_port_ms() - t2); crumb(d, m); }
         if (fos_port_write(d->bzoom, d->bidx, n * bw) != n * bw)
         {
             fos_port_log("dev: the zoom file couldn't all be written");
@@ -3508,6 +3518,7 @@ static void big_rows(struct fos_dev *d)
             d->bzoom = 0;
         }
     }
+    if (note) { snprintf(m, sizeof(m), "rows %d..%d done in %d ms (finish %d)", y0, y0 + n - 1, fos_port_ms() - t0, t1 - t0); crumb(d, m); }
     d->row += n;
 }
 

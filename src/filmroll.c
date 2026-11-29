@@ -2850,7 +2850,7 @@ static void filmroll_task()
 #endif
 
         int now = get_ms_clock();
-        if (now - last_alive > 60000)
+        if (now - last_alive > (dev_busy ? 5000 : 60000))   /* every 5 s while developing: a task starved shows (eosr.25) */
         {
             dbg("main: alive, roll %d loaded %d shot %d/%d file %d",
                 roll_number, roll_loaded, frames_shot, roll_exposures, last_file_number);
