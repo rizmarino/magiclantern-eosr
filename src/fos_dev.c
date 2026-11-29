@@ -426,6 +426,7 @@ struct fos_dev
      * given the exposure, the glow and the palette */
     int want_big;                       /* FOS_SIZE_M or _L asked for */
     char zoom[128];                     /* the zoom file, or "" */
+    int jpeg_made, zoom_made;           /* this frame began writing them: taken off the card if it stops short */
     int big, bshift;                    /* raw pixels per print pixel each way (0: none); samples >> bshift are summed */
     int bstraight;                      /* the print's columns are the sensor's, in order (big_row) */
     int bsize;                          /* FOS_SIZE_* it comes to */
@@ -2371,6 +2372,17 @@ void fos_dev_free(struct fos_dev *d)
     /* stopped in the middle of the big print: what there is of its files is closed */
     if (d->bjpeg) fos_jpeg_end(d->bjpeg);
     if (d->bzoom) fos_port_close(d->bzoom);
+    /* and taken off the card: a JPEG stopped part way looked like a print, its bottom black
+     * (eosr.23, roll 015). The frame has no print yet, so the darkroom develops it again. */
+    if (d->stage != ST_DONE && (d->jpeg_made || d->zoom_made))
+    {
+        char msg[200];
+        int j = d->jpeg_made && d->jpeg[0] && fos_port_remove(d->jpeg) == 0;
+        int z = d->zoom_made && d->zoom[0] && fos_port_remove(d->zoom) == 0;
+        snprintf(msg, sizeof(msg), "dev: stopped short: %s%s%s taken off the card", j ? d->jpeg : "",
+                 j && z ? " and " : "", z ? d->zoom : (j ? "" : "nothing"));
+        fos_port_log(msg);
+    }
     big_free(d);
     fos_port_free(d->smask[0]); fos_port_free(d->smask[1]);
     fos_port_free(d);
@@ -3412,6 +3424,7 @@ static void big_begin(struct fos_dev *d)
         snprintf(desc, sizeof(desc), "%s %s", fos_films[d->film].brand, fos_films[d->film].name);
         struct fos_jpeg_meta m = { d->when, desc, d->fstop };
         d->bjpeg = fos_jpeg_begin(d->jpeg, bw, bh, 92, &m);
+        d->jpeg_made = 1;
         if (!d->bjpeg)
         {
             snprintf(msg, sizeof(msg), "dev: can't write %s", d->jpeg);
@@ -3422,6 +3435,7 @@ static void big_begin(struct fos_dev *d)
     if (d->zoom[0])
     {
         d->bzoom = fos_port_open(d->zoom, 1);
+        d->zoom_made = 1;
         uint8_t h[FOS_ZOOM_HEAD];
         memset(h, 0, sizeof(h));
         memcpy(h, "FOZ1", 4);
@@ -3584,7 +3598,7 @@ static int dev_step(struct fos_dev *d, int budget_ms);
  * a moment, now and then, for the high priority's sake. */
 __attribute__((weak)) void fos_port_heavy(void (*fn)(void *), void *arg) { fn(arg); }
 __attribute__((weak)) void fos_port_yield(void) {}
-__attribute__((weak)) int fos_port_us(void) { return fos_port_ms() * 1000; }
+__attribute__((weak)) int fos_port_us(void) { return (int) ((unsigned) fos_port_ms() * 1000u); }   /* wraps, as the camera's: only differences are read */
 
 struct step_job { struct fos_dev *d; int budget_ms, p; };
 
@@ -3773,6 +3787,7 @@ static int dev_step(struct fos_dev *d, int budget_ms)
                 char desc[48];
                 snprintf(desc, sizeof(desc), "%s %s", fos_films[d->film].brand, fos_films[d->film].name);
                 struct fos_jpeg_meta m = { d->when, desc, d->fstop };
+                d->jpeg_made = 1;
                 if (!fos_jpeg_write(d->jpeg, d->rgb + 3 * x0, 3 * W, w, H, 92, &m))
                 {
                     char msg[200];
