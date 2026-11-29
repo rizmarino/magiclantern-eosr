@@ -573,7 +573,21 @@ static int lv_meter_ev8(int *valid)
     }
     float mean = (float) sum / (float) wsum;            /* 4096 = white */
     float grey = lin[118];
-    float ev = mean > 0.5f ? logf(mean / grey) * 1.4426950f : -5.0f;     /* log2: logf / ln 2 */
+    float m = mean > 0.5f ? logf(mean / grey) * 1.4426950f : -6.0f;     /* log2: logf / ln 2 */
+    /* LiveView is the picture as Canon renders it (picture style, its curve): a stop under reads 1.5 stops
+     * darker, one over only 1.2 brighter and the next 0.55 (highlights roll off). Undone from eosr.30's
+     * calibration (an even wall, Canon's scale at -2..+2 in stops, the pictures' own previews measured as
+     * this does): metric -3.06 -1.52 0 +1.16 +1.71 for -2 -1 0 +1 +2 stops, 0 within 0.1 of Canon's 0. */
+    static const float cm[5] = { -3.06f, -1.52f, 0.0f, 1.16f, 1.71f }, ce[5] = { -2, -1, 0, 1, 2 };
+    float ev;
+    if (m <= cm[0]) ev = ce[0] + (m - cm[0]) / 1.54f;
+    else if (m >= cm[4]) ev = ce[4] + (m - cm[4]) / 0.55f;
+    else
+    {
+        int k = 0;
+        while (k < 3 && m > cm[k + 1]) k++;
+        ev = ce[k] + (m - cm[k]) / (cm[k + 1] - cm[k]);
+    }
     if (ev > 5) ev = 5;
     if (ev < -5) ev = -5;
     last_ev8 = COERCE((int) (ev * 8 + (ev >= 0 ? 0.5f : -0.5f)) + meter_offset, -40, 40);
@@ -584,7 +598,8 @@ static int lv_meter_ev8(int *valid)
     if (logged < 5)
     {
         logged++;
-        dbg("meter: %+d/8 EV (luma %d..%d, %dx%d), ap raw %d tv raw %d iso raw %d", last_ev8, ymin, ymax, W, H,
+        dbg("meter: %+d/8 EV (picture %+d/8; luma %d..%d, %dx%d), ap raw %d tv raw %d iso raw %d", last_ev8,
+            (int) (m * 8), ymin, ymax, W, H,
             lens_info.raw_aperture, lens_info.raw_shutter, lens_info.raw_iso);
     }
     return last_ev8;
@@ -2977,6 +2992,21 @@ static void probe_step()
 static void probe_step() {}
 #endif
 
+/* eosr.30: the HUD stayed away after the film OS was left with the shutter (frames 10-14 of roll 022 had no
+ * meter reading). Why, in the log: each term of hud_visible, once 5 s into it and then every 30 s, 20 a boot */
+static void hud_why_hidden()
+{
+    static int since = 0, last = 0, n = 0;
+    int now = get_ms_clock();
+    if (!roll_loaded || !lv || is_movie_mode() || hud_visible() || n >= 20) { since = 0; return; }
+    if (!since) { since = now; last = now - 25000; return; }
+    if (now - since < 5000 || now - last < 30000) return;
+    last = now; n++;
+    dbg("hud: hidden %d s: enabled %d roll %d lv %d idle %d movie %d ui %d gui %d menu %d expsim %d",
+        (now - since) / 1000, hud_enabled, roll_loaded, lv, display_idle() != 0, is_movie_mode(), ui_running,
+        CURRENT_GUI_MODE, gui_menu_shown(), lv_luma_is_accurate());
+}
+
 static void filmroll_task()
 {
     while (!ml_started)
@@ -3019,6 +3049,10 @@ static void filmroll_task()
             flip_step(0);
             expsim_step();
             probe_step();
+#ifdef FOS_LV_METER
+            if (lv && roll_loaded && !ui_running) { int ok; lv_meter_ev8(&ok); }   /* the frame's reading, HUD or not */
+#endif
+            hud_why_hidden();
         }
 #if !FOS_LV_ONLY
         else if (plate_overdrawn())
