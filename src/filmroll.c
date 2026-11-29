@@ -93,9 +93,13 @@ extern uint32_t ml_refresh_display_needed;
 #define FOS_PUSH() (ml_refresh_display_needed = 1)
 #define FOS_RAW_EXT "CR3"
 #ifndef AE_VALUE
-#define FOS_NO_METER 1
-static int fos_no_ae_value() { return 0; }
-#define get_ae_value() fos_no_ae_value()
+/* No AE_VALUE on the R: the meter reads LiveView instead (lv_meter below, eosr.29), which with exposure
+ * simulation on shows the picture at the exposure set. 0 = no reading, then the needle stays off. */
+static int lv_meter_ev8(int *valid);
+static int lv_meter_valid = 0;
+static int fos_lv_ae_value() { return lv_meter_ev8(&lv_meter_valid); }
+#define get_ae_value() fos_lv_ae_value()
+#define FOS_LV_METER 1
 #endif
 #else
 #define FOS_VRAM() bmp_vram_real()
@@ -502,6 +506,70 @@ static void film_capture_check()
               !raw && !review_off ? " and " : "", review_off ? "" : "Image review Off");
 }
 
+#ifdef FOS_LV_METER
+/* ---------------------------------------------------------------- LiveView meter (EOS R, eosr.29)
+ *
+ * Centre-weighted average of LiveView's luma on a 40 x 27 grid (the middle third counts three times), against
+ * mid grey (sRGB 118 = 18 %), in 1/8 EV, + = too bright, as AE_VALUE is on the other cameras. Only with exposure
+ * simulation on (lv_luma_is_accurate): otherwise LiveView is Canon's auto brightness and says nothing. Once
+ * every 200 ms at most; a grid of uncached reads costs about a millisecond. Clipped at +-5 EV. */
+extern float logf(float);                   /* newlib's libm, linked into the module (powf is declared already) */
+static int lv_meter_ev8(int *valid)
+{
+    static int last_t = 0, last_ev8 = 0, last_ok = 0, logged = 0;
+    int now = get_ms_clock();
+    if (now - last_t < 200) { *valid = last_ok; return last_ev8; }
+    last_t = now;
+    last_ok = 0;
+    if (!lv || !lv_luma_is_accurate()) { *valid = 0; return last_ev8 = 0; }
+    struct vram_info *v = get_yuv422_vram();
+    if (!v || !v->vram || v->width < 64 || v->height < 64) { *valid = 0; return last_ev8 = 0; }
+    const uint16_t *vr = (const uint16_t *) v->vram;
+    const int W = v->width, H = v->height, NX = 40, NY = 27;
+    /* linear light (sRGB to linear, x 4096) summed with the weights */
+    static uint16_t lin[256];
+    if (!lin[255])
+        for (int i = 0; i < 256; i++)
+        {
+            float c = i / 255.0f;
+            float l = c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
+            lin[i] = (uint16_t) (l * 4096 + 0.5f);
+        }
+    int64_t sum = 0;
+    int wsum = 0, ymin = 255, ymax = 0;
+    for (int j = 0; j < NY; j++)
+    {
+        int y = (2 * j + 1) * H / (2 * NY);
+        for (int i = 0; i < NX; i++)
+        {
+            int x = (2 * i + 1) * W / (2 * NX);
+            int Y = (vr[x + y * W] >> 8) & 0xFF;
+            int w = (i >= NX / 3 && i < 2 * NX / 3 && j >= NY / 3 && j < 2 * NY / 3) ? 3 : 1;
+            sum += (int64_t) lin[Y] * w;
+            wsum += w;
+            if (Y < ymin) ymin = Y;
+            if (Y > ymax) ymax = Y;
+        }
+    }
+    float mean = (float) sum / (float) wsum;            /* 4096 = white */
+    float grey = lin[118];
+    float ev = mean > 0.5f ? logf(mean / grey) * 1.4426950f : -5.0f;     /* log2: logf / ln 2 */
+    if (ev > 5) ev = 5;
+    if (ev < -5) ev = -5;
+    last_ev8 = (int) (ev * 8 + (ev >= 0 ? 0.5f : -0.5f));
+    last_ok = 1;
+    *valid = 1;
+    /* the first readings and then one in 50, to set it against Canon's own scale later */
+    if (logged < 20 || ++logged % 50 == 0)
+    {
+        if (logged < 20) logged++;
+        dbg("meter: %+d/8 EV (luma %d..%d, %dx%d), ap raw %d tv raw %d iso raw %d", last_ev8, ymin, ymax, W, H,
+            lens_info.raw_aperture, lens_info.raw_shutter, lens_info.raw_iso);
+    }
+    return last_ev8;
+}
+#endif
+
 /* ---------------------------------------------------------------- aperture */
 
 /* manual (adapted) lenses report no aperture; the user dials it in instead */
@@ -516,7 +584,13 @@ static int current_fstop()
     if (lens_is_manual())
         return COERCE(manual_fstop, lens_widest, fos_nfstops - 1);
 
+#ifdef CONFIG_R
+    /* from the raw APEX value: ML's f x10 is cut, not rounded (f/1.8 is 17 there), and 170 lies just
+     * between 1.6 and 1.8, where the first won: every f/1.8 lens showed f/1.6 (eosr.28 probe) */
+    int f100 = (int) (100.0f * powf(2.0f, (lens_info.raw_aperture - 8) / 16.0f) + 0.5f);
+#else
     int f100 = lens_info.aperture * 10;         /* lens_info.aperture is f x10 */
+#endif
     int best = 0;
     for (int i = 1; i < fos_nfstops; i++)
         if (ABS(fos_fstops[i] - f100) < ABS(fos_fstops[best] - f100))
@@ -2320,6 +2394,8 @@ static void hud_draw(int lit, int blink, int plate, int all, int only_stale)
         int ev8 = get_ae_value();               /* meter reading, 1/8 EV, + = too bright */
 #ifdef FOS_NO_METER
         h.meter = 0;
+#elif defined(FOS_LV_METER)
+        h.meter = lv_meter_valid;
 #else
         h.meter = 1;
 #endif
