@@ -194,7 +194,12 @@ static volatile uint32_t rr_t0_ms;
 static int rt_runs = 0;
 static int rt_run_id;
 static char rt_last[80] = "";
-#define RT_VER "v5.33"                  /* build of the recorder, printed in the run / clip lines (v5.33: HFR pipelined tuning) */
+#if defined(R_TESTS) || defined(RT_HOST)
+#define RT_HFR_DIAG 1                   /* v5.34: HFR copy-out diagnostics (HFRCP.TSV, copy baseline) only in research / host builds */
+#else
+#define RT_HFR_DIAG 0
+#endif
+#define RT_VER "v5.34"                  /* build of the recorder, printed in the run / clip lines (v5.34: HFR product defaults) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -219,12 +224,12 @@ static char rt_last[80] = "";
                                          * 22 measured): check on the first clip (the MLV keeps rows 0..785) */
 #define RR_HFR_PADR      16             /* right-edge columns that read ~2060 sd 6-10 in HFR (pad/dark?): outside the active area */
 static CONFIG_INT("r.rawrec.hfr", rr_hfr_on, 1);   /* Movie > RAW video (R) > HFR with Canon REC */
-/* v5.31 HFR tuning (R_TESTS menu): v5.30 showed the HFR compressor task waits a mean 7.4 ms (p90 26) after Canon's encode
- * is done and each of its 6 copy calls can stall (rt_crx runs at 0x1b, below Canon's HFR tasks). 0 = as v5.29/v5.30;
- * 1 = compressor task at 0x16; 2 = 0x14 (just below algsmgr's 0x13); 3 = 0x14 + the v4.48 pipelined copy-out (frame N is
- * copied while N+1 encodes). Camera 2026-11-29 (119.88): 1 and 2 keep ~49% (copy stalls gone, cycle 10.3 ms > 8.3 ms frame);
- * the v5.31 "2 copies in flight" tuning 3 lost an HPCopyAsync completion on frame 0 (r -2, clip stopped: ENC ERROR). */
-static CONFIG_INT("r.rawrec.hfrtune", rr_hfr_tune, 0);   /* research setting, in every build for now (R_TESTS isn't defined in this file) */
+/* HFR copy-out settings (v5.31-v5.33 research, camera 2026-11-29 at 119.88: Off 30% of frames kept, task priority only ~49%,
+ * priority 0x14 + pipelined copy-out 75-96% in plain scenes). v5.34 fixes the best setting for every HFR clip: compressor
+ * task at 0x14 (just below algsmgr's 0x13) and the v4.48 pipelined copy-out. The menu entry is gone and the saved key
+ * r.rawrec.hfrtune is ignored (a plain variable: a value saved by a test build must not act with no menu line to show it).
+ * 0 = v5.29 behaviour, 1 = 0x16, 2 = 0x14, 3 = 0x14 + pipelined (host harness: RR_HFR_TUNE=n). */
+static int rr_hfr_tune = 3;
 static volatile int rr_hfr_req;         /* the REC press that started rr_task came in HFR standby */
 static volatile int rr_hfr_wait;        /* armed, waiting for Canon's REC (status line) */
 static int c_hfr, c_hfr_slot;           /* this clip is an HFR clip; its slot (10/11) */
@@ -3334,7 +3339,7 @@ static void rt_task(void *unused)
         if (c_crxd && !x_log && x_logmax > X_LOGMAX) { x_logmax = X_LOGMAX; x_log = fio_malloc(x_logmax * sizeof(struct x_flog)); x_logcap = x_log ? x_logmax : 0; }
         if (x_logmax > x_logcap) x_logmax = x_logcap;
         x_dgn = 0; x_dgmax = 0;                 /* v5.30: HFR copy diagnostics (one row per recorded frame) */
-        if (c_hfr && c_crxd)
+        if (RT_HFR_DIAG && c_hfr && c_crxd)
         {
             if (!x_dg) x_dg = fio_malloc(X_LOGMAX_HFR * sizeof(struct x_dg));
             if (x_dg) x_dgmax = X_LOGMAX_HFR;
@@ -3585,7 +3590,7 @@ static void rt_task(void *unused)
         if (!w_bytes && !w_part) { FIO_RemoveFile(w_name); rt_printf("no frames written: %s removed\n", w_name); }
     }
     else if (!w_done) rt_printf("writer still busy after %d s; file left open, buffers kept\n", c_dng ? 600 : 30);
-    if (c_hfr && c_crxd && w_done && !w_err)    /* v5.30 */
+    if (RT_HFR_DIAG && c_hfr && c_crxd && w_done && !w_err)    /* v5.30 */
     {
         rt_hfr_cp_base("Canon just stopped");
         msleep(1500);
@@ -4399,7 +4404,8 @@ static MENU_UPDATE_FUNC(rr_rate_update)
     int bpp = rt_fmt_bpp[rt_fmt_sel ? rt_fmt_sel : 1];
     if (rr_hfr_on && rr_hfr_menu_mode())    /* v5.29: Canon HFR: 2304x786 lossless at 100 / 119.88 (typical scene) */
     {
-        uint32_t kb = (uint32_t)RR_HFR_W * RR_HFR_H * (bpp == 10 ? 449 : bpp == 12 ? 645 : 844) / 800 / 1024;   /* KiB per frame (32-bit safe) */
+        /* v5.34: camera 2026-11-29: HFR frames compress to 19-31% of raw (1.9-3.1 bits/px at 10-bit): typical 25% */
+        uint32_t kb = (uint32_t)RR_HFR_W * RR_HFR_H / 8 * (uint32_t)bpp / 4 / 1024;   /* KiB per frame (32-bit safe) */
         int r100 = (int)(kb * 1000 / 1024), r120 = (int)(kb * 1200000 / 1001 / 1024);                            /* MiB/s x10 */
         MENU_SET_VALUE("HFR %d / %d MiB/s", (r100 + 5) / 10, (r120 + 5) / 10);
         MENU_SET_RINFO("card %d", (rr_card10 + 5) / 10);
@@ -4578,15 +4584,7 @@ static struct menu_entry rr_menu[] = {
                 .max     = 1,
                 .update  = rr_hfr_update,
                 .help    = "Canon HFR (119.88/100 fps): REC starts Canon's 720p clip and records raw 2304x786 too.",
-                .help2   = "Lossless + Direct, no audio, 3x5 subsampled (stretch 5/3 tall). Starts ~2 s after Canon.",
-            },
-            {
-                .name    = "HFR tuning (test)",
-                .priv    = &rr_hfr_tune,
-                .max     = 3,
-                .choices = CHOICES("Off", "Priority high", "Priority higher", "Higher + pipelined"),
-                .help    = "Research: HFR clips only. Raises the lossless compressor task above Canon's HFR tasks (v5.31).",
-                .help2   = "Higher + pipelined: frame N is copied while N+1 encodes (froze 12-bit 4K once). Freeze: set Off.",
+                .help2   = "Lossless 10-bit, no audio. Raw starts ~3 s after Canon. 100 fps keeps ~99% of frames, 119.88 ~90%.",
             },
             {
                 .name    = "Pre-record",

@@ -14,9 +14,11 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 - Pre-record clips have no audio. Many clips drop 1-3 frames in the first ~0.1 s (marked in the clip).
 - C-RAW bursts held 10 s+ past a full buffer at a raised silent-burst rate can freeze the camera (RAW is fine).
 - LV silent pictures: 13 frames max; 12-bit tears in 4K.
-- No dual ISO (no per-line ISO control found), no FPS override, no follow focus / focus end point, no ML beeps in
+- **High frame rate raw** (Canon HFR, [raw-video.md](raw-video.md)): 2304x786, not 1080p; 100 fps keeps ~99 % of frames,
+  119.88 fps 75-96 % depending on clip length and scene noise; the raw clip starts ~3 s after Canon's; no audio, no AF.
+- No dual ISO (no per-line ISO control found), no FPS override (other than recording Canon's own HFR), no follow focus / focus end point, no ML beeps in
   movie mode. Motion detect and trap focus use the frame centre only.
-- With RAW video ON, REC always records raw; ML can't see Canon's own recording.
+- With RAW video ON, REC always records raw (except in Canon HFR mode, where Canon records too); ML can't see Canon's own recording otherwise.
 - Doom: one game per power-on; disable the module when not playing.
 - Lossless clips need the PC converter (`tools/eosr/lossless/crx2mlv.py`) before MLV App / mlv_dump can read them.
 
