@@ -5,7 +5,11 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#ifdef RR_P2
+#define RR_NPAGES 10            /* v5.36 research (R_TESTS): + page 0xE06C2000 (FUN_e06c2842, ImageSequence DAF flag) */
+#else
 #define RR_NPAGES 9
+#endif
 
 int romremap_init(void);                    /* 0, or a negative step number (sticky for this power-on) */
 int romremap_on(void);
