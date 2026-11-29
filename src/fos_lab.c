@@ -155,6 +155,29 @@ static void day_dir(char *buf, int size, const char *card, int k, int m, int d, 
              short_name ? "" : film_name, suffix);
 }
 
+/* The folders in DCIM, listed once. Asking after each candidate name one by one (35 names a roll) put 35 failing
+ * FindFirst calls on the camera for every new roll, and by the second darkroom run of a boot the EOS R could no
+ * longer list B:/DCIM at all (eosr.10 log: it broke after ~68 failed listings; roll 005..007 came out with 0
+ * frames, and the failed lookups made ML again, eleven times, in the card's root). */
+#define DCIM_NAMES 96
+struct dcim_names { char name[DCIM_NAMES][24]; int n; };
+
+static int dcim_name(void *ctx, const char *name, int is_dir)
+{
+    struct dcim_names *d = ctx;
+    if (is_dir && d->n < DCIM_NAMES && strlen(name) < sizeof(d->name[0])) strcpy(d->name[d->n++], name);
+    return 1;
+}
+
+static int in_dcim(const struct dcim_names *d, const char *path)    /* path: B:/DCIM/Name */
+{
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    for (int i = 0; i < d->n; i++)
+        if (!strcmp(d->name[i], base)) return 1;
+    return 0;
+}
+
 int fos_lab_dcim_dir(char *buf, int size, int roll, int film, const char *when)
 {
     const char *card = roll_card(roll);
@@ -162,24 +185,53 @@ int fos_lab_dcim_dir(char *buf, int size, int roll, int film, const char *when)
     if (m < 1 || m > 12 || d < 1 || d > 31) return -1;
     film = fos_clamp(film, 0, fos_nfilms - 1);
     const char *film_name = fos_films[film].shortname ? fos_films[film].shortname : fos_films[film].key;
+    static struct dcim_names last;          /* the last listing that worked: later ones fail on the EOS R */
+    static int have_last;
+    struct dcim_names *have = fos_port_alloc((int) sizeof(*have));
+    if (!have) return -1;
+    have->n = 0;
+    char dcim[64];
+    snprintf(dcim, sizeof(dcim), "%sDCIM", card);
+    if (fos_port_list(dcim, dcim_name, have) >= 0)
+    {
+        last = *have;
+        have_last = 1;
+    }
+    else if (have_last) *have = last;
+    int result = -1;
     /* developed before: its folder, long or short (so a card without long
      * names doesn't get the long one tried again each time), whichever of
      * the day's names it has: another roll deleted since leaves a gap */
-    for (int k = 0; k < DAY_NAMES; k++)
+    for (int k = 0; k < DAY_NAMES && result < 0; k++)
     {
         day_dir(buf, size, card, k, m, d, film_name);
-        if (dir_exists(buf) && tagged(buf, roll)) return 0;
+        if (in_dcim(have, buf) && tagged(buf, roll)) result = 0;
     }
     /* else the first free name */
-    for (int k = 0; k < DAY_NAMES; k++)
+    for (int k = 0; k < DAY_NAMES && result < 0; k++)
     {
         day_dir(buf, size, card, k, m, d, film_name);
-        if (dir_exists(buf)) continue;
-        if (k >= DAY_LONG) return make_tagged(buf, roll, film) ? 0 : -1;
-        if (make_tagged(buf, roll, film) && dir_exists(buf)) return 0;
+        if (in_dcim(have, buf)) continue;
+        if (k >= DAY_LONG)
+        {
+            result = make_tagged(buf, roll, film) ? 0 : -1;
+            break;
+        }
+        if (make_tagged(buf, roll, film) && dir_exists(buf)) { result = 0; break; }
         k = DAY_LONG - 1;               /* no long names on this card */
     }
-    return -1;
+    /* a folder this made or found stays in the list that later runs fall back on: the R can't list DCIM again after
+     * the first run of a boot, and without it the next frame of the roll (or a second roll of the film that day) found
+     * no folder, made none, and developed its frames for nothing (eosr.14: 2 frames, 84 s) */
+    if (result == 0 && !in_dcim(&last, buf))
+    {
+        const char *base = strrchr(buf, '/');
+        base = base ? base + 1 : buf;
+        if (last.n < DCIM_NAMES && strlen(base) < sizeof(last.name[0])) strcpy(last.name[last.n++], base);
+        have_last = 1;
+    }
+    fos_port_free(have);
+    return result;
 }
 
 int fos_lab_prepare(int roll)
@@ -282,14 +334,36 @@ static void read_log(const char *path, const struct log_reader *r)
 }
 
 /* every ROLL_nnn.TXT on the card: fn(ctx, card, folder, file name, roll number) */
-struct each_log { void (*fn)(void *ctx, const char *card, const char *folder, const char *name, int number); void *ctx; const char *card; const char *folder; };
+/* Roll logs seen by a listing that worked. After a darkroom run on the EOS R the camera's listing of B:/DCIM comes
+ * back short or not at all (eosr.5-11 logs: only 1 of 7 roll logs, then "can't list B:/DCIM/"), while the files
+ * themselves are still there. So a pass that doesn't see a log it has seen before is given it from here. */
+#define LOG_CACHE 32
+static struct { char card[4], folder[24], name[16]; int number; } log_cache[LOG_CACHE];
+static int n_log_cache;
+
+struct each_log { void (*fn)(void *ctx, const char *card, const char *folder, const char *name, int number); void *ctx; const char *card; const char *folder; unsigned *seen; };
 
 static int log_entry(void *ctx, const char *name, int is_dir)
 {
     struct each_log *e = ctx;
     if (!is_dir && !strncmp(name, "ROLL_", 5) && strlen(name) == 12
         && (!strcmp(name + 8, ".TXT") || !strcmp(name + 8, ".txt")))
-        e->fn(e->ctx, e->card, e->folder, name, atoi(name + 5));
+    {
+        int number = atoi(name + 5), k;
+        for (k = 0; k < n_log_cache; k++)
+            if (log_cache[k].number == number && !strncmp(log_cache[k].card, e->card, 3) && !strcmp(log_cache[k].folder, e->folder))
+                break;
+        if (k == n_log_cache && k < LOG_CACHE && strlen(e->folder) < sizeof(log_cache[0].folder))
+        {
+            snprintf(log_cache[k].card, sizeof(log_cache[k].card), "%s", e->card);
+            snprintf(log_cache[k].folder, sizeof(log_cache[k].folder), "%s", e->folder);
+            snprintf(log_cache[k].name, sizeof(log_cache[k].name), "%s", name);
+            log_cache[k].number = number;
+            n_log_cache++;
+        }
+        if (k < LOG_CACHE && e->seen) *e->seen |= 1u << k;
+        e->fn(e->ctx, e->card, e->folder, name, number);
+    }
     return 1;
 }
 
@@ -311,15 +385,25 @@ static void each_log(void (*fn)(void *, const char *, const char *, const char *
     const char *primary = fos_port_card();
     char dir[64];
     snprintf(dir, sizeof(dir), "%sDCIM", primary);
-    struct each_log e = { fn, ctx, primary, 0 };
+    unsigned seen = 0;
+    struct each_log e = { fn, ctx, primary, 0, &seen };
     fos_port_list(dir, folder_entry, &e);
+    /* what the listing missed */
+    for (int k = 0; k < n_log_cache; k++)
+        if (!(seen & (1u << k)) && !strncmp(log_cache[k].card, primary, 3))
+        {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "lab: the listing left out %s%s/%s: taken from the first one", primary, log_cache[k].folder, log_cache[k].name);
+            fos_port_log(msg);
+            fn(ctx, primary, log_cache[k].folder, log_cache[k].name, log_cache[k].number);
+        }
 
     /* On dual-card cameras, scan the alternate card's DCIM as well */
     const char *alt = other_card(primary);
     if (alt)
     {
         snprintf(dir, sizeof(dir), "%sDCIM", alt);
-        struct each_log e_alt = { fn, ctx, alt, 0 };
+        struct each_log e_alt = { fn, ctx, alt, 0, 0 };
         fos_port_list(dir, folder_entry, &e_alt);
     }
 }
@@ -474,7 +558,7 @@ int fos_lab_scan(struct fos_lab_roll *rolls, int max)
 
 /* ---------------------------------------------------------------- one roll's frames */
 
-struct frames { struct fos_lab_frame *frames; int max, roll; const char *card; const char *folder; };
+struct frames { struct fos_lab_frame *frames; int max, roll; const char *card; const char *folder; int logs; };
 
 static void frames_frame(void *ctx, int no, const char *file, const char *when, const char *fstop)
 {
@@ -490,6 +574,7 @@ static void frames_frame(void *ctx, int no, const char *file, const char *when, 
 static void frames_log(void *ctx, const char *card, const char *folder, const char *name, int number)
 {
     struct frames *s = ctx;
+    s->logs++;
     if (number != s->roll) return;
     set_roll_card(number, card);
     char path[64];
@@ -559,13 +644,21 @@ static void *open_frame_file(char *path)
 int fos_lab_frames(int roll, struct fos_lab_frame *frames, int max)
 {
     memset(frames, 0, sizeof(*frames) * max);
-    struct frames s = { frames, max, roll, 0, 0 };
+    struct frames s = { frames, max, roll, 0, 0, 0 };
     each_log(frames_log, &s);
     int n = 0;
     for (int i = 0; i < max; i++)
     {
         if (frames[i].no) n = i + 1;
         else frames[i].no = i + 1;
+    }
+    if (!n)
+    {
+        /* eosr.8: roll 005 and 006 came out with 0 frames, right after a darkroom run that had worked */
+        char msg[160];
+        snprintf(msg, sizeof(msg), "lab: roll %03d: no frames: %d roll logs listed, %s", roll, s.logs,
+                 s.card ? "its log found but empty or unreadable" : "its log not among them");
+        fos_port_log(msg);
     }
     /* a frame whose file has gone (deleted on the camera, or never a RAW)
      * can't be developed */
@@ -586,7 +679,9 @@ int fos_lab_frames(int roll, struct fos_lab_frame *frames, int max)
         /* shot with Image quality set to a JPEG one: Canon's .JPG of the
          * same name is there instead, and the darkroom can say so */
         char *ext = strrchr(frames[i].cr2, '.');
-        if (!ext || strcmp(ext, ".CR2")) continue;
+        if (!ext || (strcmp(ext, ".CR2") && strcmp(ext, ".CR3"))) continue;
+        char raw_ext[4];                    /* .CR2, or an EOS R's .CR3 */
+        memcpy(raw_ext, ext, 4);
         memcpy(ext, ".JPG", 4);
         f = open_frame_file(frames[i].cr2);
         if (f)
@@ -594,7 +689,7 @@ int fos_lab_frames(int roll, struct fos_lab_frame *frames, int max)
             fos_port_close(f);
             frames[i].jpeg = 1;         /* cr2 names the JPEG now */
         }
-        else memcpy(ext, ".CR2", 4);
+        else memcpy(ext, raw_ext, 4);
     }
     /* a file that isn't there by any name is called by the roll's other
      * names, as the camera would have named it: _MG_0012.CR2 in Adobe RGB,

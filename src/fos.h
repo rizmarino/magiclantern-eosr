@@ -174,6 +174,7 @@ enum { FOS_OPEN_SHELF, FOS_OPEN_HOME, FOS_OPEN_BOOT, FOS_OPEN_BOOT_LV,
 /* ---------------------------------------------------------------- the port */
 
 int  fos_port_ms();
+int  fos_port_us(void);                  /* microseconds, for timing; the desktop ports needn't: fos_dev.c has a weak one */
 void fos_port_sleep(int ms);
 int  fos_port_key();                        /* next key event, FK_NONE if none */
 int  fos_port_abort();                      /* leave right away (half-shutter, power off) */

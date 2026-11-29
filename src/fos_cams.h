@@ -56,6 +56,10 @@ static const float XYZ_EOSM[3][3] = {
     { 0.6602f, -0.0841f, -0.0939f },
     { -0.4472f, 1.2458f, 0.2247f },
     { -0.0975f, 0.2039f, 0.6148f } };
+static const float XYZ_R[3][3] = {
+    { 0.8293f, -0.1789f, -0.1094f },
+    { -0.5025f, 1.2925f, 0.2327f },
+    { -0.1199f, 0.2769f, 0.6108f } };
 /* the body the fork is built for: its scale, and the colours above it takes.
  * A frame whose body is not one of these is left on the last arm. */
 #if defined(CONFIG_6D)
@@ -103,6 +107,9 @@ static const float XYZ_EOSM[3][3] = {
 #elif defined(CONFIG_700D)
 #define WHITE_LEVEL 15360
 #define XYZ_CAM XYZ_EOSM
+#elif defined(CONFIG_R)
+#define WHITE_LEVEL 13135
+#define XYZ_CAM XYZ_R
 #else   /* the EOS M, and the bodies that share its sensor */
 #define WHITE_LEVEL 13600
 #define XYZ_CAM XYZ_EOSM
@@ -144,6 +151,7 @@ static const struct { const char *name; int white; const float (*xyz)[3]; } BODI
     { "Canon EOS 50D",                 15763, XYZ_50D },
     { "Canon EOS 5D Mark II",          15600, XYZ_5D2 },
     { "Canon EOS 7D",                  13584, XYZ_7D },
+    { "Canon EOS R",                   13135, XYZ_R },
 };
 
 #endif

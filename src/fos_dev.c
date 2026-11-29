@@ -392,6 +392,12 @@ struct fos_dev
     int white;                          /* the scale this frame's samples are divided by */
     const float (*xyz)[3];              /* the sensor's colours this frame's body has */
     int wb[3];                          /* the white balance the camera wrote into the frame: red, green, blue; 0s if none */
+    struct fos_crx *crx;                /* a CR3 frame's decoder (parse_cr3); 0 for a CR2 */
+    uint16_t *crxrow;                   /* its current raw row */
+    float black_fixed;                  /* the black level the frame itself states (a CR3's), 0 if it doesn't */
+    int crx_reads, crx_read_ms;         /* what the CR3 decoder asked of the card, for the log */
+    int crx_buf;                        /* how much of the file each of its streams reads at a time */
+    long us_row, us_scatter;            /* what the CR3 rows took to decode, and to go into the print, in us (for the log) */
     int pre[3];                         /* the frame's white balance and white level, raw/16 -> 1/4096, << 14 */
     int mat[3][3];                      /* camera -> linear sRGB, 1/4096 */
     int mul[3];                         /* exposure and film balance, 1/4096 */
@@ -472,6 +478,7 @@ static int row_phase(int raw_w, int raw_h)
 /* the bodies M-Film knows: the scale and the sensor's colours a frame's own body
  * takes it to, generated from ml-dev/cameras.txt (tools/gencams.py, #132) */
 #include "fos_cams.h"
+#include "fos_crx.h"
 static const float RGB_XYZ[3][3] = { { 0.4124564f, 0.3575761f, 0.1804375f }, { 0.2126729f, 0.7151522f, 0.0721750f },
                                      { 0.0193339f, 0.1191920f, 0.9503041f } };
 
@@ -527,6 +534,14 @@ static int fail_mem(struct fos_dev *d, int size)
     snprintf(d->errbuf, sizeof(d->errbuf), "out of memory (%d KB)", (size + 1023) / 1024);
     return fail(d, d->errbuf);
 }
+
+/* The per-pixel finishing at -O3 on the camera (the module is built -Os): the decoder gained a third from it (eosr.19/20),
+ * and a Large print is 7.5 million pixels through these (eosr.20: 36 s). Not the whole file: the module would grow. */
+#ifdef __ARM__
+#define FOS_HOT __attribute__((optimize("O3")))
+#else
+#define FOS_HOT
+#endif
 
 /* ---- reading */
 
@@ -647,6 +662,240 @@ static int parse_tiff(struct fos_dev *d)
         }
     }
     return 1;
+}
+
+/* ---- a CR3: ISO base media boxes, the camera's metadata in three of them and in the timed-metadata
+ * track, and the picture as a CRX image (fos_crx.c). The EOS R's, the only body that writes them here. */
+
+static unsigned be32(const uint8_t *p) { return (unsigned) p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+
+/* the box `type` among those in [from, end): where its payload starts and ends */
+static int box_find(struct fos_dev *d, unsigned from, unsigned end, const char *type, unsigned *ps, unsigned *pe)
+{
+    uint8_t h[16];
+    for (int n = 0; n < 64 && from + 8 <= end && end <= FILE_MAX; n++)
+    {
+        if (!read_at(d, from, h, 8)) return 0;
+        unsigned sz = be32(h), hdr = 8;
+        if (sz == 1)
+        {
+            if (!read_at(d, from + 8, h + 8, 8) || be32(h + 8)) return 0;     /* 64-bit size: files under 4 GB */
+            sz = be32(h + 12); hdr = 16;
+        }
+        else if (sz == 0) sz = end - from;
+        if (sz < hdr || sz > end - from) return 0;
+        if (!memcmp(h + 4, type, 4)) { *ps = from + hdr; *pe = from + sz; return 1; }
+        from += sz;
+    }
+    return 0;
+}
+
+/* tag `tag` of the TIFF at `base` (a box's payload, offsets inside it relative to it): its type, count, and
+ * value (a short or long that fits) or its offset from base */
+static int tiff_tag_at(struct fos_dev *d, unsigned base, int tag, int *type, unsigned *cnt, unsigned *val)
+{
+    uint8_t h[8], e[12];
+    if (base > FILE_MAX || !read_at(d, base, h, 8) || h[0] != 'I' || h[1] != 'I') return 0;
+    unsigned ifd = u32le(h + 4);
+    uint8_t n2[2];
+    if (ifd > 0x100000 || !read_at(d, base + ifd, n2, 2)) return 0;
+    int n = u16le(n2);
+    for (int i = 0; i < n && i < 400; i++)
+    {
+        if (!read_at(d, base + ifd + 2 + 12 * i, e, 12)) return 0;
+        if (u16le(e) != tag) continue;
+        *type = u16le(e + 2); *cnt = u32le(e + 4);
+        *val = (*type == 3 && *cnt <= 2) ? (unsigned) u16le(e + 8) : u32le(e + 8);
+        return 1;
+    }
+    return 0;
+}
+
+/* the sample (offset and size) of a track whose sample table is in `trak`, and its CMP1 box if it has one */
+static int cr3_track(struct fos_dev *d, unsigned ts, unsigned te, unsigned *so, unsigned *ssz, uint8_t *cmp1, int *cmp1_len, int *vid)
+{
+    unsigned a, b, mdia_s, mdia_e, minf_s, minf_e, stbl_s, stbl_e, p, e;
+    uint8_t t[16];
+    if (!box_find(d, ts, te, "mdia", &mdia_s, &mdia_e) || !box_find(d, mdia_s, mdia_e, "minf", &minf_s, &minf_e)
+        || !box_find(d, minf_s, minf_e, "stbl", &stbl_s, &stbl_e)) return 0;
+    *vid = box_find(d, minf_s, minf_e, "vmhd", &a, &b);
+    /* stsz: version and flags, then the one size of every sample or 0, the count, and each size */
+    if (!box_find(d, stbl_s, stbl_e, "stsz", &p, &e) || !read_at(d, p + 4, t, 12)) return 0;
+    *ssz = be32(t) ? be32(t) : be32(t + 4) ? be32(t + 8) : 0;
+    if (!*ssz || *ssz > FILE_MAX) return 0;
+    if (box_find(d, stbl_s, stbl_e, "co64", &p, &e))
+    {
+        if (!read_at(d, p + 8, t, 8) || be32(t)) return 0;
+        *so = be32(t + 4);
+    }
+    else if (box_find(d, stbl_s, stbl_e, "stco", &p, &e))
+    {
+        if (!read_at(d, p + 8, t, 4)) return 0;
+        *so = be32(t);
+    }
+    else return 0;
+    *cmp1_len = 0;
+    if (box_find(d, stbl_s, stbl_e, "stsd", &p, &e))
+    {
+        /* the sample entry (CRAW) after the table's version, flags and count; its own boxes after its 82-byte header */
+        unsigned es = p + 8, cs, ce;
+        if (box_find(d, es, e, "CRAW", &cs, &ce) && box_find(d, cs + 82, ce, "CMP1", &a, &b) && b - a <= 128)
+        {
+            if (!read_at(d, a, cmp1, (int) (b - a))) return 0;
+            *cmp1_len = (int) (b - a);
+        }
+    }
+    return 1;
+}
+
+static int crx_rd(void *ctx, unsigned off, void *buf, int n);
+
+static int parse_cr3(struct fos_dev *d)
+{
+    unsigned moov_s, moov_e, uu_s, uu_e, cs, ce, a, b;
+    uint8_t h[32];
+    int type;
+    unsigned cnt, val;
+    if (!read_at(d, 0, h, 12) || memcmp(h + 4, "ftyp", 4) || memcmp(h + 8, "crx ", 4)) return fail(d, "not a CR3 file");
+    unsigned size = 0;
+    {
+        /* the file's end: the last box's, found by walking: the top level is a handful of boxes */
+        unsigned q = 0;
+        for (int n = 0; n < 32 && read_at(d, q, h, 8); n++)
+        {
+            unsigned sz = be32(h);
+            if (sz == 1) { if (!read_at(d, q + 8, h + 8, 8) || be32(h + 8)) break; sz = be32(h + 12); }
+            if (sz < 8) break;
+            if (q + sz < q) break;
+            q += sz;
+            size = q;
+        }
+        if (size < 1024 || size > FILE_MAX) size = FILE_MAX;
+    }
+    if (!box_find(d, 0, size, "moov", &moov_s, &moov_e)) return fail(d, "no moov in this CR3");
+    if (!box_find(d, moov_s, moov_e, "uuid", &uu_s, &uu_e)) return fail(d, "no camera data in this CR3");
+
+    /* IFD0: the body's name, the orientation */
+    d->orient = 1;
+    d->white = WHITE_LEVEL; d->xyz = XYZ_CAM;
+    if (box_find(d, uu_s + 16, uu_e, "CMT1", &cs, &ce))
+    {
+        if (tiff_tag_at(d, cs, 0x0112, &type, &cnt, &val) && val >= 1 && val <= 8) d->orient = (int) val;
+        if (tiff_tag_at(d, cs, 0x0110, &type, &cnt, &val) && cnt >= 4 && cnt <= 64)
+        {
+            char nm[65];
+            unsigned n = cnt < sizeof(nm) ? cnt : sizeof(nm) - 1;
+            if (read_at(d, cs + val, nm, n))
+            {
+                const float (*x)[3];
+                nm[n] = 0;
+                int w = white_for_model(nm);
+                if (w) d->white = w;
+                if ((x = xyz_for_model(nm))) d->xyz = x;
+            }
+        }
+    }
+    /* the sensor's picture area (Canon's SensorInfo, in the maker note) */
+    d->crop_l = -1;
+    if (box_find(d, uu_s + 16, uu_e, "CMT3", &cs, &ce) && tiff_tag_at(d, cs, 0x00E0, &type, &cnt, &val) && cnt >= 13)
+    {
+        uint8_t s[26];
+        if (read_at(d, cs + val, s, 26))
+        {
+            d->crop_l = u16le(s + 10); d->crop_t = u16le(s + 12);
+            d->crop_w = u16le(s + 14) - d->crop_l + 1; d->crop_h = u16le(s + 16) - d->crop_t + 1;
+            d->ob_l = u16le(s + 18); d->ob_r = u16le(s + 22);
+        }
+    }
+
+    /* the tracks: the biggest CRX image is the RAW; the one with no picture (nmhd) is the camera's per-frame
+     * metadata, whose Canon colour data (version 17, the R's) has the white balance, the black and the white */
+    d->wb[0] = d->wb[1] = d->wb[2] = 0;
+    d->black_fixed = 0;
+    uint8_t cmp1[128], best_cmp1[128];
+    int best_len = 0, best_w = 0;
+    unsigned best_off = 0, best_size = 0, meta_off = 0, meta_size = 0;
+    unsigned from = moov_s;
+    for (int n = 0; n < 8 && box_find(d, from, moov_e, "trak", &a, &b); n++)
+    {
+        unsigned so = 0, ssz = 0;
+        int len = 0, vid = 0;
+        if (cr3_track(d, a, b, &so, &ssz, cmp1, &len, &vid))
+        {
+            if (len >= 16)
+            {
+                int w = (int) be32(cmp1 + 8);
+                if (w > best_w) { best_w = w; best_off = so; best_size = ssz; best_len = len; memcpy(best_cmp1, cmp1, len); }
+            }
+            else if (!vid && ssz >= 64 && ssz < (1 << 20)) { meta_off = so; meta_size = ssz; }
+        }
+        from = b;
+    }
+    if (!best_len) return fail(d, "no RAW in this CR3");
+    if (meta_off)
+    {
+        /* its records: size (4), type (2), 6 more; type 8 holds sub-records (size, tag, a TIFF), tag 0x927C the maker note */
+        unsigned p = meta_off, end = meta_off + meta_size;
+        for (int n = 0; n < 16 && p + 12 <= end; n++)
+        {
+            uint8_t r[8];
+            if (!read_at(d, p, r, 6)) break;
+            unsigned rsz = u32le(r), rt = u16le(r + 4);
+            if (rsz < 12 || rsz > end - p) break;
+            if (rt == 8)
+            {
+                for (unsigned q = p + 12; q + 8 <= p + rsz;)
+                {
+                    if (!read_at(d, q, r, 8)) break;
+                    unsigned l = u32le(r), tag = u32le(r + 4);
+                    if (l < 8 || l > p + rsz - q) break;
+                    if (tag == 0x927C && tiff_tag_at(d, q + 8, 0x4001, &type, &cnt, &val) && type == 3 && cnt >= 800)
+                    {
+                        uint8_t w[16];
+                        unsigned cd = q + 8 + val;
+                        if (read_at(d, cd, w, 2) && u16le(w) == 17)
+                        {
+                            if (read_at(d, cd + 2 * 71, w, 8))
+                            {
+                                int r1 = u16le(w), g1 = u16le(w + 2), g2 = u16le(w + 4), b1 = u16le(w + 6);
+                                if (g1 == g2 && g1 >= 512 && g1 <= 4096 && r1 >= g1 / 4 && r1 <= g1 * 8 && b1 >= g1 / 4 && b1 <= g1 * 8)
+                                {
+                                    d->wb[0] = r1; d->wb[1] = g1; d->wb[2] = b1;
+                                }
+                            }
+                            if (read_at(d, cd + 2 * 329, w, 8))
+                            {
+                                int bl = (u16le(w) + u16le(w + 2) + u16le(w + 4) + u16le(w + 6) + 2) / 4;
+                                if (bl > 64 && bl < 4096) d->black_fixed = (float) bl;
+                            }
+                            if (read_at(d, cd + 2 * 796, w, 2) && u16le(w) >= 8192 && u16le(w) <= 16383) d->white = u16le(w);
+                        }
+                    }
+                    q += l;
+                }
+            }
+            p += rsz;
+        }
+    }
+    const char *err = 0;
+    int w = 0, hh = 0;
+    d->crx = fos_crx_open(best_cmp1, best_len, best_off, best_size, crx_rd, d, &w, &hh, &err);
+    if (!d->crx) return fail(d, err ? err : "can't read this CR3");
+    d->wide = w; d->high = hh; d->clrs = 1; d->bits = fos_crx_bits(d->crx);
+    d->crx_buf = fos_crx_bufsize(d->crx);
+    d->slices[0] = 0;
+    return 1;
+}
+
+/* the decoder reads the file through this */
+static int crx_rd(void *ctx, unsigned off, void *buf, int n)
+{
+    struct fos_dev *d = ctx;
+    int t = fos_port_ms();
+    int ok = read_at(d, off, buf, n);
+    d->crx_reads++;
+    d->crx_read_ms += fos_port_ms() - t;
+    return ok ? n : 0;
 }
 
 /* a Huffman table from its counts (the codes of each length) and its values
@@ -1262,6 +1511,12 @@ static __attribute__((noinline)) void pairs(struct fos_dev *d, uint16_t *out, in
 
 /* the next count samples of the lossless JPEG into out[0..count-1];
  * out[-clrs..-1] hold the ones before */
+/* The per-sample work of decoding (unpack to decode) at -O2: the module is built -Os, and on the camera, where the
+ * processor is ~25 times slower than a PC's, a frame spends most of its time here. */
+#ifdef __ARM__
+#pragma GCC push_options
+#pragma GCC optimize("O2")
+#endif
 static __attribute__((noinline)) void unpack(struct fos_dev *d, uint16_t *out, int count)
 {
     const int clrs = d->clrs, wide = d->wide;
@@ -1575,6 +1830,23 @@ static __attribute__((noinline)) void scatter(struct fos_dev *d, const uint16_t 
 /* decode about n samples straight into the print's sums */
 static void decode(struct fos_dev *d, long n)
 {
+    if (d->crx)
+    {
+        /* a CR3: whole rows, each straight from the decoder into the print's sums */
+        while (n > 0 && d->done < d->total)
+        {
+            if (d->sx != 0) { fail(d, "CR3 row out of step"); return; }
+            int u0 = fos_port_us();
+            if (fos_crx_row(d->crx, d->crxrow) < 0) { fail(d, "can't decode this CR3 (damaged?)"); return; }
+            int u1 = fos_port_us();
+            scatter(d, d->crxrow, d->raw_w);
+            d->us_row += u1 - u0;
+            d->us_scatter += fos_port_us() - u1;
+            d->done += d->raw_w;
+            n -= d->raw_w;
+        }
+        return;
+    }
     uint16_t *s = d->samples + 4;
     while (n > 0 && d->done < d->total)
     {
@@ -1594,6 +1866,10 @@ static void decode(struct fos_dev *d, long n)
         n -= k;
     }
 }
+
+#ifdef __ARM__
+#pragma GCC pop_options
+#endif
 
 /* ---- finishing */
 
@@ -1693,7 +1969,7 @@ static void setup_colour(struct fos_dev *d)
     inv[2][1] = (m[0][1] * m[2][0] - m[0][0] * m[2][1]) / det;
     inv[2][2] = (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / det;
 
-    float black = d->black_n ? (float) d->black_sum / (float) d->black_n : 2048;
+    float black = d->black_fixed > 0 ? d->black_fixed : d->black_n ? (float) d->black_sum / (float) d->black_n : 2048;
     if (black < 0 || black > d->white / 2) black = 2048;     /* a damaged file */
     d->black16 = (int) (black * 16 + 0.5f);
     /* a blown pixel is neutral when every colour is cut at what the least
@@ -1944,7 +2220,7 @@ static int quant_alloc(struct fos_dev *d)
     return 1;
 }
 
-static __attribute__((noinline)) void dither_rows(struct fos_dev *d, int y0, int y1)
+static FOS_HOT __attribute__((noinline)) void dither_rows(struct fos_dev *d, int y0, int y1)
 {
     const int W = FOS_PRINT_W;
     const uint8_t *inv = d->inv;
@@ -2034,6 +2310,8 @@ void fos_dev_free(struct fos_dev *d)
     plate_drop();
     if (!d) return;
     if (d->f) fos_port_close(d->f);
+    if (d->crx) fos_crx_close(d->crx);
+    fos_port_free(d->crxrow);
     fos_port_free(d->buf); fos_port_free(d->rowoff); fos_port_free(d->seg_of);
     fos_port_free(d->seg_x0); fos_port_free(d->seg_off); fos_port_free(d->seg_desc); fos_port_free(d->desc_off); fos_port_free(d->seg_piece);
     fos_port_free(d->rowob); fos_port_free(d->colob); fos_port_free(d->ne_r); fos_port_free(d->ne_c);
@@ -2216,7 +2494,7 @@ static void stage_key(struct fos_dev *d)
 /* n pixels' sums to camera colour (4096 = white): the means (of counts
  * fixed a, b times along x ra[], rb[]: the even and odd raw rows and
  * columns), less black, balanced */
-static __attribute__((noinline)) void expose_cam(const struct fos_dev *d, const uint32_t *sm, uint16_t *cam, int n,
+static FOS_HOT __attribute__((noinline)) void expose_cam(const struct fos_dev *d, const uint32_t *sm, uint16_t *cam, int n,
                                                  int a, int b, const uint16_t *ra, const uint16_t *rb)
 {
     const int black = d->black16, p0 = d->pre[0], p1 = d->pre[1], p2 = d->pre[2], clip = d->clip;
@@ -2239,7 +2517,7 @@ static __attribute__((noinline)) void expose_cam(const struct fos_dev *d, const 
 
 /* n pixels' camera colour to linear sRGB (4096 = 1.0) at o, exposed and
  * balanced for the film; the highlights into the glow row g from x */
-static __attribute__((noinline)) void expose_lin(const struct fos_dev *d, const uint16_t *cam, uint16_t *o, int n,
+static FOS_HOT __attribute__((noinline)) void expose_lin(const struct fos_dev *d, const uint16_t *cam, uint16_t *o, int n,
                                                  int32_t *g, int x)
 {
     const int m00 = d->mat[0][0], m01 = d->mat[0][1], m02 = d->mat[0][2];
@@ -2273,7 +2551,7 @@ static __attribute__((noinline)) void expose_lin(const struct fos_dev *d, const 
  * read before it is written, and its values only ever overwrite sums
  * already read); the highlights go into the halation grid on the way. The
  * same sums as pixel_linear, walked along the row. */
-static __attribute__((noinline)) void stage_expose(struct fos_dev *d, int y0, int y1)
+static FOS_HOT __attribute__((noinline)) void stage_expose(struct fos_dev *d, int y0, int y1)
 {
     const int W = FOS_PRINT_W;
     uint16_t *lin = (uint16_t *) d->sums;
@@ -2346,7 +2624,7 @@ static void glow_pos(int p, int n, uint8_t *cell, uint8_t *frac)
  * it send over what it sends itself: a highlight's own light is in the
  * film's table already, so a bright wall or a white patch of a chart keeps
  * the table's colour, and the glow falls on what lies beside it. */
-static __attribute__((noinline)) void finish_pos(const uint16_t *lin, uint16_t *pos, int n, int vy, const int16_t *vx,
+static FOS_HOT __attribute__((noinline)) void finish_pos(const uint16_t *lin, uint16_t *pos, int n, int vy, const int16_t *vx,
                                                  const int32_t *grow, const uint8_t *gx, const uint8_t *fx, const int *hal,
                                                  int thr)
 {
@@ -2376,7 +2654,7 @@ static __attribute__((noinline)) void finish_pos(const uint16_t *lin, uint16_t *
     }
 }
 
-static __attribute__((noinline)) void finish_lut(const uint16_t *pos, uint8_t *o, int n)
+static FOS_HOT __attribute__((noinline)) void finish_lut(const uint16_t *pos, uint8_t *o, int n)
 {
     const uint8_t (*lut)[3] = tab->lut;
     for (const uint16_t *e = pos + 3 * n; pos < e; pos += 3, o += 3)
@@ -2642,7 +2920,7 @@ FOS_INLINE int plate_draw(unsigned seed, int x, int y, int f, int w, int h, int 
 
 /* one row of the blend about (x, y), 1/256, from the plate's draws: the same taps grain_row blends
  * along a row of the drawn grain, so the plate holds what the drawn grain would hold there */
-static int plate_row_at(unsigned seed, int x, int y, int f, int w, int h, int wrap,
+static FOS_HOT int plate_row_at(unsigned seed, int x, int y, int f, int w, int h, int wrap,
                         int q3, int q2, int q1, int q0)
 {
     int v = q3 * plate_draw(seed, x, y, f, w, h, wrap);
@@ -2657,7 +2935,7 @@ static int plate_row_at(unsigned seed, int x, int y, int f, int w, int h, int wr
 
 /* one plate pixel's value at the index the sample reads: the same sum finish_grain makes for a
  * print pixel, with the plate's draws instead of the print's */
-static int plate_px(unsigned seed, int i, int j, int f, int w, int h, int wrap, int two,
+static FOS_HOT int plate_px(unsigned seed, int i, int j, int f, int w, int h, int wrap, int two,
                     int q3, int q2, int q1, int q0)
 {
     int x = i - 3, y = j - 3;
@@ -2673,7 +2951,7 @@ static int plate_px(unsigned seed, int i, int j, int f, int w, int h, int wrap, 
     return v;
 }
 
-static int plate_make(int which, unsigned seed, int nf, int w, int h, int q3, int q2, int q1, int q0)
+static FOS_HOT int plate_make(int which, unsigned seed, int nf, int w, int h, int q3, int q2, int q1, int q0)
 {
     fos_port_free(plate[which]);
     plate[which] = (int32_t *) fos_port_alloc(nf * w * h * (int) sizeof(int32_t));
@@ -2738,6 +3016,16 @@ static void plate_build(unsigned seed, int nf, int q3, int q2, int q1, int q0)
     }
 }
 
+/* a coordinate wrapped to plate `which`'s size: what plate_at does inline */
+static int plate_wrap(int which, int i)
+{
+#ifdef FOS_DEV_TEST
+    return pwrap(i, which ? plate_w[1] : plate_w[0]);
+#else
+    return which ? fold257(i) : (i & (FOS_PLATE_SZ - 1));
+#endif
+}
+
 static int plate_at(int f, int x, int y)
 {
 #ifdef FOS_DEV_TEST
@@ -2768,7 +3056,7 @@ static int plate_at(int f, int x, int y)
  * a row a field, the picture unchanged (#188).  The taps reach as far as the clump asks and no
  * further: at a clump below a fifth of a pixel they are the centre alone, and one draw a print
  * pixel is all this costs (#188, review). */
-static __attribute__((noinline)) void finish_grain(uint8_t *o, int n, unsigned seed, int grain, int mono,
+static FOS_HOT __attribute__((noinline)) void finish_grain(uint8_t *o, int n, unsigned seed, int grain, int mono,
                                                    int x0, int y, int q3, int q2, int q1, int q0)
 {
     const int nf = mono ? 1 : 4;
@@ -2792,12 +3080,33 @@ static __attribute__((noinline)) void finish_grain(uint8_t *o, int n, unsigned s
         for (int f = 0; f < nf; f++)
             for (int k = -vx; k < vx; k++)
                 win[r][f][(x0 + k) & 7] = (int16_t) draw(seed, x0 + k, y - vx + r, f);
+    /* the plate's row for y, and where along it x0 falls, once: a pixel then reads its fields at an index that goes on by
+     * one (the wrap at the plate's width), where plate_at made the wraps and the row's address again for every field of
+     * every pixel */
+    const int32_t *pa[4] = { 0, 0, 0, 0 }, *pb[4] = { 0, 0, 0, 0 };
+    int ia = 0, ib = 0, wa = 0, wb = 0;
+    if (pl)
+    {
+        wa = plate_w[0];
+        for (int f = 0; f < nf; f++)
+            pa[f] = plate[0] + ((size_t) f * plate_h[0] + plate_wrap(0, y + plate_oy)) * wa;
+        ia = plate_wrap(0, x0 + plate_ox);
+        if (plate[1])
+        {
+            wb = plate_w[1];
+            for (int f = 0; f < nf; f++)
+                pb[f] = plate[1] + ((size_t) f * plate_h[1] + plate_wrap(1, y + plate_oy)) * wb;
+            ib = plate_wrap(1, x0 + plate_ox);
+        }
+    }
     for (uint8_t *e = o + 3 * n; o < e; o += 3, x0++)
     {
         int k[4];
         if (pl)
         {
-            for (int f = 0; f < nf; f++) k[f] = plate_at(f, x0, y);
+            for (int f = 0; f < nf; f++) k[f] = pa[f][ia] + (pb[f] ? pb[f][ib] : 0);
+            if (++ia == wa) ia = 0;
+            if (++ib == wb) ib = 0;
         }
         else
         {
@@ -2884,7 +3193,7 @@ void fos_dev_test_grain(uint8_t *o, int w, int h, int c, int w_half, float stock
 #endif
 
 /* row y of the print: vignette, halation, the film's table, grain */
-static __attribute__((noinline)) void stage_finish(struct fos_dev *d, int y)
+static FOS_HOT __attribute__((noinline)) void stage_finish(struct fos_dev *d, int y)
 {
     const int W = FOS_PRINT_W, H = FOS_PRINT_H;
     const struct fos_look *L = d->look;
@@ -3063,7 +3372,7 @@ static void big_begin(struct fos_dev *d)
 }
 
 /* a finished row to the print's palette, as dither_rows: for the zoom file */
-static __attribute__((noinline)) void big_dither(struct fos_dev *d, const uint8_t *rgb, uint8_t *idx, int y)
+static FOS_HOT __attribute__((noinline)) void big_dither(struct fos_dev *d, const uint8_t *rgb, uint8_t *idx, int y)
 {
     const int W = d->bw;
     const uint8_t *inv = d->inv;
@@ -3098,7 +3407,7 @@ static __attribute__((noinline)) void big_dither(struct fos_dev *d, const uint8_
 /* row y of the big print into rgb: as stage_expose and stage_finish do a
  * row of the screen's, from its own sums, with the exposure and the glow
  * the screen's print found */
-static __attribute__((noinline)) void big_finish(struct fos_dev *d, int y, uint8_t *rgb)
+static FOS_HOT __attribute__((noinline)) void big_finish(struct fos_dev *d, int y, uint8_t *rgb)
 {
     const int bw = d->bw, sh = d->bshift;
     const struct fos_look *L = d->look;
@@ -3179,26 +3488,53 @@ static void log_times(struct fos_dev *d)
              d->frame, t[ST_OPEN] + t[ST_DECODE], t[ST_KEY] + t[ST_EXPOSE] + t[ST_GLOW], t[ST_FINISH], t[ST_JPEG],
              t[ST_QUANT] + t[ST_DITHER], t[ST_BIG], d->big ? d->bw : 0, d->big ? d->bh : 0, t[ST_WRITE]);
     fos_port_log(msg);
+    if (d->crx_reads)
+    {
+        snprintf(msg, sizeof(msg), "dev: frame %d: the CR3 decoder read the card %d times (%d KB at a time), %d ms of the read time above",
+                 d->frame, d->crx_reads, d->crx_buf / 1024, d->crx_read_ms);
+        fos_port_log(msg);
+        snprintf(msg, sizeof(msg), "dev: frame %d: of the decode, the CR3 rows took %ld ms (card reads in them: %d), into the print %ld ms",
+                 d->frame, d->us_row / 1000, d->crx_read_ms, d->us_scatter / 1000);
+        fos_port_log(msg);
+    }
 }
 
 static int dev_step(struct fos_dev *d, int budget_ms);
 
-int fos_dev_step(struct fos_dev *d, int budget_ms)
+/* The camera may run the work in a task of its own, at a higher priority than the one that draws (Canon's
+ * tasks took two thirds of the time of a frame on the EOS R): fos_port_heavy runs fn(arg) there and returns
+ * when it is done; by default (the desktop) it runs it here. fos_port_yield gives the camera's other tasks
+ * a moment, now and then, for the high priority's sake. */
+__attribute__((weak)) void fos_port_heavy(void (*fn)(void *), void *arg) { fn(arg); }
+__attribute__((weak)) void fos_port_yield(void) {}
+__attribute__((weak)) int fos_port_us(void) { return fos_port_ms() * 1000; }
+
+struct step_job { struct fos_dev *d; int budget_ms, p; };
+
+static void step_job(void *arg)
 {
-    if (!d) return -1;
+    struct step_job *j = arg;
+    struct fos_dev *d = j->d;
     int was = d->stage;
     d->t_mark = fos_port_ms();
     d->t_stage = d->stage;
-    int p = dev_step(d, budget_ms);
+    j->p = dev_step(d, j->budget_ms);
     int now = fos_port_ms();
     if (d->t_stage < ST_COUNT) d->ms[d->t_stage] += now - d->t_mark;
     if (d->stage == ST_DONE && was != ST_DONE) log_times(d);
-    return p;
+}
+
+int fos_dev_step(struct fos_dev *d, int budget_ms)
+{
+    if (!d) return -1;
+    struct step_job j = { d, budget_ms, -1 };
+    fos_port_heavy(step_job, &j);
+    return j.p;
 }
 
 static int dev_step(struct fos_dev *d, int budget_ms)
 {
-    int t0 = fos_port_ms(), cap = fos_port_dev_cap(), slices = 0;
+    int t0 = fos_port_ms(), cap = fos_port_dev_cap(), slices = 0, t_yield = t0;
     const int W = FOS_PRINT_W, H = FOS_PRINT_H, N = W * H;
     for (;;)
     {
@@ -3207,13 +3543,22 @@ static int dev_step(struct fos_dev *d, int budget_ms)
         d->t_mark = now;
         d->t_stage = d->stage;
         if (!((now - t0 < budget_ms || d->stage == ST_OPEN) && (!cap || slices++ < cap))) break;
+        if (now - t_yield >= 40) { fos_port_yield(); t_yield = fos_port_ms(); }
         switch (d->stage)
         {
             case ST_OPEN:
                 if (!tables_ready()) return fail_mem(d, (int) sizeof(*tab));
                 d->f = fos_port_open(d->cr2, 0);
                 if (!d->f) return fail(d, "can't open the RAW file");
-                if (parse_tiff(d) < 0 || parse_ljpeg(d) < 0 || setup_maps(d) < 0) return -1;
+                fos_port_log("dev: open: file opened");        /* where the camera froze in eosr.15/16: breadcrumbs */
+                {
+                    uint8_t sig[12];
+                    int cr3 = read_at(d, 0, sig, 12) && !memcmp(sig + 4, "ftyp", 4) && !memcmp(sig + 8, "crx ", 4);
+                    if (cr3 ? parse_cr3(d) < 0 : (parse_tiff(d) < 0 || parse_ljpeg(d) < 0)) return -1;
+                    fos_port_log("dev: open: headers read");
+                    if (setup_maps(d) < 0) return -1;
+                    fos_port_log("dev: open: maps made");
+                }
                 {
                     char msg[320];
                     const char *name = strrchr(d->cr2, '/');
@@ -3224,8 +3569,13 @@ static int dev_step(struct fos_dev *d, int budget_ms)
                              d->ob_l, d->ob_r, d->orient);
                     fos_port_log(msg);
                 }
-                d->buf = fos_port_alloc(CHUNK + 16);
-                if (!d->buf) return fail_mem(d, CHUNK + 16);
+                if (d->crx)
+                {
+                    d->crxrow = fos_port_alloc(d->raw_w * 2);       /* a CR3's rows come from its decoder, not from this buffer */
+                    if (!d->crxrow) return fail_mem(d, d->raw_w * 2);
+                }
+                else d->buf = fos_port_alloc(CHUNK + 16);
+                if (!d->crx && !d->buf) return fail_mem(d, CHUNK + 16);
                 d->bp = d->be = d->buf;
                 d->safe = d->buf;               /* the first read fills it */
                 d->ff = 0;
@@ -3243,11 +3593,25 @@ static int dev_step(struct fos_dev *d, int budget_ms)
                     return fail(d, "no colour table for this film on the card");
                 }
                 decode(d, 1 << 14);
+                {
+                    /* a line every 5 s: where a freeze on the camera came (eosr.17), and how fast it went */
+                    static int t_plog;
+                    int t = fos_port_ms();
+                    if (t - t_plog >= 5000)
+                    {
+                        char pm[64];
+                        snprintf(pm, sizeof(pm), "dev: decoding %d%%", (int) (d->done / (d->total / 100 + 1)));
+                        fos_port_log(pm);
+                        t_plog = t;
+                    }
+                }
                 if (d->done >= d->total)
                 {
                     fos_port_close(d->f);
                     d->f = 0;
                     fos_port_free(d->buf); d->buf = 0;
+                    if (d->crx) { fos_crx_close(d->crx); d->crx = 0; }
+                    fos_port_free(d->crxrow); d->crxrow = 0;
                     d->rgb = fos_port_alloc(N * 3);
                     if (!d->rgb) return fail_mem(d, N * 3);
 #ifdef FOS_DEV_TEST

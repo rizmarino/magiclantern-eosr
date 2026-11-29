@@ -486,12 +486,14 @@ void dark_draw()
 #define PANEL_CX (PANEL_X + PANEL_W / 2)
 #define BAR_Y    250
 
-#define WORK_MS  300                    /* developing between two looks at the buttons */
+#define WORK_MS  800                    /* developing between two looks at the buttons (300 until eosr.20: the screen drawn between slices was a tenth of a frame) */
 #define GHOST_MS 2000                   /* the latent image is read again this often */
 #define HOLD_MS  1500                   /* a finished print stays on the paper at least this long */
 
 static int nqueue, qi;
 static char dcim_dir[128];              /* the roll's JPEG folder, or "" */
+static int roll_abort;                  /* this roll's folders couldn't be had: none of its frames is developed */
+static int failed_frames_roll;          /* how many of them this roll, for the one log line */
 static int nframes, fi, roll_ready;
 static int cur_roll, cur_film, cur_frame;
 static const char *cur_gone;            /* the roll's film, if it has left the shelf: its frames are not developed */
@@ -598,7 +600,8 @@ static void next_job()
                          fos_films[cur_film].key, nframes, raws);
                 fos_port_log(msg);
             }
-            fos_lab_prepare(cur_roll);
+            roll_abort = fos_lab_prepare(cur_roll) < 0;
+            failed_frames_roll = 0;
             /* the roll's JPEGs go in DCIM, in a folder named for the day
              * its first frame was shot and the film */
             const char *first = 0;
@@ -608,6 +611,7 @@ static void next_job()
             {
                 dcim_dir[0] = 0;
                 fos_port_log("darkroom: no folder for the JPEGs in DCIM");
+                roll_abort = 1;
             }
             else
             {
@@ -633,6 +637,18 @@ static void next_job()
             }
             /* developed before (and, by this version, written to DCIM too) */
             if (file_exists(path) && (!jpeg[0] || f->missing || file_exists(jpeg))) continue;
+            if (roll_abort)
+            {
+                /* Not developed: the camera can't list or make folders just now (the EOS R after the first run of a
+                 * boot, or after shooting), and a file written into a folder it can't find makes the folder again,
+                 * twice over, in the root of an exFAT card (eosr.19: five ML, the module and colour tables hidden). */
+                if (!failed_frames_roll++)
+                    fos_port_log("darkroom: this roll's folders can't be made now: nothing developed, nothing written");
+                snprintf(last_error, sizeof(last_error), "Can't make this roll's folders " T_MDASH " switch the camera off and on");
+                failed_frames++;
+                done_frames++;
+                continue;
+            }
             if (cur_gone)
             {
                 /* shot on a film that has left the shelf: not developed as some other film. The RAWs stay. */

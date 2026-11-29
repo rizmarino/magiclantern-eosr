@@ -66,6 +66,7 @@
 #include "filmroll.h"
 #include "fos.h"
 #include "fos_dev.h"
+#include "fos_crx.h"
 
 #include <stdarg.h>
 
@@ -438,10 +439,47 @@ static void expsim_step()
 
 /* each frame is saved with a full-size RAW (RAW, or RAW+JPEG), so the
  * darkroom can develop it; a JPEG, mRAW or sRAW alone it can't */
+#ifdef CONFIG_R
+/* On riz's R, ML's pic_quality (PROP_PIC_QUALITY2) read 0x03030100, JPEG L, at every start while every frame came
+ * out as a full RAW CR3 (eosr.3, 2026-11-28: 1X5A0736-0739, EXIF Quality RAW): so on the R the warnings go by
+ * what reaches the card instead. A few seconds after a frame its file is looked for: a JPG without a CR3 is a
+ * frame the darkroom can't develop. The property's value goes in the log with each check, to find the right one. */
+static int raw_check_file = -1, raw_check_due = 0, raw_check_until = 0;
+
+static void raw_check_later(int file_number)
+{
+    int now = get_ms_clock();
+    raw_check_file = file_number;
+    raw_check_due = now + 3000;
+    raw_check_until = now + 20000;      /* a long burst can keep Canon writing */
+}
+
+static void raw_check_step()
+{
+    if (raw_check_file < 0 || get_ms_clock() - raw_check_due < 0) return;
+    char cr3[96], jpg[96];
+    snprintf(cr3, sizeof(cr3), "%s/%s%04d.CR3", get_dcim_dir(), get_file_prefix(), raw_check_file);
+    snprintf(jpg, sizeof(jpg), "%s/%s%04d.JPG", get_dcim_dir(), get_file_prefix(), raw_check_file);
+    int raw = is_file(cr3), jpeg = !raw && is_file(jpg);
+    if (!raw && !jpeg && get_ms_clock() - raw_check_until < 0)
+    {
+        raw_check_due = get_ms_clock() + 1000;      /* not written yet */
+        return;
+    }
+    dbg("capture: file %d %s (pic_quality %x)", raw_check_file, raw ? "CR3" : jpeg ? "JPG only" : "not found", pic_quality);
+    if (jpeg)
+    {
+        beep();
+        NotifyBox(5000, "Frame %d is JPEG only: set RAW", frames_shot);
+    }
+    raw_check_file = -1;
+}
+#endif
+
 static int saves_raw()
 {
 #ifdef CONFIG_R
-    return (pic_quality & 0x600) != 0;                          /* RAW or C-RAW (DIGIC 8 encoding, lens.c) */
+    return 1;                                                   /* checked on the card instead (raw_check_step) */
 #else
     return (pic_quality & 0x60000) && !(pic_quality & 0xF);     /* raw bits, raw size 0 */
 #endif
@@ -570,6 +608,9 @@ static void record_frame(int file_number)
 
     /* the warning at loading is easy to miss, and then a whole roll can't
      * be developed: say it with each frame */
+#ifdef CONFIG_R
+    raw_check_later(file_number);
+#endif
     if (!saves_raw())
     {
         dbg("frame %d: quality %x, no RAW", frames_shot, pic_quality);
@@ -858,6 +899,10 @@ static void film_ui_close()
 }
 
 static void screen_dim(int on);
+#ifdef CONFIG_R
+static void screen_pace_open();
+static void screen_pace_close();
+#endif
 
 /* frame times are kept while the film OS runs and logged when it closes:
  * writing the card in the middle of an animation would stall it */
@@ -874,8 +919,14 @@ static void ui_task(int open)
     memset(&stat_all, 0, sizeof(stat_all));
 
     int t0 = get_ms_clock();
+#ifdef CONFIG_R
+    screen_pace_open();
+#endif
     fos_ui_run(open);
     int ran = get_ms_clock() - t0, on = DISPLAY_IS_ON, gui = CURRENT_GUI_MODE;
+#ifdef CONFIG_R
+    screen_pace_close();        /* lets go of the screen first; logs this session's screen numbers */
+#endif
     const char *why = ui_left_for ? ui_left_for : "by itself";
 
     film_ui_close();
@@ -932,10 +983,145 @@ int fos_port_ms()
     return get_ms_clock();
 }
 
+int fos_port_us()
+{
+    return get_us_clock();
+}
+
 static void ui_overdrawn_check(int at_once);
+
+#ifdef CONFIG_R
+/* ---- whole frames to the screen (eosr.23). ML's redraw_task (0x1e) converts the indexed layer to the RGBA screen
+ * below this task's priority (0x1a): a fade or the shutter wrote the next frame while a conversion was half done,
+ * so frames reached the screen torn, and most never reached it ('glitchy and jerky', riz). Now each frame waits
+ * for the one before it to be on screen, is written while conversions are held, and is pushed once when the UI
+ * loop rests (fos_port_sleep). bmp.c r_frame_begin/r_frame_end. ML/DARKROOM/NOPACE.TXT: off. */
+extern int r_frame_begin(int max_wait_ms);
+extern void r_frame_end(void);
+extern uint32_t r_refresh_count, r_refresh_us_sum, r_conv_us_sum, r_ximr_us_sum, r_refresh_words_sum;
+extern int r_store_pairs;
+#define NOPACE_FILE "ML/DARKROOM/NOPACE.TXT"
+#define PACE_WAIT_MAX 150
+static int pace_on = 1;
+static int frame_open, frame_rows;
+static int sess_pairs;                  /* this session's stores (r_store_pairs), for the log */
+
+struct screen_snap { uint32_t passes, us, conv, ximr, words; };
+static void screen_snap(struct screen_snap *s)
+{
+    s->passes = r_refresh_count; s->us = r_refresh_us_sum; s->conv = r_conv_us_sum;
+    s->ximr = r_ximr_us_sum; s->words = r_refresh_words_sum;
+}
+
+/* a run of whole-screen frames (a fade, the shutter, a full redraw) and what the screen made of it; kept in memory
+ * and logged when the film OS closes (a log line in the middle of an animation would stall it) */
+#define RUNS 12
+static struct { int frames, ms, waited, gave_up; struct screen_snap d; } runs[RUNS];
+static int n_runs, runs_dropped;
+static int run_frames, run_t0, run_last, run_waited, run_gave_up;
+static struct screen_snap run_s0;
+
+static struct { int frames, waits, wait_ms, wait_max, gave_up; struct screen_snap s0; } sess;
+
+static void run_close()
+{
+    if (!run_frames) return;
+    if (run_frames >= 2 && n_runs < RUNS)
+    {
+        struct screen_snap s;
+        screen_snap(&s);
+        runs[n_runs].frames = run_frames;
+        runs[n_runs].ms = get_ms_clock() - run_t0;
+        runs[n_runs].waited = run_waited;
+        runs[n_runs].gave_up = run_gave_up;
+        runs[n_runs].d.passes = s.passes - run_s0.passes;
+        runs[n_runs].d.us = s.us - run_s0.us;
+        runs[n_runs].d.conv = s.conv - run_s0.conv;
+        runs[n_runs].d.ximr = s.ximr - run_s0.ximr;
+        runs[n_runs].d.words = s.words - run_s0.words;
+        n_runs++;
+    }
+    else if (run_frames >= 2) runs_dropped++;
+    run_frames = 0;
+}
+
+static void frame_begin()
+{
+    int w = r_frame_begin(PACE_WAIT_MAX);
+    frame_open = 1;
+    frame_rows = 0;
+    if (w < 0) { sess.gave_up++; run_gave_up++; w = PACE_WAIT_MAX; }
+    else if (w > 0) sess.waits++;
+    sess.wait_ms += w;
+    if (w > sess.wait_max) sess.wait_max = w;
+    run_waited += w;
+}
+
+static void frame_end()
+{
+    if (!frame_open) return;
+    frame_open = 0;
+    int full = frame_rows >= FOS_H, now = get_ms_clock();
+    /* before the push: the run's own conversions are all done (frame_begin waited). Whole-screen frames far apart
+     * (two redraws, not an animation) are runs of their own. */
+    if (!full || (run_frames && now - run_last > 200)) run_close();
+    r_frame_end();
+    sess.frames++;
+    if (full)
+    {
+        if (!run_frames)
+        {
+            run_t0 = now;
+            run_waited = run_gave_up = 0;
+            screen_snap(&run_s0);
+        }
+        run_frames++;
+        run_last = now;
+    }
+}
+
+static void screen_pace_open()
+{
+    static int session = 0;
+    memset(&sess, 0, sizeof(sess));
+    n_runs = runs_dropped = run_frames = 0;
+    frame_open = 0;
+    r_store_pairs = sess_pairs = pace_on && (session++ & 1);     /* A/B: every other film OS session */
+    screen_snap(&sess.s0);
+}
+
+/* after the film OS has closed: the screen numbers of this session, then each whole-screen run */
+static void screen_pace_close()
+{
+    frame_end();
+    run_close();
+    r_store_pairs = 0;
+    struct screen_snap s;
+    screen_snap(&s);
+    int p = s.passes - sess.s0.passes;
+    dbg("screen: %s, stores %s; %d frames pushed, %d passes, %d ms a pass (convert %d, Ximr %d), %d KB changed a pass",
+        pace_on ? "whole frames" : "frames as drawn (" NOPACE_FILE ")", sess_pairs ? "paired" : "single",
+        sess.frames, p, p ? (int) (s.us - sess.s0.us) / p / 1000 : 0, p ? (int) (s.conv - sess.s0.conv) / p / 1000 : 0,
+        p ? (int) (s.ximr - sess.s0.ximr) / p / 1000 : 0, p ? (int) (s.words - sess.s0.words) / p * 4 / 1024 : 0);
+    dbg("screen: frames waited for the screen %d times, %d ms in all, longest %d ms, gave up %d times",
+        sess.waits, sess.wait_ms, sess.wait_max, sess.gave_up);
+    for (int i = 0; i < n_runs; i++)
+    {
+        int q = runs[i].d.passes;
+        dbg("screen: run %d: %d whole-screen frames in %d ms, %d passes = %d/s; a pass %d ms (convert %d, Ximr %d), waited %d ms%s",
+            i + 1, runs[i].frames, runs[i].ms, q, runs[i].ms ? q * 1000 / runs[i].ms : 0,
+            q ? (int) runs[i].d.us / q / 1000 : 0, q ? (int) runs[i].d.conv / q / 1000 : 0,
+            q ? (int) runs[i].d.ximr / q / 1000 : 0, runs[i].waited, runs[i].gave_up ? ", gave up" : "");
+    }
+    if (runs_dropped) dbg("screen: %d more runs not kept", runs_dropped);
+}
+#endif
 
 void fos_port_sleep(int ms)
 {
+#ifdef CONFIG_R
+    frame_end();
+#endif
     msleep(ms);
     int now = get_ms_clock();
 
@@ -966,6 +1152,9 @@ void fos_port_sleep(int ms)
      * not on a camera that never keeps it (#73, hold_again) */
     int let_go = !canon_gui_front_buffer_disabled() && hold_again("film os");
     ui_overdrawn_check(let_go);
+#ifdef CONFIG_R
+    frame_end();                /* rows put back over what Canon drew: on screen now, not after the next frame */
+#endif
 }
 
 int fos_port_key()
@@ -1119,11 +1308,21 @@ void fos_port_present(const uint8_t *rows, int pitch, int y0, int y1)
         return;
     y0 = COERCE(y0, 0, FOS_H);
     y1 = COERCE(y1, y0, FOS_H);
+#ifdef CONFIG_R
+    if (pace_on && ui_running && !frame_open) frame_begin();
+#endif
     for (int y = y0; y < y1; y++)
     {
         memcpy(vram + y * BMPPITCH, rows + (y - y0) * pitch, FOS_W);
         shown_sum[y] = row_sum(vram + y * BMPPITCH);
     }
+#ifdef CONFIG_R
+    if (frame_open)
+    {
+        frame_rows += y1 - y0;
+        return;                 /* pushed whole at the frame's end (fos_port_sleep) */
+    }
+#endif
     FOS_PUSH();
 }
 
@@ -1191,13 +1390,13 @@ void *fos_port_open(const char *path, int write)
  * an uncached buffer. Taken at start (card_buffer), while there is memory
  * for it: on a 5D Mark II, asked for only when the darkroom first read a
  * roll's log, it wasn't there, and every read came back empty (#10). */
-#define BOUNCE (64 * 1024)
+#define BOUNCE (128 * 1024)
 static uint8_t *bounce = 0;
 static int bounce_size = 0;
 
 static int card_buffer()
 {
-    for (int size = BOUNCE; !bounce && size >= 4096; size /= 4)
+    for (int size = BOUNCE; !bounce && size >= 4096; size /= 2)
     {
         bounce = fio_malloc(size);
         if (bounce) bounce_size = size;
@@ -1239,14 +1438,78 @@ void fos_port_close(void *f)
     if (f) FIO_CloseFile(f);
 }
 
+/* A drive this camera has no card slot for (the R has the one SD, B:): not asked. Each failed FindFirst kept one of
+ * Canon's 10 listing slots until power-off (fio-ml.c: ML now empties those), A: included. */
+static int no_such_drive(const char *path)
+{
+#ifdef CONFIG_DUAL_SLOT
+    return 0;
+#else
+    return path && path[1] == ':' && path[0] != get_shooting_card()->drive_letter[0];
+#endif
+}
+
+static int list_calls, list_fails;
+
+/* Canon's table of open listings (fio-ml.c, EOS R): failed listings used to keep a slot each until power-off, and
+ * ten of them broke every listing after (eosr.10 .. eosr.21). Logged where listings go wrong and when the darkroom
+ * starts, so a log shows whether it still fills up. */
+static void findfile_log(const char *when)
+{
+#ifdef CONFIG_R
+    int dead = 0, live = 0, emptied = 0;
+    if (fio_findfile_stats(&dead, &live, &emptied) < 0)
+        dbg("fio: %s: no listing table check on this firmware", when);
+    else
+        dbg("fio: %s: listing table %d dead, %d open of 10; %d dead emptied since start", when, dead, live, emptied);
+#endif
+}
+
+/* ML/DARKROOM/NOSWEEP.TXT on the card: leave Canon's table as it is (eosr.21 and before), to tell the two apart */
+#define NOSWEEP_FILE "ML/DARKROOM/NOSWEEP.TXT"
+static void findfile_setup()
+{
+#ifdef CONFIG_R
+    uint32_t size = 0;
+    int off = FIO_GetFileSize(NOSWEEP_FILE, &size) == 0;
+    fio_findfile_sweep_set(!off);
+    dbg("fio: emptying dead listing slots %s", off ? "OFF (" NOSWEEP_FILE ")" : "on");
+    findfile_log("start");
+    pace_on = FIO_GetFileSize(NOPACE_FILE, &size) != 0;
+    dbg("screen: whole frames %s", pace_on ? "on (stores single and paired in turn, one film OS session each)" : "OFF (" NOPACE_FILE ")");
+#endif
+}
+
+/* After the first darkroom run of a boot the EOS R can't list any folder (B:/, B:/ML/, B:/DCIM/: eosr.12 log, no
+ * recovery in 7 s), though a file that is there still opens. is_dir() is a listing, so every folder then "isn't
+ * there", and making it made it again: ML/DARKROOM, DCIM/Nov1128 Velvia50 twice on the card (fsck: duplicated).
+ * Cause (eosr.22): Canon's listing table filled up with failed listings (findfile_log); this check stays as the
+ * guard in case it ever fills another way. */
+static int listing_dead()
+{
+    struct fio_file file;
+    struct fio_dirent *d = FIO_FindFirstEx(fos_port_card(), &file);
+    if (IS_ERROR(d)) return 1;
+    FIO_FindClose(d);
+    return 0;
+}
+
 int fos_port_list(const char *dir, int (*fn)(void *ctx, const char *name, int is_dir), void *ctx)
 {
+    if (no_such_drive(dir)) return -1;
     char path[FIO_MAX_PATH_LENGTH];
     int len = snprintf(path, sizeof(path), "%s", dir);
     if (len > 0 && len < (int) sizeof(path) - 1 && path[len - 1] != '/') strcat(path, "/");
     struct fio_file file;
     struct fio_dirent *d = FIO_FindFirstEx(path, &file);
-    if (IS_ERROR(d)) return -1;
+    list_calls++;
+    if (IS_ERROR(d))
+    {
+        list_fails++;
+        dbg("list: can't list %s (code %x; listing %d, %d failed so far)", path, (uint32_t) (uintptr_t) d, list_calls, list_fails);
+        findfile_log("after it");
+        return -1;
+    }
     int n = 0;
     do
     {
@@ -1259,10 +1522,44 @@ int fos_port_list(const char *dir, int (*fn)(void *ctx, const char *name, int is
     return n;
 }
 
+/* Make a folder, and the folders above it. Never a top-level folder (B:/ML, B:/DCIM): those are there on any card
+ * this runs from, and is_dir() (a FindFirst) can fail on one for a moment, or on an empty one on exFAT. Creating
+ * it then made ML a second time, eleven times over, in the root of an exFAT card (2026-11-28, fsck: 'ML' filename
+ * is duplicated), which took the module with it. Every folder this does make is logged. */
+static int top_level(const char *p, int len)    /* p[0..len) is "B:/NAME" or "NAME" with no slash in NAME */
+{
+    int start = (len > 2 && p[1] == ':') ? 2 : 0;
+    while (start < len && (p[start] == '/' || p[start] == '\\')) start++;
+    for (int i = start; i < len; i++)
+        if (p[i] == '/' || p[i] == '\\') return 0;
+    return 1;
+}
+
+static void mkdir_logged(const char *dir)
+{
+    dbg("mkdir: %s", dir);
+    FIO_CreateDirectory(dir);
+}
+
+#define KNOWN_DIRS 24
+static char known_dir[KNOWN_DIRS][64];
+static int n_known_dir;
+
+static int is_known_dir(const char *p)
+{
+    for (int i = 0; i < n_known_dir; i++)
+        if (!strcmp(known_dir[i], p)) return 1;
+    return 0;
+}
+
+static void remember_dir(const char *p)
+{
+    if (n_known_dir < KNOWN_DIRS && strlen(p) < sizeof(known_dir[0]) && !is_known_dir(p)) strcpy(known_dir[n_known_dir++], p);
+}
+
 int fos_port_mkdir(const char *path)
 {
-    if (!path || !*path) return -1;
-    if (is_dir(path)) return 0;
+    if (!path || !*path || no_such_drive(path)) return -1;
 
     char sub[FIO_MAX_PATH_LENGTH];
     int len = snprintf(sub, sizeof(sub), "%s", path);
@@ -1273,6 +1570,22 @@ int fos_port_mkdir(const char *path)
     {
         sub[--len] = 0;
     }
+    if (is_dir(path))
+    {
+        remember_dir(sub);
+        return 0;
+    }
+    if (is_known_dir(sub)) return 0;        /* seen before: a listing that fails now is not a folder gone */
+    if (listing_dead())
+    {
+        dbg("mkdir: no folder listing now, not making %s", sub);
+        return -1;
+    }
+    if (top_level(sub, len))
+    {
+        dbg("mkdir: not making the top-level folder %s", sub);
+        return -1;
+    }
 
     /* Create parent directories recursively */
     for (char *p = sub + 1; *p; p++)
@@ -1281,18 +1594,20 @@ int fos_port_mkdir(const char *path)
         {
             char c = *p;
             *p = 0;
-            if (p - sub > 2 || (p - sub == 2 && sub[1] != ':'))
+            if ((p - sub > 2 || (p - sub == 2 && sub[1] != ':')) && !top_level(sub, (int) (p - sub)))
             {
                 if (!is_dir(sub))
                 {
-                    FIO_CreateDirectory(sub);
+                    mkdir_logged(sub);
                 }
             }
             *p = c;
         }
     }
-    FIO_CreateDirectory(sub);
-    return is_dir(sub) ? 0 : -1;
+    mkdir_logged(sub);
+    int ok = is_dir(sub);
+    if (ok) remember_dir(sub);
+    return ok ? 0 : -1;
 }
 
 /* Canon's FIO_RemoveFile, for a file or an empty folder. Whether it takes a
@@ -1305,6 +1620,150 @@ int fos_port_remove(const char *path)
     FILE *f = FIO_OpenFile(path, O_RDONLY | O_SYNC);
     if (f) FIO_CloseFile(f);
     return f ? -1 : 0;
+}
+
+/* Why is the film OS's computing about 60 times slower on the camera than on a PC (eosr.6: the CR3 decode took 45 s
+ * a frame, a 720 x 480 JPEG 0.6 s)? eosr.7's benchmark showed the memory is cached and as fast as malloc's. Now, once
+ * per start, in the log: a loop with no memory in it, a loop over 4 KB and over 64 KB, and memcpy (core code), each
+ * in 400 slices of ~2000 iterations. The fastest slice against the average tells whether the task is held up by
+ * others (fast minimum, slow average) or the processor / memory is slow all the time (every slice slow). */
+#define BENCH_SLICES 400
+static void bench_run(const char *what, int kind, uint32_t *w, int words)
+{
+    int min = 1 << 30, max = 0, total = 0, slow = 0, times[BENCH_SLICES];
+    uint32_t x = 12345;
+    for (int sl = 0; sl < BENCH_SLICES; sl++)
+    {
+        int t0 = get_us_clock();
+        if (kind == 0)
+            for (int i = 0; i < 2000; i++) { x = x * 1664525u + 1013904223u; __asm__ volatile ("" : "+r"(x)); }
+        else if (kind == 1)
+            for (int i = 0; i < 2000; i++) { int j = (i * 7) % words; w[j] += x; x += w[j]; }
+        /* (the loop above divides: by a variable, in software, on this processor, so what it measured was the divide.
+         * These two have none: 2000 reads, and 2000 read-modify-writes, over `words` words, a power of 2) */
+        else if (kind == 3)
+            for (int i = 0; i < 2000; i++) x += ((volatile uint32_t *) w)[i & (words - 1)];
+        else if (kind == 4)
+            for (int i = 0; i < 2000; i++) ((volatile uint32_t *) w)[i & (words - 1)] += x;
+        else
+            memcpy(w, w + words / 2, words * 2);
+        int us = get_us_clock() - t0;
+        times[sl] = us;
+        total += us;
+        if (us < min) min = us;
+        if (us > max) max = us;
+    }
+    for (int sl = 0; sl < BENCH_SLICES; sl++) if (times[sl] > 2 * min + 2) slow++;
+    dbg("membench: %s: slice min %d us, avg %d us, max %d us, %d of %d slices over 2 x min (%d)", what, min, total / BENCH_SLICES,
+        max, slow, BENCH_SLICES, (int) (x & 1));
+}
+
+void *fos_port_alloc(int size);
+/* ---- the darkroom's own task
+ *
+ * On the R Canon's tasks took two thirds of the time of a frame from the film OS task (priority 0x1a: eosr.8's
+ * benchmark, a slice of a loop 2.7 times slower on average than at its fastest, and a card read of any size 18 ms).
+ * So each slice of developing (300 ms) runs in a task of its own at a higher priority, the film OS task waiting;
+ * it lets the others have the processor for 2 ms every 40 ms (fos_port_yield), so Canon's tasks, and ML's redraw,
+ * are held up for 40 ms at most. The priority is DEV_PRIO_DEFAULT, or what ML/DARKROOM/PRIO.TXT says (a number,
+ * 0x.. or decimal; 0 = the film OS task as before): to find the best by trying, without a build. */
+#define DEV_PRIO_DEFAULT 0x14
+#define DEV_PRIO_FILE "ML/DARKROOM/PRIO.TXT"
+static int dev_prio = DEV_PRIO_DEFAULT;
+static struct semaphore *heavy_sem = 0;
+struct heavy_job { void (*fn)(void *); void *arg; volatile int done; };
+
+static void heavy_task(void *p)
+{
+    struct heavy_job *j = p;
+    j->fn(j->arg);
+    j->done = 1;
+    give_semaphore(heavy_sem);
+}
+
+static void run_at(int prio, void (*fn)(void *), void *arg)
+{
+    if (!heavy_sem) heavy_sem = create_named_semaphore("film_dev", SEM_CREATE_LOCKED);
+    struct heavy_job j = { fn, arg, 0 };
+    if (!heavy_sem || !task_create("film_dev", prio, 0x4000, heavy_task, &j))
+    {
+        fn(arg);                        /* no task: here, as before */
+        return;
+    }
+    while (!j.done) take_semaphore(heavy_sem, 1000);
+}
+
+void fos_port_heavy(void (*fn)(void *), void *arg)
+{
+    if (dev_prio >= 0x10 && dev_prio < 0x1a && dev_busy) run_at(dev_prio, fn, arg);
+    else fn(arg);
+}
+
+void fos_port_yield(void)
+{
+    if (dev_prio >= 0x10 && dev_prio < 0x1a) msleep(2);
+}
+
+static void dev_prio_read()
+{
+    int size = 0, found = 0;
+    char num[24] = "";
+    char *t = (char *) read_entire_file(DEV_PRIO_FILE, &size);
+    dev_prio = DEV_PRIO_DEFAULT;
+    if (t)
+    {
+        found = size > 0;
+        memcpy(num, t, size < 23 ? (size > 0 ? size : 0) : 23);
+        fio_free(t);
+    }
+    if (found)
+    {
+        char *rest = 0;
+        dev_prio = (int) strtol(num, &rest, 0);
+        if (rest && *rest) fos_crx_set_buf_kb((int) strtol(rest, 0, 0));    /* "0x12 128": and the CR3 reads' size in KB */
+        if (dev_prio != 0 && (dev_prio < 0x10 || dev_prio > 0x19)) dev_prio = DEV_PRIO_DEFAULT;
+    }
+    dbg("darkroom: develops in a task of priority %#x (%s)", dev_prio, found ? DEV_PRIO_FILE : "the default");
+    findfile_log("darkroom");
+}
+
+static uint32_t *bench_w;
+static void bench_task(void *arg)
+{
+    bench_run((const char *) arg, 0, bench_w, 16384);
+}
+
+static void mem_bench()
+{
+    static int done = 0;
+    if (done) return;
+    done = 1;
+    uint32_t *w = tmp_malloc(64 * 1024);
+    dbg("membench: module code at %x (fos_port_alloc), block at %x", (uint32_t) (uintptr_t) fos_port_alloc, (uint32_t) (uintptr_t) w);
+    if (!w) return;
+    memset(w, 1, 64 * 1024);
+    bench_w = w;
+    bench_run("register loop, 2000 iterations a slice", 0, w, 16384);
+    bench_run("4 KB loop, 2000 iterations a slice", 1, w, 1024);
+    bench_run("64 KB loop, 2000 iterations a slice", 1, w, 16384);
+    bench_run("memcpy of 32 KB a slice", 2, w, 16384);
+    /* is the data cache working? 2000 reads / read-modify-writes of a 4 KB and a 64 KB block, in the cached alias
+     * (the address malloc gave) and the uncached one: a cache hit is a few ns, a memory access ~100 */
+    bench_run("2000 reads of 4 KB, cached", 3, w, 1024);
+    bench_run("2000 reads of 64 KB, cached", 3, w, 16384);
+    bench_run("2000 reads of 4 KB, uncached", 3, (uint32_t *) UNCACHEABLE(w), 1024);
+    bench_run("2000 read-modify-writes of 4 KB, cached", 4, w, 1024);
+    bench_run("2000 read-modify-writes of 4 KB, uncached", 4, (uint32_t *) UNCACHEABLE(w), 1024);
+    /* the same register loop in tasks of higher priority: which of them Canon's tasks no longer hold up */
+    /* (not below 0x10: eosr.15 froze the camera at 0x0a, after 0x0e and 0x0c had run) */
+    static const int prios[] = { 0x18, 0x16, 0x14, 0x12, 0x10 };
+    static char what[5][48];
+    for (int i = 0; i < 5; i++)
+    {
+        snprintf(what[i], sizeof(what[i]), "register loop at priority %#x", prios[i]);
+        run_at(prios[i], bench_task, what[i]);
+    }
+    tmp_free(w);
 }
 
 void *fos_port_alloc(int size)
@@ -1513,7 +1972,7 @@ void fos_port_action(int action, int a, int b)
             rewind_roll();
             break;
         case FA_BUSY:
-            if (a && !dev_busy) powersave_prohibit();
+            if (a && !dev_busy) { powersave_prohibit(); mem_bench(); dev_prio_read(); }
             if (!a && dev_busy) powersave_permit();
             dev_busy = a;
             dbg("darkroom: %s; memory free: malloc %d KB, AllocateMemory %d KB", a ? "developing" : "done",
@@ -2330,10 +2789,12 @@ static void filmroll_task()
         msleep(100);
     dbg("main: started; memory free: malloc %d KB, AllocateMemory %d KB",
         GetFreeMemForMalloc() / 1024, GetFreeMemForAllocateMemory() / 1024);
+    findfile_setup();
 
     load_fonts();
     load_films();
     dbg("read: %s", card_buffer() ? "card buffer ready" : "no card buffer: the darkroom can't read the card");
+    if (bounce) dbg("read: card buffer %d KB", bounce_size / 1024);
     screen_dim_recover();
     startup_task();
     film_capture_check();
@@ -2342,6 +2803,9 @@ static void filmroll_task()
     TASK_LOOP
     {
         poll_frames();
+#ifdef CONFIG_R
+        raw_check_step();
+#endif
 
         /* the roll has just been finished: once the camera is quiet, ask
          * whether to develop it now or load a new one first */

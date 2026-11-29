@@ -7,6 +7,11 @@
 #include "fos.h"
 #include <string.h>
 
+/* -O3 on the camera, where the module is built -Os: a Large print is 7.5 million pixels through this (eosr.20) */
+#ifdef __ARM__
+#pragma GCC optimize("O3")
+#endif
+
 /* ---------------------------------------------------------------- tables */
 
 static const uint8_t zigzag[64] =
