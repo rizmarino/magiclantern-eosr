@@ -203,7 +203,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.45"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.46"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -3175,7 +3175,7 @@ static void rt_task(void *unused)
                   "%s, source %d, %d-bit%s%s; v5.42 rows %s%s\n", RR_SMODE(), RR_SLOT(), RR_HD(), MEM(RT_PATH + 0x1c), MEM(RT_PATH + 0x20),
                   MEM(RT_PATH + 0x24), MEM(RT_PATH + 0x28), c_crx ? "lossless" : "uncompressed", c_crxd, c_bpp,
                   rr_crx_src == 2 ? " (verify off in HFR)" : "", rr_audio ? ", no audio (Canon HFR has no sound)" : "",
-                  rr_hfr33 == 5 ? "3x5 timing test" : rr_hfr33 == 4 ? "3x3 full 1290" : rr_hfr33 == 3 ? "3x3 1080p" : rr_hfr33 == 2 ? "3x3 centred" : rr_hfr33 ? "3x3 top" : "Canon 3 of 5",
+                  rr_hfr33 == 6 ? "3x3 +40 rows test" : rr_hfr33 == 5 ? "3x5 timing test" : rr_hfr33 == 4 ? "3x3 full 1290" : rr_hfr33 == 3 ? "3x3 1080p" : rr_hfr33 == 2 ? "3x3 centred" : rr_hfr33 ? "3x3 top" : "Canon 3 of 5",
                   rr_h33_res < 0 ? " REFUSED (Canon's words not as expected): Canon's 3x5" : rr_h33_on ? " (words patched)" :
                   hfrtall_applied() ? " (taller set applied in standby)" : rr_hfr33 >= 3 ? " (taller set NOT applied: Canon's 786)" : "");
         c_h33 = rr_h33_on || hfrtall_33();   /* v5.42 HFR rows 3x3 (RAWC); v5.43: or a taller 3x3 set */
@@ -4242,6 +4242,7 @@ int handle_rawrec_keys(struct event *event)
             else if (hfr == 1 && !rt_busy)
             {
                 rt_busy = 1; rr_hfr_req = 1;
+                hfrtall_hb_start();             /* v5.46: heartbeat log + LED from the press (taller set applied only) */
                 rr_h33_res = rr_hfr33 == 1 || rr_hfr33 == 2 ? rr_h33_apply(rr_hfr33) : 0;   /* v5.42: before Canon sees the press (its 8 -> 9 rebuild sends k2); v5.43: 3-5 applied in standby (hfrtall) */
                 task_create("rr_task", 0x1e, 0x2000, rr_task, 0);
             }
@@ -4699,8 +4700,8 @@ static struct menu_entry rr_menu[] = {
             {
                 .name    = "HFR rows",
                 .priv    = &rr_hfr33,
-                .max     = 5,
-                .choices = CHOICES("Canon 3 of 5", "3x3 top", "3x3 centred", "3x3 1080p ~89fps", "3x3 full ~78fps", "timing test"),
+                .max     = 6,
+                .choices = CHOICES("Canon 3 of 5", "3x3 top", "3x3 centred", "3x3 1080p ~89fps", "3x3 full ~78fps", "timing test", "3x3 +40 rows test"),
                 .update  = rr_h33_update,
                 .help    = "3x3: square px, 2304x786 2.9:1. 1080p: 2304x1106 89.2 fps. Full: 2304x1290 (FHD's frame) 77.7 fps.",
                 .help2   = "1080p/full/timing: choose in FHD movie (HFR off), then turn HFR on. NTSC only. Research.",

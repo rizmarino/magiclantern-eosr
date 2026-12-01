@@ -44,74 +44,74 @@
 #define HT_REC7    0xE0F2E668u          /* MEM1 record 7 (HFR standby): {2304, 922, alt 2304, alt 786} (v5.44) */
 #define HT_PATH    0x133CC
 
-enum { HT_N_SET = 3 };                  /* settings 3, 4, 5 -> column 0, 1, 2 */
+enum { HT_N_SET = 4 };                  /* settings 3, 4, 5, 6 -> column 0, 1, 2, 3 (v5.46: 6 = 3x3 +40 rows) */
 struct ht_w { uint32_t rom; uint8_t sz; uint32_t old, v[HT_N_SET]; };
 #define K 0xFFFFFFFFu                    /* keep Canon's value in that setting */
 static const struct ht_w ht_w[] = {
     /* sensor full list k2 (HFR, ROM 0xE1C61AA0) */
-    { 0xE1C61AF4, 4, 0x19201244, { 0x19201242, 0x19201242, K } },   /* w21 0x64 row pattern 3x3 */
-    { 0xE1C61AF8, 4, 0x19503500, { 0x19502301, 0x19502301, K } },   /* w22 0x65 */
-    { 0xE1C61B00, 4, 0x1A0000D1, { 0x1A00011A, 0x1A0000D4, K } },   /* w24 0x68 window start */
-    { 0xE1C61B04, 4, 0x1A400847, { K,          0x1A400842, K } },   /* w25 0x69 window end */
-    { 0xE1C61B5C, 4, 0x25C00189, { 0x25C00229, 0x25C00285, K } },   /* w47 0x97 = ROD - 3 */
+    { 0xE1C61AF4, 4, 0x19201244, { 0x19201242, 0x19201242, K, 0x19201242 } },   /* w21 0x64 row pattern 3x3 */
+    { 0xE1C61AF8, 4, 0x19503500, { 0x19502301, 0x19502301, K, 0x19502301 } },   /* w22 0x65 */
+    { 0xE1C61B00, 4, 0x1A0000D1, { 0x1A00011A, 0x1A0000D4, K, 0x1A000206 } },   /* w24 0x68 window start */
+    { 0xE1C61B04, 4, 0x1A400847, { K, 0x1A400842, K, K } },   /* w25 0x69 window end */
+    { 0xE1C61B5C, 4, 0x25C00189, { 0x25C00229, 0x25C00285, K, 0x25C0019D } },   /* w47 0x97 = ROD - 3 */
     /* per-gain lists 0..8 (LV base + 0x2264 + k * 0xac), halfword-swapped: w30 0x68, w31 0x69 */
-    { 0xE1C62B08, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62B0C, 4, 0x08471A40, { K, 0x08421A40, K } },
-    { 0xE1C62BB4, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62BB8, 4, 0x08471A40, { K, 0x08421A40, K } },
-    { 0xE1C62C60, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62C64, 4, 0x08471A40, { K, 0x08421A40, K } },
-    { 0xE1C62D0C, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62D10, 4, 0x08471A40, { K, 0x08421A40, K } },
-    { 0xE1C62DB8, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62DBC, 4, 0x08471A40, { K, 0x08421A40, K } },
-    { 0xE1C62E64, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62E68, 4, 0x08471A40, { K, 0x08421A40, K } },
-    { 0xE1C62F10, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62F14, 4, 0x08471A40, { K, 0x08421A40, K } },
-    { 0xE1C62FBC, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62FC0, 4, 0x08471A40, { K, 0x08421A40, K } },
-    { 0xE1C63068, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C6306C, 4, 0x08471A40, { K, 0x08421A40, K } },
+    { 0xE1C62B08, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K, 0x02061A00 } }, { 0xE1C62B0C, 4, 0x08471A40, { K, 0x08421A40, K, K } },
+    { 0xE1C62BB4, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K, 0x02061A00 } }, { 0xE1C62BB8, 4, 0x08471A40, { K, 0x08421A40, K, K } },
+    { 0xE1C62C60, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K, 0x02061A00 } }, { 0xE1C62C64, 4, 0x08471A40, { K, 0x08421A40, K, K } },
+    { 0xE1C62D0C, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K, 0x02061A00 } }, { 0xE1C62D10, 4, 0x08471A40, { K, 0x08421A40, K, K } },
+    { 0xE1C62DB8, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K, 0x02061A00 } }, { 0xE1C62DBC, 4, 0x08471A40, { K, 0x08421A40, K, K } },
+    { 0xE1C62E64, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K, 0x02061A00 } }, { 0xE1C62E68, 4, 0x08471A40, { K, 0x08421A40, K, K } },
+    { 0xE1C62F10, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K, 0x02061A00 } }, { 0xE1C62F14, 4, 0x08471A40, { K, 0x08421A40, K, K } },
+    { 0xE1C62FBC, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K, 0x02061A00 } }, { 0xE1C62FC0, 4, 0x08471A40, { K, 0x08421A40, K, K } },
+    { 0xE1C63068, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K, 0x02061A00 } }, { 0xE1C6306C, 4, 0x08471A40, { K, 0x08421A40, K, K } },
     /* v5.45: sensor frame length (VD-type, list values only in HFR: Canon writes no runtime 0x50/0x7f/0x80 there, CMOS log
      * v5.41) and 0x2c (= ROD in every mode). v5.44 froze at 1106 rows: ROD 556 > sensor frame 0x50 = 462 lines. */
-    { 0xE1C61AA8, 4, 0x0B00018C, { 0x0B00022C, 0x0B000288, K } },   /* k2 w2 0x2c = ROD */
-    { 0xE1C61ACC, 4, 0x140001CE, { 0x1400026E, 0x140002CA, 0x1400026E } },   /* k2 w11 0x50 = VD - 1 */
-    { 0xE1C61B30, 4, 0x1FC101CB, { 0x1FC1026B, 0x1FC102C7, 0x1FC1026B } },   /* k2 w36 0x7f = 0x10000 | VD - 4 */
-    { 0xE1C61B34, 4, 0x200101CB, { 0x2001026B, 0x200102C7, 0x2001026B } },   /* k2 w37 0x80 */
-    { 0xE1C62B00, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 0 w28 0x50 */
-    { 0xE1C62B04, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 0 w29 0x80 */
-    { 0xE1C62BAC, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 1 w28 0x50 */
-    { 0xE1C62BB0, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 1 w29 0x80 */
-    { 0xE1C62C58, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 2 w28 0x50 */
-    { 0xE1C62C5C, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 2 w29 0x80 */
-    { 0xE1C62D04, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 3 w28 0x50 */
-    { 0xE1C62D08, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 3 w29 0x80 */
-    { 0xE1C62DB0, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 4 w28 0x50 */
-    { 0xE1C62DB4, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 4 w29 0x80 */
-    { 0xE1C62E5C, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 5 w28 0x50 */
-    { 0xE1C62E60, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 5 w29 0x80 */
-    { 0xE1C62F08, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 6 w28 0x50 */
-    { 0xE1C62F0C, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 6 w29 0x80 */
-    { 0xE1C62FB4, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 7 w28 0x50 */
-    { 0xE1C62FB8, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 7 w29 0x80 */
-    { 0xE1C63060, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 8 w28 0x50 */
-    { 0xE1C63064, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 8 w29 0x80 */
+    { 0xE1C61AA8, 4, 0x0B00018C, { 0x0B00022C, 0x0B000288, K, 0x0B0001A0 } },   /* k2 w2 0x2c = ROD */
+    { 0xE1C61ACC, 4, 0x140001CE, { 0x1400026E, 0x140002CA, 0x1400026E, 0x1400026E } },   /* k2 w11 0x50 = VD - 1 */
+    { 0xE1C61B30, 4, 0x1FC101CB, { 0x1FC1026B, 0x1FC102C7, 0x1FC1026B, 0x1FC1026B } },   /* k2 w36 0x7f = 0x10000 | VD - 4 */
+    { 0xE1C61B34, 4, 0x200101CB, { 0x2001026B, 0x200102C7, 0x2001026B, 0x2001026B } },   /* k2 w37 0x80 */
+    { 0xE1C62B00, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400, 0x026E1400 } },   /* per-gain 0 w28 0x50 */
+    { 0xE1C62B04, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001, 0x026B2001 } },   /* per-gain 0 w29 0x80 */
+    { 0xE1C62BAC, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400, 0x026E1400 } },   /* per-gain 1 w28 0x50 */
+    { 0xE1C62BB0, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001, 0x026B2001 } },   /* per-gain 1 w29 0x80 */
+    { 0xE1C62C58, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400, 0x026E1400 } },   /* per-gain 2 w28 0x50 */
+    { 0xE1C62C5C, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001, 0x026B2001 } },   /* per-gain 2 w29 0x80 */
+    { 0xE1C62D04, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400, 0x026E1400 } },   /* per-gain 3 w28 0x50 */
+    { 0xE1C62D08, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001, 0x026B2001 } },   /* per-gain 3 w29 0x80 */
+    { 0xE1C62DB0, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400, 0x026E1400 } },   /* per-gain 4 w28 0x50 */
+    { 0xE1C62DB4, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001, 0x026B2001 } },   /* per-gain 4 w29 0x80 */
+    { 0xE1C62E5C, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400, 0x026E1400 } },   /* per-gain 5 w28 0x50 */
+    { 0xE1C62E60, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001, 0x026B2001 } },   /* per-gain 5 w29 0x80 */
+    { 0xE1C62F08, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400, 0x026E1400 } },   /* per-gain 6 w28 0x50 */
+    { 0xE1C62F0C, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001, 0x026B2001 } },   /* per-gain 6 w29 0x80 */
+    { 0xE1C62FB4, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400, 0x026E1400 } },   /* per-gain 7 w28 0x50 */
+    { 0xE1C62FB8, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001, 0x026B2001 } },   /* per-gain 7 w29 0x80 */
+    { 0xE1C63060, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400, 0x026E1400 } },   /* per-gain 8 w28 0x50 */
+    { 0xE1C63064, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001, 0x026B2001 } },   /* per-gain 8 w29 0x80 */
     /* engine init values (FROM {reg, value} lists) */
-    { 0xE1C67EF4, 4, 0x031308FC, { 0x045308FC, 0x050B08FC, K } },   /* 0xD0411214 {h+1, w-4} */
-    { 0xE1C67F04, 4, 0x031308FC, { 0x045308FC, 0x050B08FC, K } },   /* 0xD041121C */
-    { 0xE1C67F0C, 4, 0x03130002, { 0x04530002, 0x050B0002, K } },   /* 0xD0411220 */
-    { 0xE1C687FC, 4, 0x00000189, { 0x00000229, 0x00000285, K } },   /* 0xD041224C h/2 */
-    { 0xE1C6A080, 4, 0x031108FE, { 0x045108FE, 0x050908FE, K } },   /* 0xD041397C {h-1, ..} */
-    { 0xE1C6A0A8, 4, 0x0311002E, { 0x0451002E, 0x0509002E, K } },   /* 0xD0413990 */
-    { 0xE1C6A61C, 4, 0x031108FE, { 0x045108FE, 0x050908FE, K } },   /* 0xD0413A10 */
-    { 0xE1C6ADF0, 4, 0x031108FE, { 0x045108FE, 0x050908FE, K } },   /* 0xD0413E00 */
-    { 0xE1C6ADF8, 4, 0x03110016, { 0x04510016, 0x05090016, K } },   /* 0xD0413E04 */
+    { 0xE1C67EF4, 4, 0x031308FC, { 0x045308FC, 0x050B08FC, K, 0x033B08FC } },   /* 0xD0411214 {h+1, w-4} */
+    { 0xE1C67F04, 4, 0x031308FC, { 0x045308FC, 0x050B08FC, K, 0x033B08FC } },   /* 0xD041121C */
+    { 0xE1C67F0C, 4, 0x03130002, { 0x04530002, 0x050B0002, K, 0x033B0002 } },   /* 0xD0411220 */
+    { 0xE1C687FC, 4, 0x00000189, { 0x00000229, 0x00000285, K, 413 } },   /* 0xD041224C h/2 */
+    { 0xE1C6A080, 4, 0x031108FE, { 0x045108FE, 0x050908FE, K, 0x033908FE } },   /* 0xD041397C {h-1, ..} */
+    { 0xE1C6A0A8, 4, 0x0311002E, { 0x0451002E, 0x0509002E, K, 0x0339002E } },   /* 0xD0413990 */
+    { 0xE1C6A61C, 4, 0x031108FE, { 0x045108FE, 0x050908FE, K, 0x033908FE } },   /* 0xD0413A10 */
+    { 0xE1C6ADF0, 4, 0x031108FE, { 0x045108FE, 0x050908FE, K, 0x033908FE } },   /* 0xD0413E00 */
+    { 0xE1C6ADF8, 4, 0x03110016, { 0x04510016, 0x05090016, K, 0x03390016 } },   /* 0xD0413E04 */
     /* FROM readout record (u16 {2304, h, ..}) */
-    { 0xE1C759F2, 2, 786,  { 1106, 1290, K } },
+    { 0xE1C759F2, 2, 786,  { 1106, 1290, K, 826 } },
     /* SensorDrive mode 6 slot 10 (u16 VD / ROD / RPS / FA28, u32 Cartridge / Setter us) */
-    { 0xE1C75D90, 2, 463,  { 623, 715, 623 } },                       /* VD */
-    { 0xE1C761A0, 2, 396,  { 556, 648, K } },                         /* ROD */
-    { 0xE1C763A8, 2, 407,  { 567, 659, K } },                         /* RPS */
-    { 0xE1C767B8, 2, 1150, { 0, 0, 0 } },                             /* FA28 */
-    { 0xE1C76C78, 4, 7842, { 10714, 12370, 10714 } },                 /* Cartridge us */
-    { 0xE1C77088, 4, 8242, { 11114, 12770, 11114 } },                 /* Setter us */
+    { 0xE1C75D90, 2, 463,  { 623, 715, 623, 623 } },                       /* VD */
+    { 0xE1C761A0, 2, 396,  { 556, 648, K, 416 } },                         /* ROD */
+    { 0xE1C763A8, 2, 407,  { 567, 659, K, 427 } },                         /* RPS */
+    { 0xE1C767B8, 2, 1150, { 0, 0, 0, 0 } },                             /* FA28 */
+    { 0xE1C76C78, 4, 7842, { 10714, 12370, 10714, 10714 } },                 /* Cartridge us */
+    { 0xE1C77088, 4, 8242, { 11114, 12770, 11114, 11114 } },                 /* Setter us */
 };
 #undef K
 #define HT_NW (sizeof(ht_w) / sizeof(ht_w[0]))
-static const uint16_t ht_rows[HT_N_SET] = { 1106, 1290, 786 };
-static const uint16_t ht_vd[HT_N_SET]   = { 623, 715, 623 };
+static const uint16_t ht_rows[HT_N_SET] = { 1106, 1290, 786, 826 };
+static const uint16_t ht_vd[HT_N_SET]   = { 623, 715, 623, 623 };
 
 static volatile int ht_applied;         /* setting applied (3/4/5) or 0 */
 static int ht_failed_sel;               /* setting whose apply failed (no retry until the setting changes) */
@@ -156,7 +156,7 @@ static void ht_wr(int i, uint32_t v)
 int hfrtall_applied(void) { return ht_applied; }
 int hfrtall_rows(void) { return ht_applied ? ht_rows[ht_applied - 3] : 786; }
 int hfrtall_vd(void) { return ht_applied ? ht_vd[ht_applied - 3] : 463; }
-int hfrtall_33(void) { return ht_applied == 3 || ht_applied == 4; }
+int hfrtall_33(void) { return ht_applied == 3 || ht_applied == 4 || ht_applied == 6; }
 const char *hfrtall_state(void) { return ht_state; }
 
 static int ht_cpu1_probe(uint32_t want)
@@ -173,7 +173,7 @@ static int ht_cpu1_probe(uint32_t want)
 static int ht_apply(int sel)
 {
     int col = sel - 3;
-    ht_log("t=%d v5.45 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
+    ht_log("t=%d v5.46 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
            ht_rows[col], ht_vd[col], (int)HT_SMODE(), (int)HT_SLOT(), (int)MEM(HT_PATH + 0x1c), (int)MEM(HT_PATH + 0x24));
     uint32_t sd = MEM(HT_SDPTR);
     ht_base = sd - (HT_SDROM - HT_FROM);
@@ -228,6 +228,53 @@ static void ht_restore(const char *why)
     ht_state[0] = 0;
 }
 
+
+/* v5.46: heartbeat from the REC press (all v5.43-v5.45 taller RECs froze with no ML log line): every 25 ms for 4 s,
+ * a line whenever Canon's state changes (and every 200 ms): mode / slot / HD, Mem1Path sizes, EDMAC ch3 (MEM1 port 3)
+ * size word +0x50 (ysize-1 << 16 | line bytes) and address +0xA0, pack unit reg. Card LED blinks while the task runs:
+ * after a freeze, a blinking LED = ML alive (Canon stuck), LED stopped = whole body hung. */
+#define HT_HB_LOG "ML/LOGS/HFRHB.TXT"
+static volatile int ht_hb_run;
+static void ht_hb_line(const char *b, int n)
+{
+    FILE *f = FIO_CreateFileOrAppend(HT_HB_LOG);
+    if (f) { FIO_WriteFile(f, b, n); FIO_CloseFile(f); }
+}
+static void ht_hb_task(void *unused)
+{
+    uint32_t t0 = get_ms_clock(), last[10] = { 0 }, tl = 0;
+    char b[200];
+    int n = snprintf(b, sizeof(b), "t=%d REC press, set %d (rows %d, VD %d): ms mode slot HD | +10 +14 +1c +24 +28 | ch3 size addr | unit\n",
+                     (int)t0, ht_applied, hfrtall_rows(), hfrtall_vd());
+    ht_hb_line(b, n);
+    for (int i = 0; i < 160 && ht_hb_run; i++)
+    {
+        if (i & 4) info_led_off(); else info_led_on();
+        uint32_t v[10] = { HT_SMODE(), HT_SLOT(), MEM(0xcfd4 + 0x78), MEM(HT_PATH + 0x10), MEM(HT_PATH + 0x14), MEM(HT_PATH + 0x1c),
+                           MEM(HT_PATH + 0x24) | MEM(HT_PATH + 0x28) << 16, MEM(0xD0420200 + 0x50), MEM(0xD0420200 + 0xA0), MEM(0xD0422224) };
+        uint32_t now = get_ms_clock();
+        int chg = 0;
+        for (int k = 0; k < 10; k++) if (k != 8 && v[k] != last[k]) chg = 1;     /* the address alone changes per frame */
+        if (chg || now - tl >= 200)
+        {
+            n = snprintf(b, sizeof(b), "%d %d %d %d | %d %d %d %x | %x %x | %x\n", (int)(now - t0), (int)v[0], (int)v[1], (int)v[2],
+                         (int)v[3], (int)v[4], (int)v[5], (int)v[6], (int)v[7], (int)v[8], (int)v[9]);
+            ht_hb_line(b, n);
+            for (int k = 0; k < 10; k++) last[k] = v[k];
+            tl = now;
+        }
+        msleep(25);
+    }
+    info_led_off();
+    ht_hb_run = 0;
+}
+void hfrtall_hb_start(void)
+{
+    if (!ht_applied || ht_hb_run) return;
+    ht_hb_run = 1;
+    task_create("ht_hb", 0x1c, 0x1000, ht_hb_task, 0);
+}
+
 /* v5.44: Canon builds HFR standby (SAP 7) with the alt size of record 7 and keeps it for the REC switch; standby
  * built with another alt than the record 3 height froze v5.43 at REC (1106 rows, alt 786). So the set goes in
  * BEFORE HFR standby is built (FHD movie, mode 7, or standby to be re-entered), and REC is refused while the running
@@ -242,7 +289,7 @@ int hfrtall_alt_ok(void)
  * lvok = movie LV in FHD (mode 7) or HFR standby (mode 8) */
 void hfrtall_tick(int sel, int ok, int idle, int lvok)
 {
-    int want = ok && sel >= 3 && sel <= 5 ? sel : 0;
+    int want = ok && sel >= 3 && sel <= 6 ? sel : 0;
     uint32_t m = HT_SMODE();
     if (ht_applied && ht_applied != want && idle && m != 9) ht_restore(want ? "setting changed" : "setting off / raw off");
     /* PAL (slot 1 standby -> slot 11 REC) would send the 3x3 k2 words and the taller record with slot 11's 786-row

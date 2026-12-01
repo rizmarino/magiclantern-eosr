@@ -6,6 +6,7 @@ int hfrtall_rows(void);                 /* MEM1 rows of Canon's next / current H
 int hfrtall_vd(void);                   /* SensorDrive VD of slot 10 (463 = Canon's 119.88) */
 int hfrtall_33(void);                   /* the applied set reads 3x3 rows */
 const char *hfrtall_state(void);        /* menu text */
+void hfrtall_hb_start(void);           /* v5.46: heartbeat log + card LED from the REC press */
 int hfrtall_alt_ok(void);              /* v5.44: not in HFR standby, or its alt rows (+0x24) = hfrtall_rows() */
 void hfrtall_tick(int sel, int ok, int idle, int lvok);
 #endif
