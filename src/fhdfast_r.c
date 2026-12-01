@@ -103,7 +103,7 @@ static const struct f2_w f2_tab[] = {
 
 static volatile int f2_state;           /* 0 idle, 1 armed (wait magnify), 2 applied (wait magnify out), 3 held (fast), 4 ending (wait magnify),
                                          * 5 restored (wait magnify out) */
-static volatile int f2_req_end, f2_alive, f2_daf_on, f2_applied;
+static volatile int f2_req_end, f2_alive, f2_daf_on, f2_applied, f2_led_run;
 static int f2_stage = 0;   /* v5.37 bisect: 0 control (remap + magnify detour, nothing written), 1 AF flag only, 2 full (as v5.36) */
 static char f2_result[48];
 static uint32_t f2_base;
@@ -206,8 +206,21 @@ static void f2_restore(void)
     if (f2_applied) { for (int i = F2_N - 1; i >= 0; i--) f2_set(i, f2_tab[i].old); f2_set_hd(1210); }
     if (f2_daf_on) { if (f2_flagfn(0)) f2_log("  F1 restore: cpu1 check failed (value written anyway)\n"); f2_daf_on = 0; }
     f2_applied = 0;
+    f2_led_run = 0;
     f2_log("  restored: HD %d, TG %x, 0x6c %x\n", (int)f2_get_hd(), (int)MEM(f2_base + (0xE1C67184 - F2_FROM)), (int)MEM(f2_base + (0xE1C61758 - F2_FROM)));
 }
+
+/* v5.39: card LED blinker (own task, no card or Canon service): if it keeps blinking after a freeze, ML's scheduler is alive
+ * and only Canon's LV/UI path is stuck; if the LED stops (lit or dark), the whole body hung. */
+static void f2_led_task(void *unused)
+{
+    for (int i = 0; i < 400 && f2_led_run; i++) { if (i & 1) info_led_off(); else info_led_on(); msleep(100); }
+    info_led_off();
+    f2_led_run = 0;
+}
+
+/* stage 4: the list words only, the line clock stays Canon's FHD 24.2 us: skip TG HD-1 (E1C67184/8C), Cartridge/Setter us; HD stays 1210 */
+static int f2_timing_word(uint32_t rom) { return rom == 0xE1C67184 || rom == 0xE1C6718C || rom == 0xE1C76C1C || rom == 0xE1C7702C; }
 
 static int f2_apply(void)
 {
@@ -220,18 +233,20 @@ static int f2_apply(void)
     if (f2_stage >= 2) f2_log("  (stage %d: %d words)\n", f2_stage, f2_stage >= 3 ? F2_N : F2_N2);
     f2_applied = 1;
     int nact = f2_stage >= 3 ? F2_N : F2_N2;
-    for (int i = 0; i < nact; i++) f2_set(i, f2_tab[i].nw);
-    f2_set_hd(900);
+    f2_led_run = 1; task_create("fhdled", 0x1f, 0x400, f2_led_task, 0);
+    for (int i = 0; i < nact; i++) if (!(f2_stage == 4 && f2_timing_word(f2_tab[i].rom))) f2_set(i, f2_tab[i].nw);
+    if (f2_stage != 4) f2_set_hd(900);
     for (int i = 0; i < nact; i++)
-        if (MEM(f2_base + (f2_tab[i].rom - F2_FROM)) != f2_tab[i].nw) { f2_log("  VERIFY %x: %x != %x\n", (int)f2_tab[i].rom, (int)MEM(f2_base + (f2_tab[i].rom - F2_FROM)), (int)f2_tab[i].nw); f2_restore(); return -2; }
-    f2_log("  applied %d words + HD 900 + flag fn\n", nact);
+        if (f2_stage == 4 && f2_timing_word(f2_tab[i].rom)) continue;
+        else if (MEM(f2_base + (f2_tab[i].rom - F2_FROM)) != f2_tab[i].nw) { f2_log("  VERIFY %x: %x != %x\n", (int)f2_tab[i].rom, (int)MEM(f2_base + (f2_tab[i].rom - F2_FROM)), (int)f2_tab[i].nw); f2_restore(); return -2; }
+    f2_log("  applied %d words%s + flag fn\n", nact, f2_stage == 4 ? " (timing words skipped, HD 1210)" : " + HD 900");
     return 0;
 }
 
 static void f2_task(void *unused)
 {
     uint32_t t0 = get_ms_clock(), tstop = 0, lastm = 7;
-    f2_log("=== FHD fast fps (P2) v5.38 stage %d at %d ms\n", f2_stage, (int)t0);
+    f2_log("=== FHD fast fps (P2) v5.39 stage %d at %d ms\n", f2_stage, (int)t0);
     f2_result[0] = 0;
     for (int k = 0; k < 100 && gui_menu_shown(); k++) msleep(100);
     if (gui_menu_shown() || !lv) { snprintf(f2_result, sizeof(f2_result), "menu open or no LV"); goto out; }
@@ -336,9 +351,9 @@ static struct menu_entry f2_menu[] = {
     {
         .name   = "FHD fast: stage",
         .priv   = &f2_stage,
-        .max    = 3,
-        .choices = CHOICES("0 control", "1 AF off only", "2 full (froze)", "3 full + A window/0x1a/reg3"),
-        .help   = "Bisect: 0 nothing written, 1 AF flag patch only, 2 line set (froze), 3 line set + 13 more HFR words.",
+        .max    = 4,
+        .choices = CHOICES("0 control", "1 AF off only", "2 full (froze)", "3 full+ (froze)", "4 lists only, HD 1210"),
+        .help   = "Bisect: 0 nothing written, 1 AF flag patch only, 2 line set (froze), 3 line set + 13 more HFR words (froze), 4 same 44 words but clock stays HD 1210.",
     },
     {
         .name   = "FHD fast fps (P2 test)",
