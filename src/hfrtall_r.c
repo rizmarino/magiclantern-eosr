@@ -343,11 +343,55 @@ static void ht_view_apply(uint32_t h)
     ht_log("t=%d HFR tall screen: REC cut 2248x%d, develop 2240x1260 (MvDev 14), Opti -> 1280x720 k -768/-768 (PostDev 10); cpu1 sees all\n",
            get_ms_clock(), (int)ht_v_cut(h));
 }
+
+/* v5.51 line probe (hfr-desk.md 6h): v5.50 screen / Canon MP4 show a flat magenta line at develop-input row ~763 (raw row
+ * ~786 = Canon's HFR frame end) in both taller sets, raw clean, no row shift. 3 s into REC: copy rows 740..789 of the
+ * develop input (A), read the LTKIDS cut registers, zero rows 750..779 once, 100 ms later copy the rows again (B).
+ * B tells who owns the line rows: image back = RawPro writes them each frame; zeros left = nobody writes them (gap);
+ * flat value back = another writer. Written to ML/LOGS/HFRL<rows>.BIN after REC. */
+#define HT_LN_Y0   740
+#define HT_LN_N    50
+#define HT_LN_Z0   750
+#define HT_LN_ZN   30
+#define HT_LN_NREG 40                /* LTKIDS 0xD041E080.. */
+static uint8_t *ht_ln_buf;
+static volatile int ht_ln_state;     /* 0 idle, 1 task running, 2 captured (write pending) */
+static uint32_t ht_ln_hdr[8 + HT_LN_NREG];
+static void ht_ln_task(void *unused)
+{
+    msleep(3000);
+    if (HT_SMODE() != 9 || !ht_view_on) { ht_ln_state = 0; return; }
+    uint8_t *b = fio_malloc(2 * HT_LN_N * HT_V_ROWB);
+    if (!b) { ht_log("  line probe: no memory\n"); ht_ln_state = 0; return; }
+    const uint8_t *src = (const uint8_t *)(HT_V_BUF + HT_LN_Y0 * HT_V_ROWB);
+    uint32_t t0 = get_ms_clock();
+    memcpy(b, src, HT_LN_N * HT_V_ROWB);
+    for (int i = 0; i < HT_LN_NREG; i++) ht_ln_hdr[8 + i] = MEM(0xD041E080 + 4 * i);
+    memset((void *)(HT_V_BUF + HT_LN_Z0 * HT_V_ROWB), 0, HT_LN_ZN * HT_V_ROWB);
+    msleep(100);
+    uint32_t t1 = get_ms_clock();
+    memcpy(b + HT_LN_N * HT_V_ROWB, src, HT_LN_N * HT_V_ROWB);
+    ht_ln_hdr[0] = 0x4E4C5448;  /* "HTLN" */
+    ht_ln_hdr[1] = ht_view_on; ht_ln_hdr[2] = ht_v_cut(ht_view_on); ht_ln_hdr[3] = HT_LN_Y0; ht_ln_hdr[4] = HT_LN_N;
+    ht_ln_hdr[5] = HT_V_ROWB; ht_ln_hdr[6] = t1 - t0; ht_ln_hdr[7] = HT_LN_Z0 | HT_LN_ZN << 16;
+    ht_ln_buf = b;
+    ht_ln_state = 2;
+}
+static void ht_ln_write(void)
+{
+    char fn[32]; snprintf(fn, sizeof(fn), "ML/LOGS/HFRL%d.BIN", (int)ht_ln_hdr[1]);
+    FILE *f = FIO_CreateFile(fn);
+    if (f) { FIO_WriteFile(f, ht_ln_hdr, sizeof(ht_ln_hdr)); FIO_WriteFile(f, ht_ln_buf, 2 * HT_LN_N * HT_V_ROWB); FIO_CloseFile(f); }
+    ht_log("t=%d line probe: %s %s (LTKIDS 0x88 %x 0x94 %x 0x9c %x 0xd4 %x 0x114 %x)\n", get_ms_clock(), fn, f ? "written" : "NOT written",
+           (int)ht_ln_hdr[8 + 2], (int)ht_ln_hdr[8 + 5], (int)ht_ln_hdr[8 + 7], (int)ht_ln_hdr[8 + 21], (int)ht_ln_hdr[8 + 37]);
+    fio_free(ht_ln_buf); ht_ln_buf = 0; ht_ln_state = 0;
+}
 /* rectest, once the HFR REC switch has settled: RawPro now writes only cut rows; clear the rest of the 1266 rows the
  * developer reads (else the last FHD frame's bottom shows under the picture) */
 void hfrtall_rec_settled(void)
 {
     if (!ht_view_on) return;
+    if (!ht_ln_state) { ht_ln_state = 1; task_create("ht_line", 0x1e, 0x1000, ht_ln_task, 0); }
     uint32_t c = ht_v_cut(ht_view_on);
     if (c >= HT_V_CUTMAX) return;
     if (MEM(0xD530)) { ht_log("  screen: Canon 10-bit output on, rows %d.. not cleared\n", (int)c); return; }
@@ -369,7 +413,7 @@ static int ht_cpu1_probe(uint32_t want)
 static int ht_apply(int sel)
 {
     int col = sel - 3;
-    ht_log("t=%d v5.50 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
+    ht_log("t=%d v5.51 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
            ht_rows[col], ht_vd[col], (int)HT_SMODE(), (int)HT_SLOT(), (int)MEM(HT_PATH + 0x1c), (int)MEM(HT_PATH + 0x24));
     uint32_t sd = MEM(HT_SDPTR);
     ht_base = sd - (HT_SDROM - HT_FROM);
@@ -499,6 +543,7 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
     int want = ok && session_ok && sel >= 3 && sel <= 9 ? sel : 0;
     if (!session_ok && ok && sel >= 3 && sel <= 9) { snprintf(ht_state, sizeof(ht_state), "select it again (boot safety)"); return; }
     uint32_t m = HT_SMODE();
+    if (ht_ln_state == 2 && idle && m != 9) ht_ln_write();
     if (ht_applied && ht_applied != want && idle && m != 9) ht_restore(want ? "setting changed" : "setting off / raw off");
     /* PAL (slot 1 standby -> slot 11 REC) would send the 3x3 k2 words and the taller record with slot 11's 786-row
      * timing: put Canon's values back as soon as standby is on PAL */
