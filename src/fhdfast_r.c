@@ -219,8 +219,24 @@ static void f2_led_task(void *unused)
     f2_led_run = 0;
 }
 
-/* stage 4: the list words only, the line clock stays Canon's FHD 24.2 us: skip TG HD-1 (E1C67184/8C), Cartridge/Setter us; HD stays 1210 */
-static int f2_timing_word(uint32_t rom) { return rom == 0xE1C67184 || rom == 0xE1C6718C || rom == 0xE1C76C1C || rom == 0xE1C7702C; }
+/* v5.40 stages (all start from the 44 words of stage 3):
+ *   4: line clock stays HD 1210 (skip TG HD-1, Cartridge/Setter us, SensorDrive HD)  [camera v5.39: no freeze, picture split across the middle]
+ *   5: as 4 and also keep D041224C at FHD's 0x50B (my "h/2 rule" value 0x285 = 645 = half of 1290: prime suspect for the split picture)
+ *   6: as 5 + HD 900 + TG HD-1 (the clock itself; Cartridge/Setter us stay)
+ *   7: as 6 + Cartridge/Setter us (the full set with D041224C kept) */
+static int f2_skip(uint32_t rom)
+{
+    int timing = rom == 0xE1C67184 || rom == 0xE1C6718C, cs = rom == 0xE1C76C1C || rom == 0xE1C7702C, e5 = rom == 0xE1C686EC;
+    switch (f2_stage)
+    {
+        case 4: return timing || cs;
+        case 5: return timing || cs || e5;
+        case 6: return cs || e5;
+        case 7: return e5;
+        default: return 0;
+    }
+}
+static int f2_hd_on(void) { return f2_stage == 2 || f2_stage == 3 || f2_stage >= 6; }
 
 static int f2_apply(void)
 {
@@ -234,19 +250,19 @@ static int f2_apply(void)
     f2_applied = 1;
     int nact = f2_stage >= 3 ? F2_N : F2_N2;
     f2_led_run = 1; task_create("fhdled", 0x1f, 0x400, f2_led_task, 0);
-    for (int i = 0; i < nact; i++) if (!(f2_stage == 4 && f2_timing_word(f2_tab[i].rom))) f2_set(i, f2_tab[i].nw);
-    if (f2_stage != 4) f2_set_hd(900);
+    for (int i = 0; i < nact; i++) if (!f2_skip(f2_tab[i].rom)) f2_set(i, f2_tab[i].nw);
+    if (f2_hd_on()) f2_set_hd(900);
     for (int i = 0; i < nact; i++)
-        if (f2_stage == 4 && f2_timing_word(f2_tab[i].rom)) continue;
+        if (f2_skip(f2_tab[i].rom)) continue;
         else if (MEM(f2_base + (f2_tab[i].rom - F2_FROM)) != f2_tab[i].nw) { f2_log("  VERIFY %x: %x != %x\n", (int)f2_tab[i].rom, (int)MEM(f2_base + (f2_tab[i].rom - F2_FROM)), (int)f2_tab[i].nw); f2_restore(); return -2; }
-    f2_log("  applied %d words%s + flag fn\n", nact, f2_stage == 4 ? " (timing words skipped, HD 1210)" : " + HD 900");
+    f2_log("  applied %d words (some skipped by stage %d)%s + flag fn\n", nact, f2_stage, f2_hd_on() ? " + HD 900" : ", HD 1210");
     return 0;
 }
 
 static void f2_task(void *unused)
 {
     uint32_t t0 = get_ms_clock(), tstop = 0, lastm = 7;
-    f2_log("=== FHD fast fps (P2) v5.39 stage %d at %d ms\n", f2_stage, (int)t0);
+    f2_log("=== FHD fast fps (P2) v5.40 stage %d at %d ms\n", f2_stage, (int)t0);
     f2_result[0] = 0;
     for (int k = 0; k < 100 && gui_menu_shown(); k++) msleep(100);
     if (gui_menu_shown() || !lv) { snprintf(f2_result, sizeof(f2_result), "menu open or no LV"); goto out; }
@@ -351,9 +367,9 @@ static struct menu_entry f2_menu[] = {
     {
         .name   = "FHD fast: stage",
         .priv   = &f2_stage,
-        .max    = 4,
-        .choices = CHOICES("0 control", "1 AF off only", "2 full (froze)", "3 full+ (froze)", "4 lists only, HD 1210"),
-        .help   = "Bisect: 0 nothing written, 1 AF flag patch only, 2 line set (froze), 3 line set + 13 more HFR words (froze), 4 same 44 words but clock stays HD 1210.",
+        .max    = 7,
+        .choices = CHOICES("0 control", "1 AF off only", "2 full (froze)", "3 full+ (froze)", "4 lists, 1210 (split pic)", "5 lists no D41224C, 1210", "6 5 + HD 900/TG", "7 6 + Cart/Setter"),
+        .help   = "Bisect: 0 nothing written, 1 AF flag patch only, 2 line set (froze), 3 line set + 13 more HFR words (froze), 4 44 words, clock HD 1210 (split picture), 5 without D041224C, 6 + HD 900/TG, 7 + Cart/Setter.",
     },
     {
         .name   = "FHD fast fps (P2 test)",
