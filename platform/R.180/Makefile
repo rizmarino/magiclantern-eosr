@@ -24,6 +24,7 @@ PLATFORM_ARCH = armv7-a
 ML_BOOT_OBJ = boot-d678.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/function_overrides.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/rectest_r.o $(BUILD_DIR)/silenttest_r.o
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrtall_r.o   # v5.43 taller HFR readout (Movie > RAW video (R) > HFR rows 3-5; dormant unless chosen)
 # v5.18 release cleanup: research-only Debug tools are built only with `make R_TESTS=y` (and #define R_TESTS in the
 # sources for their test code): test_features.o (Debug > EOS R Test features: Canon highlight toggle, raw temp
 # readouts), lvlog_r.o (Debug > LV log capture, Canon DbgMgr), sensreg_r.o (Debug > Sensor regs log, below)

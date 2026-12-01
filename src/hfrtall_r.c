@@ -1,0 +1,213 @@
+/* R: taller HFR readout (EOS R 1.8.0, v5.43). Movie > RAW video (R) > HFR rows, choices 3 / 4 / 5.
+ *
+ * Desk (~/ml/ghidra/notes/hfr-desk.md 6f): Canon's HFR REC (m_SensorMode 9, SensorDrive mode 6 slot 10, 18.0 us line, no
+ * dual-pixel AF) reads 2304x786. With FHD's 3x3 row pattern (v5.42, camera-proven) the same readout can cover FHD's
+ * whole height if it reads more rows; that needs a longer frame (VD), i.e. less than 119.88 fps:
+ *   rows = 2 * ROD - 6 (786 = 2 * 396 - 6, FHD 1290 = 2 * 648 - 6, 4K 2214 = 2 * 1110 - 6) [ROM fit]
+ *   VD = ROD + 67, RPS = ROD + 11 (Canon's own HFR slot-10 gaps), FA28 0, Cartridge / Setter = frame_us - 500 / - 100
+ *   (Canon's rule over every slot), frame = VD x 900 x 20 ns.
+ *   3: 1080p  2304x1106 (1080 active + OB), ROD 556, VD 623 -> 11.21 ms = 89.2 fps, window centred (start 0x11a)
+ *   4: full   2304x1290 (= FHD's frame and window 0xd4..0x842), ROD 648, VD 715 -> 12.87 ms = 77.7 fps
+ *   5: timing test: Canon's 3x5 786 rows, only the frame longer (VD 623, 89.2 fps): does Canon's HFR REC (its H.264
+ *      encode at "119.88") accept a slower frame? Run this first.
+ * Height-carrying values, found the way taller 4K's were (tall4k_r.c t4_eng; desk script hfr/src2/tall_eng.py):
+ *   sensor list k2: 0x64/0x65 (3x3), 0x68/0x69 (window), 0x97 (= ROD - 3); the 9 per-gain lists Canon DMAs every
+ *   HFR frame carry 0x68/0x69 too (halfword-swapped); engine lists (TG idx 5 / DEP_ALL 6 / SAP HFR members):
+ *   0xD0411214/121C/1220 {h+1, ..}, 0xD041224C h/2 (no-AF rule), 0xD041397C/3990/3A10/3E00/3E04 {h-1, ..}; FROM
+ *   readout record 0xE1C759F0 {2304, h}; MEM1 record 3 0xE0F2E628 {2304, h} (ROM: remap page 0xE0F2E000, read by
+ *   SapSetPath on cpu1, so cpu1 is switched to the remap and probed, as taller 4K); SensorDrive mode 6 slot 10 VD /
+ *   ROD / RPS / FA28 / Cartridge / Setter. The 1290-row engine values equal FHD's own [ROM]. Sensor 0x50/0x80 (VD) and
+ *   0x41-0x46 (PSave timing) are Canon's run-time values; TG 61A4 = VSize - 1 at run time [decomp W2]. Not changed:
+ *   SetP, 0x2c (taller 4K left both), AE tables (AE still plans an 8.34 ms frame: exposure <= 1/120 s).
+ * Rule (taller 4K, SKILL frame-size gate): never change these while the path that reads them runs. Every value here is
+ * read only for mode 9; HFR standby is mode 8 (photo LV list k1, slot 0, MEM1 record 7), so the set goes in while Canon
+ * sits in HFR standby and comes out again only when Canon is not in mode 9. RAM / remap only; power-off restores. */
+#include "dryos.h"
+#include "menu.h"
+#include "fio-ml.h"
+#include "mem.h"
+#include "romremap_r.h"
+#include "hfrtall_r.h"
+
+#ifndef MEM
+#define MEM(x) (*(volatile uint32_t *)(x))
+#endif
+
+#define HT_LOG    "ML/LOGS/HFRTALL.TXT"
+#define HT_SMODE() MEM(0xef24 + 0xc)
+#define HT_SLOT()  MEM(0xcfd4 + 0x70)
+#define HT_SDPTR   (0xcfd4 + 0x6c)      /* SensorDrive table pointer: FROM-blob RAM copy of ROM 0xE1C75CE0 */
+#define HT_SDROM   0xE1C75CE0u
+#define HT_FROM    0xE1C60000u
+#define HT_FROMEND 0xE1C80000u
+#define HT_REC3    0xE0F2E628u          /* MEM1 record 3 (HFR REC): {2304, 786, 0, 0} */
+#define HT_PATH    0x133CC
+
+enum { HT_N_SET = 3 };                  /* settings 3, 4, 5 -> column 0, 1, 2 */
+struct ht_w { uint32_t rom; uint8_t sz; uint32_t old, v[HT_N_SET]; };
+#define K 0xFFFFFFFFu                    /* keep Canon's value in that setting */
+static const struct ht_w ht_w[] = {
+    /* sensor full list k2 (HFR, ROM 0xE1C61AA0) */
+    { 0xE1C61AF4, 4, 0x19201244, { 0x19201242, 0x19201242, K } },   /* w21 0x64 row pattern 3x3 */
+    { 0xE1C61AF8, 4, 0x19503500, { 0x19502301, 0x19502301, K } },   /* w22 0x65 */
+    { 0xE1C61B00, 4, 0x1A0000D1, { 0x1A00011A, 0x1A0000D4, K } },   /* w24 0x68 window start */
+    { 0xE1C61B04, 4, 0x1A400847, { K,          0x1A400842, K } },   /* w25 0x69 window end */
+    { 0xE1C61B5C, 4, 0x25C00189, { 0x25C00229, 0x25C00285, K } },   /* w47 0x97 = ROD - 3 */
+    /* per-gain lists 0..8 (LV base + 0x2264 + k * 0xac), halfword-swapped: w30 0x68, w31 0x69 */
+    { 0xE1C62B08, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62B0C, 4, 0x08471A40, { K, 0x08421A40, K } },
+    { 0xE1C62BB4, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62BB8, 4, 0x08471A40, { K, 0x08421A40, K } },
+    { 0xE1C62C60, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62C64, 4, 0x08471A40, { K, 0x08421A40, K } },
+    { 0xE1C62D0C, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62D10, 4, 0x08471A40, { K, 0x08421A40, K } },
+    { 0xE1C62DB8, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62DBC, 4, 0x08471A40, { K, 0x08421A40, K } },
+    { 0xE1C62E64, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62E68, 4, 0x08471A40, { K, 0x08421A40, K } },
+    { 0xE1C62F10, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62F14, 4, 0x08471A40, { K, 0x08421A40, K } },
+    { 0xE1C62FBC, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62FC0, 4, 0x08471A40, { K, 0x08421A40, K } },
+    { 0xE1C63068, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C6306C, 4, 0x08471A40, { K, 0x08421A40, K } },
+    /* engine init values (FROM {reg, value} lists) */
+    { 0xE1C67EF4, 4, 0x031308FC, { 0x045308FC, 0x050B08FC, K } },   /* 0xD0411214 {h+1, w-4} */
+    { 0xE1C67F04, 4, 0x031308FC, { 0x045308FC, 0x050B08FC, K } },   /* 0xD041121C */
+    { 0xE1C67F0C, 4, 0x03130002, { 0x04530002, 0x050B0002, K } },   /* 0xD0411220 */
+    { 0xE1C687FC, 4, 0x00000189, { 0x00000229, 0x00000285, K } },   /* 0xD041224C h/2 */
+    { 0xE1C6A080, 4, 0x031108FE, { 0x045108FE, 0x050908FE, K } },   /* 0xD041397C {h-1, ..} */
+    { 0xE1C6A0A8, 4, 0x0311002E, { 0x0451002E, 0x0509002E, K } },   /* 0xD0413990 */
+    { 0xE1C6A61C, 4, 0x031108FE, { 0x045108FE, 0x050908FE, K } },   /* 0xD0413A10 */
+    { 0xE1C6ADF0, 4, 0x031108FE, { 0x045108FE, 0x050908FE, K } },   /* 0xD0413E00 */
+    { 0xE1C6ADF8, 4, 0x03110016, { 0x04510016, 0x05090016, K } },   /* 0xD0413E04 */
+    /* FROM readout record (u16 {2304, h, ..}) */
+    { 0xE1C759F2, 2, 786,  { 1106, 1290, K } },
+    /* SensorDrive mode 6 slot 10 (u16 VD / ROD / RPS / FA28, u32 Cartridge / Setter us) */
+    { 0xE1C75D90, 2, 463,  { 623, 715, 623 } },                       /* VD */
+    { 0xE1C761A0, 2, 396,  { 556, 648, K } },                         /* ROD */
+    { 0xE1C763A8, 2, 407,  { 567, 659, K } },                         /* RPS */
+    { 0xE1C767B8, 2, 1150, { 0, 0, 0 } },                             /* FA28 */
+    { 0xE1C76C78, 4, 7842, { 10714, 12370, 10714 } },                 /* Cartridge us */
+    { 0xE1C77088, 4, 8242, { 11114, 12770, 11114 } },                 /* Setter us */
+};
+#undef K
+#define HT_NW (sizeof(ht_w) / sizeof(ht_w[0]))
+static const uint16_t ht_rows[HT_N_SET] = { 1106, 1290, 786 };
+static const uint16_t ht_vd[HT_N_SET]   = { 623, 715, 623 };
+
+static volatile int ht_applied;         /* setting applied (3/4/5) or 0 */
+static int ht_failed_sel;               /* setting whose apply failed (no retry until the setting changes) */
+static int ht_stable_ticks;
+static char ht_state[40];
+static uint32_t ht_base;                /* FROM-blob RAM base (uncached) */
+static uint32_t *ht_rec;                /* MEM1 record 3 in the remap (cached alias) */
+
+static void ht_log(const char *fmt, ...)
+{
+    char b[200];
+    va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    FILE *f = FIO_CreateFileOrAppend(HT_LOG);
+    if (f) { FIO_WriteFile(f, b, MIN(n, (int)sizeof(b) - 1)); FIO_CloseFile(f); }
+}
+
+#define HT_KEEP 0xFFFFFFFFu
+static uint32_t ht_new(int i, int col) { return ht_w[i].v[col] == HT_KEEP ? ht_w[i].old : ht_w[i].v[col]; }
+
+static uint32_t ht_rd(int i)
+{
+    uint32_t a = ht_base + (ht_w[i].rom - HT_FROM);
+    return ht_w[i].sz == 2 ? *(volatile uint16_t *)a : MEM(a);
+}
+static void ht_wr(int i, uint32_t v)
+{
+    uint32_t a = ht_base + (ht_w[i].rom - HT_FROM);
+    void *c = (void *)(a & ~0x40000000u);   /* cached alias, then clean: cached and uncached readers agree */
+    if (ht_w[i].sz == 2) *(uint16_t *)c = v; else *(uint32_t *)c = v;
+    romremap_flush(c, ht_w[i].sz);
+    if (ht_w[i].sz == 2) { if (*(volatile uint16_t *)a != v) *(volatile uint16_t *)a = v; }
+    else if (MEM(a) != v) MEM(a) = v;
+}
+
+int hfrtall_applied(void) { return ht_applied; }
+int hfrtall_rows(void) { return ht_applied ? ht_rows[ht_applied - 3] : 786; }
+int hfrtall_vd(void) { return ht_applied ? ht_vd[ht_applied - 3] : 463; }
+int hfrtall_33(void) { return ht_applied == 3 || ht_applied == 4; }
+const char *hfrtall_state(void) { return ht_state; }
+
+static int ht_cpu1_probe(uint32_t want)
+{
+    int c1 = -1, calls = 0; uint32_t v1 = 0;
+    int r = romremap_cpu1(HT_REC3 + 4, &c1, &v1, &calls);
+    ht_log("  cpu1 probe: rc %x, cpu %d, calls %d, record h %d (want %d)\n", r, c1, calls, (int)v1, (int)want);
+    return !r && v1 == want;
+}
+
+/* standby (mode 8): check every old value, then write; 1 = applied */
+static int ht_apply(int sel)
+{
+    int col = sel - 3;
+    ht_log("t=%d v5.43 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
+           ht_rows[col], ht_vd[col], (int)HT_SMODE(), (int)HT_SLOT(), (int)MEM(HT_PATH + 0x1c), (int)MEM(HT_PATH + 0x24));
+    uint32_t sd = MEM(HT_SDPTR);
+    ht_base = sd - (HT_SDROM - HT_FROM);
+    if (sd < 0x40000000u || sd >= 0x80000000u || ht_base & 3)
+    { ht_log("  SensorDrive table pointer %x unexpected\n", (int)sd); snprintf(ht_state, sizeof(ht_state), "table pointer unexpected"); return 0; }
+    int bad = 0;
+    for (unsigned i = 0; i < HT_NW; i++)
+    {
+        uint32_t rom = ht_w[i].sz == 2 ? *(volatile uint16_t *)ht_w[i].rom : MEM(ht_w[i].rom);
+        if (ht_rd(i) != ht_w[i].old || rom != ht_w[i].old)
+        { bad++; ht_log("  %08x: RAM %x ROM %x, want %x\n", (int)ht_w[i].rom, (int)ht_rd(i), (int)rom, (int)ht_w[i].old); }
+    }
+    int need_rec = ht_rows[col] != 786;
+    if (need_rec)
+    {
+        int rc = romremap_init();
+        ht_rec = rc ? 0 : (uint32_t *)romremap_ram(HT_REC3);
+        if (!ht_rec || ht_rec[0] != 2304 || ht_rec[1] != 786 || ht_rec[2] || ht_rec[3])
+        { bad++; ht_log("  MEM1 record 3: %s (remap rc %d, %s)\n", ht_rec ? "unexpected" : "not mapped", rc, romremap_stage()); }
+    }
+    if (bad) { snprintf(ht_state, sizeof(ht_state), "%d values unexpected: not applied", bad); return 0; }
+    if (need_rec && !ht_cpu1_probe(786)) { snprintf(ht_state, sizeof(ht_state), "cpu1 remap failed: not applied"); return 0; }
+    for (unsigned i = 0; i < HT_NW; i++) if (ht_new(i, col) != ht_w[i].old) ht_wr(i, ht_new(i, col));
+    if (need_rec) { ht_rec[1] = ht_rows[col]; romremap_flush(&ht_rec[1], 4); }
+    int chk = 0;
+    for (unsigned i = 0; i < HT_NW; i++) if (ht_rd(i) != ht_new(i, col)) chk++;
+    if (chk || (need_rec && !ht_cpu1_probe(ht_rows[col])))
+    {
+        for (unsigned i = 0; i < HT_NW; i++) ht_wr(i, ht_w[i].old);
+        if (need_rec) { ht_rec[1] = 786; romremap_flush(&ht_rec[1], 4); }
+        ht_log("  read-back failed (%d words): restored\n", chk);
+        snprintf(ht_state, sizeof(ht_state), "read-back failed: restored");
+        return 0;
+    }
+    ht_applied = sel;
+    ht_log("  applied %d values%s\n", (int)HT_NW, need_rec ? " + MEM1 record 3 (cpu1 sees it)" : "");
+    snprintf(ht_state, sizeof(ht_state), "ready: %dx%d %s fps", 2304, ht_rows[col], col == 1 ? "~78" : "~89");
+    return 1;
+}
+
+static void ht_restore(const char *why)
+{
+    if (!ht_applied) return;
+    int col = ht_applied - 3;
+    for (unsigned i = 0; i < HT_NW; i++) ht_wr(i, ht_w[i].old);
+    if (ht_rows[col] != 786 && ht_rec) { ht_rec[1] = 786; romremap_flush(&ht_rec[1], 4); }
+    ht_log("t=%d HFR tall: Canon's values restored (%s), mode %d\n", get_ms_clock(), why, (int)HT_SMODE());
+    ht_applied = 0;
+    ht_state[0] = 0;
+}
+
+/* status task, every 250 ms. sel = HFR rows setting, ok = raw video + HFR with Canon REC on, idle = no clip running,
+ * standby = Canon's HFR standby (mode 8, slot 0/1, alt 2304x786) */
+void hfrtall_tick(int sel, int ok, int idle, int standby)
+{
+    int want = ok && sel >= 3 && sel <= 5 ? sel : 0;
+    uint32_t m = HT_SMODE();
+    if (ht_applied && ht_applied != want && idle && m != 9) ht_restore(want ? "setting changed" : "setting off / raw off");
+    /* PAL (slot 1 standby -> slot 11 REC) would send the 3x3 k2 words and the taller record with slot 11's 786-row
+     * timing: put Canon's values back as soon as standby is on PAL */
+    if (ht_applied && idle && m == 8 && HT_SLOT() == 1) { ht_restore("PAL selected"); ht_failed_sel = 0; }
+    if (!want) { ht_failed_sel = 0; ht_stable_ticks = 0; if (!ht_applied) ht_state[0] = 0; return; }
+    if (ht_applied == want) return;
+    if (ht_failed_sel == want) return;
+    if (!standby || !idle) { ht_stable_ticks = 0; snprintf(ht_state, sizeof(ht_state), "waiting for HFR standby"); return; }
+    if (HT_SLOT() != 0) { snprintf(ht_state, sizeof(ht_state), "NTSC 119.88 only (PAL: no)"); return; }
+    if (++ht_stable_ticks < 4) return;  /* ~1 s in standby */
+    if (!ht_apply(want)) ht_failed_sel = want;
+}

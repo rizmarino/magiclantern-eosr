@@ -1,0 +1,10 @@
+/* EOS R taller HFR readout (hfrtall_r.c, v5.43) */
+#ifndef HFRTALL_R_H
+#define HFRTALL_R_H
+int hfrtall_applied(void);              /* HFR rows setting applied (3 1080p, 4 full, 5 timing test) or 0 */
+int hfrtall_rows(void);                 /* MEM1 rows of Canon's next / current HFR REC: 786 unless a tall set is applied */
+int hfrtall_vd(void);                   /* SensorDrive VD of slot 10 (463 = Canon's 119.88) */
+int hfrtall_33(void);                   /* the applied set reads 3x3 rows */
+const char *hfrtall_state(void);        /* menu text */
+void hfrtall_tick(int sel, int ok, int idle, int standby);
+#endif
