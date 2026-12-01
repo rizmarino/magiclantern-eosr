@@ -203,7 +203,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.49"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.50"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -3272,6 +3272,7 @@ static void rt_task(void *unused)
                   c_hfr_slot, c_hfr_slot == 10 ? "119.88" : "100", get_ms_clock() - t_in, get_ms_clock() - t0, MEM(RT_PATH + 0x14),
                   MEM(RT_PATH + 0x14) == RR_HFR_ROWS() ? "" : " (still lagging: height from +0x1c)");
         rr_hfr_bc("t=%d HFR settled: slot %d, %d ms after the switch\n", get_ms_clock(), c_hfr_slot, get_ms_clock() - t_in);
+        hfrtall_rec_settled();          /* v5.50: taller-HFR screen view, clears the rows under a short cut */
         rt_flush();
     }
     m1_w = MEM(RT_PATH + 0x10); m1_h = MEM(RT_PATH + 0x14);
@@ -4706,6 +4707,14 @@ static struct menu_entry rr_menu[] = {
                 .update  = rr_h33_update,
                 .help    = "3x3: square px, 2304x786 2.9:1. 1080p: 2304x1106 89.2 fps. Full: 2304x1290 (FHD's frame) 77.7 fps.",
                 .help2   = "1080p/full/timing: choose in FHD movie (HFR off), then turn HFR on. NTSC only. Research.",
+            },
+            {
+                .name    = "HFR tall screen",
+                .priv    = &hfrtall_view,
+                .max     = 1,
+                .choices = CHOICES("Canon (stretched)", "Square pixels"),
+                .help    = "Taller HFR sets: REC screen / Canon MP4 via Canon's HD 720p develop path, square pixels.",
+                .help2   = "Full: whole frame 16:9. 1080p / +40: full width, black band below. Raw unaffected.",
             },
             {
                 .name    = "Pre-record",

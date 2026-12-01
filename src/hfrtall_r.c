@@ -24,6 +24,7 @@
  * sits in HFR standby and comes out again only when Canon is not in mode 9. RAM / remap only; power-off restores. */
 #include "dryos.h"
 #include "menu.h"
+#include "config.h"
 #include "fio-ml.h"
 #include "mem.h"
 #include "romremap_r.h"
@@ -267,6 +268,93 @@ static void ht_code_restore(void)
     ht_code_on = 0;
 }
 
+/* v5.50 screen view (hfr-desk.md 6h). Canon's HFR REC display / H.264 picture: MvRawPro cuts 2248x762 from MEM1 (valid
+ * record 0xE122513C, key 9), MvDevelop develops 2240x756 (entry 4, record 0xE1239E2C) and Opti (MvPostDevelop entry 13)
+ * resizes it to 1280x720 with k {-768, -51}: 1.75 across, 1.05 down = Canon's 3x5 aspect correction (5/3). With 3x3 rows
+ * that is a 5/3 vertical stretch of the top 762 rows (camera v5.49). Canon's HD 720p 59.94 (key 8) does the 3x3 case:
+ * 2240x1260 develop (MvDev entry 14, FHD record) -> Opti entry 10, k {-768, -768}, origin 480 / 270, +0x9C 1493 (= 4480 / 3
+ * rows, entry 13 has 896 = 4480 / 5) -> 1280x720 square. So: the HFR REC lookups (key 9 only; standby is key 11 and keeps
+ * entries 4 / 13) point at Canon's HD entries, and the REC cut gets the taller height (FHD's 2248x1266 at 1290 rows).
+ * Rows the cut doesn't fill (1080p: 1082 of 1266) are cleared once after the REC switch (else the last FHD frame shows). */
+CONFIG_INT("r.rawrec.hfrview", hfrtall_view, 1);
+struct ht_vw { uint32_t a, old; };
+static const struct ht_vw ht_vw[] = {
+    { 0xE1225140, 786 },        /* REC valid area (MvRawPro entry 3) in_h */
+    { 0xE1225154, 762 },        /* cut h (LTKIDS) */
+    { 0xE1225164, 762 },        /* Win28 h (EDMAC write to MEMNAVI 0x10012) */
+    { 0xE123928C, 4 },          /* MvDevelop lookup {9, 0, 0, 4}: entry 4 -> 14 (HD 720p, record 0xE1239CF4 2240x1260) */
+    { 0xE11D3FD8, 13 },         /* MvPostDevelop lookup {9, 0, 0, 0, 13}: entry 13 -> 10 (HD 720p, k -768 / -768) */
+};
+#define HT_NV (sizeof(ht_vw) / sizeof(ht_vw[0]))
+#define HT_V_CUTMAX 1266
+#define HT_V_BUF    0x658A0000u     /* MEMNAVI 0x10012 (uncached), 0xDE8FF4 B; 12-bit cut rows of 2248 px = 3372 B */
+#define HT_V_ROWB   3372u
+static uint32_t ht_view_on;           /* rows the view words were applied for, 0 = Canon's */
+static uint32_t ht_v_cut(uint32_t h) { return h - 24 < HT_V_CUTMAX ? h - 24 : HT_V_CUTMAX; }
+static uint32_t ht_v_new(unsigned i, uint32_t h) { return i == 0 ? h : i < 3 ? ht_v_cut(h) : i == 3 ? 14 : 10; }
+static void ht_v_wr(unsigned i, uint32_t v)
+{
+    uint32_t *r = (uint32_t *)romremap_ram(ht_vw[i].a);
+    if (!r) return;
+    *r = v; romremap_flush(r, 4);
+}
+static int ht_v_cpu1(uint32_t h)        /* cpu1 drops each line and reads it back: 1 = all as wanted */
+{
+    int ok = 1;
+    for (unsigned i = 0; i < HT_NV; i++)
+    {
+        int c = -1, n = 0; uint32_t v = 0;
+        int r = romremap_cpu1(ht_vw[i].a, &c, &v, &n);
+        if (r || v != (h ? ht_v_new(i, h) : ht_vw[i].old)) ok = 0;
+    }
+    return ok;
+}
+static int ht_view_wanted(int sel) { return hfrtall_view && (sel == 3 || sel == 4 || sel == 6); }
+static void ht_view_restore(void)
+{
+    if (!ht_view_on) return;
+    for (unsigned i = 0; i < HT_NV; i++) ht_v_wr(i, ht_vw[i].old);
+    ht_v_cpu1(0);
+    ht_view_on = 0;
+    ht_log("t=%d HFR tall screen: Canon's view words restored\n", get_ms_clock());
+}
+static void ht_view_apply(uint32_t h)
+{
+    if (ht_view_on == h) return;
+    ht_view_restore();
+    int bad = 0;
+    for (unsigned i = 0; i < HT_NV; i++)
+    {
+        uint32_t *r = (uint32_t *)romremap_ram(ht_vw[i].a);
+        if (!r || *r != ht_vw[i].old || MEM(ht_vw[i].a) != ht_vw[i].old)
+        { bad++; ht_log("  view %08x: RAM %x view %x, want %x\n", (int)ht_vw[i].a, r ? (int)*r : -1, (int)MEM(ht_vw[i].a), (int)ht_vw[i].old); }
+    }
+    if (MEM(0xE1239280) != 9 || MEM(0xE11D3FC8) != 9) bad++;     /* lookup keys */
+    if (bad) { ht_log("t=%d HFR tall screen: %d words unexpected, Canon's view kept\n", get_ms_clock(), bad); return; }
+    for (unsigned i = 0; i < HT_NV; i++) ht_v_wr(i, ht_v_new(i, h));
+    if (!ht_v_cpu1(h))
+    {
+        for (unsigned i = 0; i < HT_NV; i++) ht_v_wr(i, ht_vw[i].old);
+        ht_v_cpu1(0);
+        ht_log("t=%d HFR tall screen: cpu1 read-back failed, Canon's view kept\n", get_ms_clock());
+        return;
+    }
+    ht_view_on = h;
+    ht_log("t=%d HFR tall screen: REC cut 2248x%d, develop 2240x1260 (MvDev 14), Opti -> 1280x720 k -768/-768 (PostDev 10); cpu1 sees all\n",
+           get_ms_clock(), (int)ht_v_cut(h));
+}
+/* rectest, once the HFR REC switch has settled: RawPro now writes only cut rows; clear the rest of the 1266 rows the
+ * developer reads (else the last FHD frame's bottom shows under the picture) */
+void hfrtall_rec_settled(void)
+{
+    if (!ht_view_on) return;
+    uint32_t c = ht_v_cut(ht_view_on);
+    if (c >= HT_V_CUTMAX) return;
+    if (MEM(0xD530)) { ht_log("  screen: Canon 10-bit output on, rows %d.. not cleared\n", (int)c); return; }
+    memset((void *)(HT_V_BUF + c * HT_V_ROWB), 0, (HT_V_CUTMAX - c) * HT_V_ROWB);
+    ht_log("t=%d HFR tall screen: rows %d..%d of the develop input cleared (black band under the picture)\n", get_ms_clock(), (int)c, HT_V_CUTMAX - 1);
+}
+
 static int ht_cpu1_probe(uint32_t want)
 {
     int c1 = -1, calls = 0, c7 = -1, n7 = 0; uint32_t v1 = 0, v7 = 0;
@@ -281,7 +369,7 @@ static int ht_cpu1_probe(uint32_t want)
 static int ht_apply(int sel)
 {
     int col = sel - 3;
-    ht_log("t=%d v5.49 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
+    ht_log("t=%d v5.50 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
            ht_rows[col], ht_vd[col], (int)HT_SMODE(), (int)HT_SLOT(), (int)MEM(HT_PATH + 0x1c), (int)MEM(HT_PATH + 0x24));
     uint32_t sd = MEM(HT_SDPTR);
     ht_base = sd - (HT_SDROM - HT_FROM);
@@ -323,6 +411,7 @@ static int ht_apply(int sel)
     ht_applied = sel;
     ht_log("  applied %d values%s, mode %d\n", (int)HT_NW, need_rec ? " + MEM1 records 3 / 7 alt (cpu1 sees them)" : "",
            (int)HT_SMODE());
+    if (ht_view_wanted(sel)) ht_view_apply(ht_rows[col]);
     return 1;
 }
 
@@ -333,6 +422,7 @@ static void ht_restore(const char *why)
     for (unsigned i = 0; i < HT_NW; i++) ht_wr(i, ht_w[i].old);
     if (ht_rows[col] != 786 && ht_rec && ht_rec7) ht_recs(786);
     ht_code_restore();
+    ht_view_restore();
     ht_log("t=%d HFR tall: Canon's values restored (%s), mode %d\n", get_ms_clock(), why, (int)HT_SMODE());
     ht_applied = 0;
     ht_state[0] = 0;
@@ -422,6 +512,12 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
     }
     if (ht_applied == want)
     {
+        /* v5.50: screen view words follow the menu while Canon is out of mode 9 (key 9 is read only at the REC switch) */
+        if (idle && m != 9)
+        {
+            if (ht_view_wanted(want) && !ht_view_on) ht_view_apply(ht_rows[want - 3]);
+            else if (!ht_view_wanted(want) && ht_view_on) ht_view_restore();
+        }
         if (m == 7) snprintf(ht_state, sizeof(ht_state), "set: now turn HFR on (Canon menu)");
         else if (stby) snprintf(ht_state, sizeof(ht_state), hfrtall_alt_ok() ? "ready: 2304x%d" : "turn HFR off and on (Canon menu)",
                                 hfrtall_rows());
