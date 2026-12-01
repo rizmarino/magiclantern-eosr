@@ -110,8 +110,16 @@ static const struct ht_w ht_w[] = {
 };
 #undef K
 #define HT_NW (sizeof(ht_w) / sizeof(ht_w[0]))
-static const uint16_t ht_rows[HT_N_SET] = { 1106, 1290, 786, 826 };
-static const uint16_t ht_vd[HT_N_SET]   = { 623, 715, 623, 623 };
+/* settings 3..8 (index sel - 3). v5.47 bisection of the +40 set: 7 = sensor side only (0x97, 0x2c, ROD, RPS at 826;
+ * DIGIC sizes stay 786), 8 = DIGIC side only (records 3/7, readout record, engine heights at 826; sensor reads 786).
+ * Both keep the 3x3 rows, window and VD words of set 6. 9 = control: 3x3 + window + slower frame, no height change
+ * (that combination was never run: v5.42 3x3 was at VD 463, the timing test 3x5 at VD 623). */
+#define HT_NSEL 7
+static const uint16_t ht_rows[HT_NSEL] = { 1106, 1290, 786, 826, 786, 826, 786 };   /* MEM1 rows Canon switches to */
+static const uint16_t ht_vd[HT_NSEL]   = { 623, 715, 623, 623, 623, 623, 623 };
+static const uint8_t ht_col[HT_NSEL]   = { 0, 1, 2, 3, 3, 3, 3 };
+static int ht_sensor_side(uint32_t rom) { return rom == 0xE1C61B5C || rom == 0xE1C61AA8 || rom == 0xE1C761A0 || rom == 0xE1C763A8; }
+static int ht_digic_side(uint32_t rom) { return (rom >= 0xE1C67000 && rom < 0xE1C6B000) || rom == 0xE1C759F2; }
 
 static volatile int ht_applied;         /* setting applied (3/4/5) or 0 */
 static int ht_failed_sel;               /* setting whose apply failed (no retry until the setting changes) */
@@ -136,7 +144,12 @@ static void ht_log(const char *fmt, ...)
 }
 
 #define HT_KEEP 0xFFFFFFFFu
-static uint32_t ht_new(int i, int col) { return ht_w[i].v[col] == HT_KEEP ? ht_w[i].old : ht_w[i].v[col]; }
+static uint32_t ht_new(int i, int k)    /* k = sel - 3 */
+{
+    if (((k == 4 || k == 6) && ht_digic_side(ht_w[i].rom)) || ((k == 5 || k == 6) && ht_sensor_side(ht_w[i].rom))) return ht_w[i].old;
+    uint32_t v = ht_w[i].v[ht_col[k]];
+    return v == HT_KEEP ? ht_w[i].old : v;
+}
 
 static uint32_t ht_rd(int i)
 {
@@ -156,7 +169,7 @@ static void ht_wr(int i, uint32_t v)
 int hfrtall_applied(void) { return ht_applied; }
 int hfrtall_rows(void) { return ht_applied ? ht_rows[ht_applied - 3] : 786; }
 int hfrtall_vd(void) { return ht_applied ? ht_vd[ht_applied - 3] : 463; }
-int hfrtall_33(void) { return ht_applied == 3 || ht_applied == 4 || ht_applied == 6; }
+int hfrtall_33(void) { return ht_applied == 3 || ht_applied == 4 || ht_applied >= 6; }
 const char *hfrtall_state(void) { return ht_state; }
 
 static int ht_cpu1_probe(uint32_t want)
@@ -173,7 +186,7 @@ static int ht_cpu1_probe(uint32_t want)
 static int ht_apply(int sel)
 {
     int col = sel - 3;
-    ht_log("t=%d v5.46 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
+    ht_log("t=%d v5.47 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
            ht_rows[col], ht_vd[col], (int)HT_SMODE(), (int)HT_SLOT(), (int)MEM(HT_PATH + 0x1c), (int)MEM(HT_PATH + 0x24));
     uint32_t sd = MEM(HT_SDPTR);
     ht_base = sd - (HT_SDROM - HT_FROM);
@@ -244,17 +257,19 @@ static void ht_hb_task(void *unused)
 {
     uint32_t t0 = get_ms_clock(), last[10] = { 0 }, tl = 0;
     char b[200];
-    int n = snprintf(b, sizeof(b), "t=%d REC press, set %d (rows %d, VD %d): ms mode slot HD | +10 +14 +1c +24 +28 | ch3 size addr | unit\n",
+    int n = snprintf(b, sizeof(b), "t=%d REC press, set %d (rows %d, VD %d): ms mode slot HD | +10 +14 +1c +24|+28<<16 | +18 +58 | p3cbr\n",
                      (int)t0, ht_applied, hfrtall_rows(), hfrtall_vd());
     ht_hb_line(b, n);
     for (int i = 0; i < 160 && ht_hb_run; i++)
     {
         if (i & 4) info_led_off(); else info_led_on();
         uint32_t v[10] = { HT_SMODE(), HT_SLOT(), MEM(0xcfd4 + 0x78), MEM(HT_PATH + 0x10), MEM(HT_PATH + 0x14), MEM(HT_PATH + 0x1c),
-                           MEM(HT_PATH + 0x24) | MEM(HT_PATH + 0x28) << 16, MEM(0xD0420200 + 0x50), MEM(0xD0420200 + 0xA0), MEM(0xD0422224) };
+                           MEM(HT_PATH + 0x24) | MEM(HT_PATH + 0x28) << 16, MEM(HT_PATH + 0x18), MEM(HT_PATH + 0x58), MEM(0x73DE8 + 24) };
+        /* v5.47: RAM only (v5.46 read EDMAC ch3 / pack unit MMIO and logged nothing after the header: a hung MMIO read
+         * during the switch could not be ruled out). +0x18 width field, +0x58 MEM1 address, port-3 CBR. */
         uint32_t now = get_ms_clock();
         int chg = 0;
-        for (int k = 0; k < 10; k++) if (k != 8 && v[k] != last[k]) chg = 1;     /* the address alone changes per frame */
+        for (int k = 0; k < 10; k++) if (v[k] != last[k]) chg = 1;
         if (chg || now - tl >= 200)
         {
             n = snprintf(b, sizeof(b), "%d %d %d %d | %d %d %d %x | %x %x | %x\n", (int)(now - t0), (int)v[0], (int)v[1], (int)v[2],
@@ -289,7 +304,7 @@ int hfrtall_alt_ok(void)
  * lvok = movie LV in FHD (mode 7) or HFR standby (mode 8) */
 void hfrtall_tick(int sel, int ok, int idle, int lvok)
 {
-    int want = ok && sel >= 3 && sel <= 6 ? sel : 0;
+    int want = ok && sel >= 3 && sel <= 9 ? sel : 0;
     uint32_t m = HT_SMODE();
     if (ht_applied && ht_applied != want && idle && m != 9) ht_restore(want ? "setting changed" : "setting off / raw off");
     /* PAL (slot 1 standby -> slot 11 REC) would send the 3x3 k2 words and the taller record with slot 11's 786-row
