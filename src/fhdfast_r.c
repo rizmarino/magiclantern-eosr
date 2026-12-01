@@ -81,7 +81,24 @@ static const struct f2_w f2_tab[] = {
     { 0xE1C686EC, 0x0000050B, 0x00000285 },   /* h/2 rule (1290 / 2), no HFR source */
     { 0xE1C76C1C, 16184, 11903 },             /* SensorDrive Cartridge us: 12402 us frame - 499 */
     { 0xE1C7702C, 16584, 12303 },             /* SensorDrive Setter us: frame - 99 */
+    /* stage 3 only (v5.38): the rest of what differs between Canon's FHD and HFR lists, apart from the row-count words (reg
+     * 0x0b/0x10/0x11/0x14/0x1f/0x20/0x25 follow VD/height, kept) and the row pattern (0x64/0x65, kept): full list 0x1a
+     * (w24/25), A window 0x6e-0x73 (w27-32), live list lv2 0x1a (w30/31), A window (w32/33), reg 0x03 (w39, 1 -> 3) */
+    { 0xE1C61750, 0x1A0000D4, 0x1A0000D1 },
+    { 0xE1C61754, 0x1A400842, 0x1A400847 },
+    { 0xE1C6175C, 0x1B800124, 0x1B800100 },
+    { 0xE1C61760, 0x1BC02311, 0x1BC02335 },
+    { 0xE1C61764, 0x1C000124, 0x1C000100 },
+    { 0xE1C61768, 0x1C402311, 0x1C402335 },
+    { 0xE1C6176C, 0x1C800124, 0x1C800100 },
+    { 0xE1C61770, 0x1CC02311, 0x1CC02335 },
+    { 0xE1C625A8, 0x1A0000D4, 0x1A0000D1 },
+    { 0xE1C625AC, 0x1A400842, 0x1A400847 },
+    { 0xE1C625B0, 0x1C000124, 0x1C000100 },
+    { 0xE1C625B4, 0x1C402311, 0x1C402335 },
+    { 0xE1C625CC, 0x03040001, 0x03040003 },
 };
+#define F2_N2 31
 #define F2_N ((int)(sizeof(f2_tab) / sizeof(f2_tab[0])))
 
 static volatile int f2_state;           /* 0 idle, 1 armed (wait magnify), 2 applied (wait magnify out), 3 held (fast), 4 ending (wait magnify),
@@ -200,19 +217,21 @@ static int f2_apply(void)
     if (f2_flagfn(1)) { f2_flagfn(0); f2_log("  F1 failed: nothing applied\n"); return -1; }
     f2_daf_on = 1;
     if (f2_stage == 1) { f2_log("  stage 1: flag fn only written\n"); return 0; }
+    if (f2_stage >= 2) f2_log("  (stage %d: %d words)\n", f2_stage, f2_stage >= 3 ? F2_N : F2_N2);
     f2_applied = 1;
-    for (int i = 0; i < F2_N; i++) f2_set(i, f2_tab[i].nw);
+    int nact = f2_stage >= 3 ? F2_N : F2_N2;
+    for (int i = 0; i < nact; i++) f2_set(i, f2_tab[i].nw);
     f2_set_hd(900);
-    for (int i = 0; i < F2_N; i++)
+    for (int i = 0; i < nact; i++)
         if (MEM(f2_base + (f2_tab[i].rom - F2_FROM)) != f2_tab[i].nw) { f2_log("  VERIFY %x: %x != %x\n", (int)f2_tab[i].rom, (int)MEM(f2_base + (f2_tab[i].rom - F2_FROM)), (int)f2_tab[i].nw); f2_restore(); return -2; }
-    f2_log("  applied %d words + HD 900 + flag fn\n", F2_N);
+    f2_log("  applied %d words + HD 900 + flag fn\n", nact);
     return 0;
 }
 
 static void f2_task(void *unused)
 {
     uint32_t t0 = get_ms_clock(), tstop = 0, lastm = 7;
-    f2_log("=== FHD fast fps (P2) v5.37 stage %d at %d ms\n", f2_stage, (int)t0);
+    f2_log("=== FHD fast fps (P2) v5.38 stage %d at %d ms\n", f2_stage, (int)t0);
     f2_result[0] = 0;
     for (int k = 0; k < 100 && gui_menu_shown(); k++) msleep(100);
     if (gui_menu_shown() || !lv) { snprintf(f2_result, sizeof(f2_result), "menu open or no LV"); goto out; }
@@ -245,7 +264,10 @@ static void f2_task(void *unused)
         }
         else if (f2_state == 2)
         {
-            if (m == 7) { msleep(500); f2_state = 3; f2_log("  back in FHD at +%d ms: mode 7 slot %d HD %d TG %x\n", (int)(get_ms_clock() - t0), (int)MEM(F2_SDRV + 0x70),
+            if (m == 7)
+            {   /* v5.38 heartbeat: if the body locks up, the last line shows how long this task still ran */
+                for (int hb = 0; hb < 40; hb++) { msleep(50); f2_log("  hb %d: +%d ms mode %d slot %d HD %d flag %d\n", hb, (int)(get_ms_clock() - t0), (int)f2_mode(), (int)MEM(F2_SDRV + 0x70), (int)MEM(F2_SDRV + 0x78), (int)MEM(F2_FLAG)); }
+                f2_state = 3; f2_log("  back in FHD at +%d ms: mode 7 slot %d HD %d TG %x\n", (int)(get_ms_clock() - t0), (int)MEM(F2_SDRV + 0x70),
                                                           (int)MEM(F2_SDRV + 0x78), (int)MEM(f2_base + (0xE1C67184 - F2_FROM)));
                          f2_log("  DAF flag after rebuild: %d (0 = AF receiver list not sent)\n", (int)MEM(F2_FLAG));
                          snprintf(f2_result, sizeof(f2_result), "FAST (HD %d): run HFR tap probe", (int)MEM(F2_SDRV + 0x78)); NotifyBox(6000, "FHD fast: HD %d, MF only", (int)MEM(F2_SDRV + 0x78)); }
@@ -314,9 +336,9 @@ static struct menu_entry f2_menu[] = {
     {
         .name   = "FHD fast: stage",
         .priv   = &f2_stage,
-        .max    = 2,
-        .choices = CHOICES("0 control", "1 AF off only", "2 full"),
-        .help   = "Bisect: 0 nothing written, 1 only the AF flag patch, 2 everything (HD 900 line set).",
+        .max    = 3,
+        .choices = CHOICES("0 control", "1 AF off only", "2 full (froze)", "3 full + A window/0x1a/reg3"),
+        .help   = "Bisect: 0 nothing written, 1 AF flag patch only, 2 line set (froze), 3 line set + 13 more HFR words.",
     },
     {
         .name   = "FHD fast fps (P2 test)",
