@@ -110,19 +110,23 @@ static const struct ht_w ht_w[] = {
 };
 #undef K
 #define HT_NW (sizeof(ht_w) / sizeof(ht_w[0]))
-/* settings 3..8 (index sel - 3). v5.47 bisection of the +40 set: 7 = sensor side only (0x97, 0x2c, ROD, RPS at 826;
- * DIGIC sizes stay 786), 8 = DIGIC side only (records 3/7, readout record, engine heights at 826; sensor reads 786).
+/* settings 3..9 (index sel - 3). v5.47 bisection of the +40 set (camera: control and sensor-only recorded fine; the
+ * DIGIC-only apply failed its cpu1 probe, so it never ran). v5.48 builds on the sensor side (proven) and adds one DIGIC
+ * group: 7 = sensor + engine heights (receiver / D041224C / SAP lists; MEM1 records and readout record stay 786),
+ * 8 = sensor + MEM1 records 3/7 + readout record at 826 (engine heights stay 786).
  * Both keep the 3x3 rows, window and VD words of set 6. 9 = control: 3x3 + window + slower frame, no height change
  * (that combination was never run: v5.42 3x3 was at VD 463, the timing test 3x5 at VD 623). */
 #define HT_NSEL 7
-static const uint16_t ht_rows[HT_NSEL] = { 1106, 1290, 786, 826, 786, 826, 786 };   /* MEM1 rows Canon switches to */
+static const uint16_t ht_rows[HT_NSEL] = { 1106, 1290, 786, 826, 786, 826, 786 };   /* 7: records stay 786 */   /* MEM1 rows Canon switches to */
 static const uint16_t ht_vd[HT_NSEL]   = { 623, 715, 623, 623, 623, 623, 623 };
 static const uint8_t ht_col[HT_NSEL]   = { 0, 1, 2, 3, 3, 3, 3 };
 static int ht_sensor_side(uint32_t rom) { return rom == 0xE1C61B5C || rom == 0xE1C61AA8 || rom == 0xE1C761A0 || rom == 0xE1C763A8; }
-static int ht_digic_side(uint32_t rom) { return (rom >= 0xE1C67000 && rom < 0xE1C6B000) || rom == 0xE1C759F2; }
+static int ht_engine(uint32_t rom) { return rom >= 0xE1C67000 && rom < 0xE1C6B000; }
+static int ht_digic_side(uint32_t rom) { return ht_engine(rom) || rom == 0xE1C759F2; }
 
 static volatile int ht_applied;         /* setting applied (3/4/5) or 0 */
-static int ht_failed_sel;               /* setting whose apply failed (no retry until the setting changes) */
+static int ht_failed_sel;               /* setting whose apply failed 3 times (no retry until the setting changes) */
+static int ht_fail_n; static uint32_t ht_fail_t;   /* v5.48: tries so far, time of the last failure */
 static int ht_stable_ticks;
 static char ht_state[40];
 static uint32_t ht_base;                /* FROM-blob RAM base (uncached) */
@@ -146,7 +150,9 @@ static void ht_log(const char *fmt, ...)
 #define HT_KEEP 0xFFFFFFFFu
 static uint32_t ht_new(int i, int k)    /* k = sel - 3 */
 {
-    if (((k == 4 || k == 6) && ht_digic_side(ht_w[i].rom)) || ((k == 5 || k == 6) && ht_sensor_side(ht_w[i].rom))) return ht_w[i].old;
+    uint32_t r = ht_w[i].rom;
+    if ((k == 4 && r == 0xE1C759F2) || (k == 5 && ht_engine(r)) || (k == 6 && (ht_digic_side(r) || ht_sensor_side(r))))
+        return ht_w[i].old;
     uint32_t v = ht_w[i].v[ht_col[k]];
     return v == HT_KEEP ? ht_w[i].old : v;
 }
@@ -186,7 +192,7 @@ static int ht_cpu1_probe(uint32_t want)
 static int ht_apply(int sel)
 {
     int col = sel - 3;
-    ht_log("t=%d v5.47 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
+    ht_log("t=%d v5.48 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
            ht_rows[col], ht_vd[col], (int)HT_SMODE(), (int)HT_SLOT(), (int)MEM(HT_PATH + 0x1c), (int)MEM(HT_PATH + 0x24));
     uint32_t sd = MEM(HT_SDPTR);
     ht_base = sd - (HT_SDROM - HT_FROM);
@@ -313,7 +319,7 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
     int stby = m == 8 && MEM(HT_PATH + 0x28) == 1;
     if (!want)
     {
-        ht_failed_sel = 0; ht_stable_ticks = 0;
+        ht_failed_sel = 0; ht_stable_ticks = 0; ht_fail_n = 0;
         snprintf(ht_state, sizeof(ht_state), "%s", stby && !hfrtall_alt_ok() ? "turn HFR off and on in Canon's menu" : "");
         return;
     }
@@ -328,5 +334,7 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
     if (!lvok || !idle || (m != 7 && m != 8)) { ht_stable_ticks = 0; snprintf(ht_state, sizeof(ht_state), "waiting for FHD movie / HFR standby"); return; }
     if (m == 8 && HT_SLOT() != 0) { snprintf(ht_state, sizeof(ht_state), "NTSC 119.88 only (PAL: no)"); return; }
     if (++ht_stable_ticks < 4) return;  /* ~1 s steady */
-    if (!ht_apply(want)) ht_failed_sel = want;
+    if (get_ms_clock() - ht_fail_t < 2000) return;
+    if (ht_apply(want)) ht_fail_n = 0;
+    else { ht_fail_t = get_ms_clock(); if (++ht_fail_n >= 3) { ht_failed_sel = want; ht_fail_n = 0; } }
 }

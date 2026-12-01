@@ -187,6 +187,10 @@ static void rr1_func(void *unused)
             rmp_on1 = 1;
         }
         uint32_t a = rr1_probe_addr;
+        /* v5.48: drop cpu1's own (possibly stale) copy of the probed line first. cpu0's romremap_flush only cleans to
+         * RAM; cpu1's L1 may still hold the line from an earlier read (v5.45/v5.47: record 7 read back old on cpu1
+         * while record 3, another line, was new). Invalidate only: cpu1 never writes the remapped ROM pages. */
+        if (a) { __asm__ volatile("mcr p15, 0, %0, c7, c6, 1" :: "r"(a & ~0x1Fu) : "memory"); __asm__ volatile("dsb" ::: "memory"); }
         rr1_val = a ? *(volatile uint32_t *)a : 0;
         __sync_synchronize();
         rr1_ans = s;
