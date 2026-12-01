@@ -30,22 +30,17 @@ static const uint32_t rmp_pages[RR_NPAGES] = { 0xE0F16000, 0xE0B40000, 0xE0B4100
 #ifdef RR_P2
                                                , 0xE06C2000      /* v5.36 research: FUN_e06c2842 (m_SensorMode -> DAF flag), new 1 MB section 0xE0600000 */
 #endif
+                                               /* v5.49 taller HFR: SAP driver code (SapHivshd / SapRshd / SapOrbben, section 0xE0800000)
+                                                * and the Warp size code (0xE06E2000) carry SAP mode 3 heights as immediates */
+                                               , 0xE08F3000, 0xE08F4000, 0xE06E2000
 };
-static const uint32_t rmp_sections[] = { 0xE0F00000, 0xE0B00000, 0xE1200000, 0xE1100000
-#ifdef RR_P2
-                                         , 0xE0600000
-#endif
-};
+static const uint32_t rmp_sections[] = { 0xE0F00000, 0xE0B00000, 0xE1200000, 0xE1100000, 0xE0600000, 0xE0800000 };
 static const uint32_t rmp_supers[] = { 0xE0000000, 0xE1000000 };
-#ifdef RR_P2
-#define RR_NSECT    5
-#else
-#define RR_NSECT    4
-#endif
+#define RR_NSECT    6                   /* v5.49: 0xE0600000 always (Warp page), + 0xE0800000 (SAP drivers) */
 #define RR_NSUPER   2
 #define RR_L1_SIZE  0x4900              /* Canon L1 (0x4000) + core L2s for 0-1 MB + core L1s for 0-32 MB */
 #define RR_L2_OFF   0x4C00              /* RR_NSECT x 1 KB L2 tables (4 KB: ends at 0x5C00 < RR_PAGE_OFF) */
-#define RR_PAGE_OFF 0x6000              /* RR_NPAGES x 4 KB RAM pages */
+#define RR_PAGE_OFF 0x7000              /* RR_NPAGES x 4 KB RAM pages (v5.49: 0x6000 -> 0x7000, 6 L2 tables end at 0x6400) */
 #define RR_SPAN     (RR_PAGE_OFF + RR_NPAGES * 0x1000)
 #define RR_ALLOC    (RR_SPAN + 0x4000)  /* slack for the 16 KB L1 alignment: a full 0x4000 (silenttest v3.15) */
 
@@ -191,6 +186,8 @@ static void rr1_func(void *unused)
          * RAM; cpu1's L1 may still hold the line from an earlier read (v5.45/v5.47: record 7 read back old on cpu1
          * while record 3, another line, was new). Invalidate only: cpu1 never writes the remapped ROM pages. */
         if (a) { __asm__ volatile("mcr p15, 0, %0, c7, c6, 1" :: "r"(a & ~0x1Fu) : "memory"); __asm__ volatile("dsb" ::: "memory"); }
+        /* v5.49: code pages are patched too: drop cpu1's I-cache and branch predictor every call (cheap) */
+        __asm__ volatile("mcr p15, 0, %0, c7, c5, 0\n\tmcr p15, 0, %0, c7, c5, 6\n\tdsb\n\tisb" :: "r"(0) : "memory");
         rr1_val = a ? *(volatile uint32_t *)a : 0;
         __sync_synchronize();
         rr1_ans = s;

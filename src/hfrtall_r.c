@@ -178,6 +178,95 @@ int hfrtall_vd(void) { return ht_applied ? ht_vd[ht_applied - 3] : 463; }
 int hfrtall_33(void) { return ht_applied == 3 || ht_applied == 4 || ht_applied >= 6; }
 const char *hfrtall_state(void) { return ht_state; }
 
+
+/* v5.49 desk (hfr-desk.md 6g): Canon's SAP drivers and the Warp parameters hard-code SAP mode 3 (HFR REC) sizes as
+ * ROM code immediates (switch on the SAP / captain mode), not from the MEM1 record. 4K's cases don't carry a height
+ * (SapHivshd +0xc = 0 for 1:1 modes, Rshd factor 1), which is why taller 4K never needed them. Patched in the ROM remap
+ * (pages 0xE08F3000 / 0xE08F4000 / 0xE06E2000), I-caches of both cores invalidated, only for sets with a taller MEM1. */
+enum { HC_MOVW, HC_MOVS, HC_BYTE };
+struct ht_c { uint32_t a; uint8_t kind, rd; uint32_t old; };    /* MOVW/MOV.W old = hw1 | hw2 << 16 */
+static const struct ht_c ht_c[] = {
+    { 0xE08F3A42, HC_MOVW, 0,  0x6024F240 },   /* SapHivshd case 3: +0xc = 2h (0x624) */
+    { 0xE08F3A3C, HC_MOVS, 0,  0x2038 },       /* SapHivshd case 3: +0x14 v-grid = roundup4(ceil(h/16) + 4) (56) */
+    { 0xE08F4CDA, HC_MOVW, 1,  0x713EF44F },   /* SapOrbben case 3: OB end line h - 26 (mov.w #760 -> movw) */
+    { 0xE08F4815, HC_BYTE, 0,  0x04 },         /* SapRshd tbb case 3 -> case 2 (FHD's 3/3 factors; Canon's 3/5) */
+    { 0xE06E2238, HC_MOVW, 0,  0x3012F240 },   /* Warp CaptainNavigatorParam case 4: 786 -> h */
+    { 0xE06E239C, HC_MOVW, 11, 0x3B12F240 },   /* Warp (same file): 786 -> h */
+    { 0xE06E26FC, HC_MOVW, 0,  0x3012F240 },   /* Warp size getter case 4 */
+    { 0xE06E2758, HC_MOVW, 0,  0x3012F240 },   /* Warp size getter case 4 */
+};
+#define HT_NC (sizeof(ht_c) / sizeof(ht_c[0]))
+static int ht_code_on;
+static uint32_t ht_c_val(unsigned i, uint32_t h)
+{
+    switch (i)
+    {
+        case 0: return 2 * h;
+        case 1: { uint32_t g = (h + 15) / 16 + 4; return (g + 3) & ~3u; }
+        case 2: return h - 26;
+        case 3: return 0x0a;
+        default: return h;
+    }
+}
+static uint32_t ht_c_enc(unsigned i, uint32_t v)
+{
+    if (ht_c[i].kind == HC_MOVW)
+        return (0xF240u | (((v >> 11) & 1) << 10) | ((v >> 12) & 0xF)) | ((((v >> 8) & 7) << 12 | (uint32_t)ht_c[i].rd << 8 | (v & 0xFF)) << 16);
+    if (ht_c[i].kind == HC_MOVS) return 0x2000u | (v & 0xFF);
+    return v & 0xFF;
+}
+static uint32_t ht_c_rd(unsigned i)
+{
+    uint8_t *r = romremap_ram(ht_c[i].a);
+    if (!r) return 0xDEADBEEF;
+    if (ht_c[i].kind == HC_MOVW) return *(uint16_t *)r | (uint32_t)*(uint16_t *)(r + 2) << 16;
+    if (ht_c[i].kind == HC_MOVS) return *(uint16_t *)r;
+    return *r;
+}
+static void ht_c_wr(unsigned i, uint32_t w)
+{
+    uint8_t *r = romremap_ram(ht_c[i].a);
+    if (!r) return;
+    if (ht_c[i].kind == HC_MOVW) { *(uint16_t *)r = w; *(uint16_t *)(r + 2) = w >> 16; romremap_flush(r, 4); }
+    else if (ht_c[i].kind == HC_MOVS) { *(uint16_t *)r = w; romremap_flush(r, 2); }
+    else { *r = w; romremap_flush(r, 1); }
+}
+static void ht_code_sync(void)          /* new instructions visible to both cores (cpu1: the probe runs ICIALLU) */
+{
+    _sync_caches();
+    int c = -1, n = 0; uint32_t v = 0;
+    romremap_cpu1(0, &c, &v, &n);
+}
+static int ht_code_check(void)
+{
+    int bad = 0;
+    for (unsigned i = 0; i < HT_NC; i++)
+    {
+        uint32_t ram = ht_c_rd(i), rom = ht_c[i].kind == HC_MOVW ? (*(volatile uint16_t *)ht_c[i].a | (uint32_t)*(volatile uint16_t *)(ht_c[i].a + 2) << 16) :
+                       ht_c[i].kind == HC_MOVS ? *(volatile uint16_t *)ht_c[i].a : *(volatile uint8_t *)ht_c[i].a;
+        if (ram != ht_c[i].old || rom != ht_c[i].old) { bad++; ht_log("  code %08x: RAM %x view %x, want %x\n", (int)ht_c[i].a, (int)ram, (int)rom, (int)ht_c[i].old); }
+    }
+    return bad;
+}
+static void ht_code_apply(uint32_t h)
+{
+    for (unsigned i = 0; i < HT_NC; i++) ht_c_wr(i, ht_c_enc(i, ht_c_val(i, h)));
+    ht_code_sync();
+    ht_code_on = 1;
+    int c = -1, n = 0; uint32_t v = 0;
+    int r = romremap_cpu1(0xE08F3A44, &c, &v, &n);
+    ht_log("  code: %d patches (2h %d, grid %d, OB end %d, Rshd 3/3, Warp h %d); cpu1 sees Hivshd hw2 %x (want %x, rc %x)\n",
+           (int)HT_NC, (int)ht_c_val(0, h), (int)ht_c_val(1, h), (int)ht_c_val(2, h), (int)h, (int)(v & 0xFFFF),
+           (int)(ht_c_enc(0, ht_c_val(0, h)) >> 16), r);
+}
+static void ht_code_restore(void)
+{
+    if (!ht_code_on) return;
+    for (unsigned i = 0; i < HT_NC; i++) ht_c_wr(i, ht_c[i].old);
+    ht_code_sync();
+    ht_code_on = 0;
+}
+
 static int ht_cpu1_probe(uint32_t want)
 {
     int c1 = -1, calls = 0, c7 = -1, n7 = 0; uint32_t v1 = 0, v7 = 0;
@@ -192,7 +281,7 @@ static int ht_cpu1_probe(uint32_t want)
 static int ht_apply(int sel)
 {
     int col = sel - 3;
-    ht_log("t=%d v5.48 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
+    ht_log("t=%d v5.49 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
            ht_rows[col], ht_vd[col], (int)HT_SMODE(), (int)HT_SLOT(), (int)MEM(HT_PATH + 0x1c), (int)MEM(HT_PATH + 0x24));
     uint32_t sd = MEM(HT_SDPTR);
     ht_base = sd - (HT_SDROM - HT_FROM);
@@ -215,17 +304,18 @@ static int ht_apply(int sel)
         { bad++; ht_log("  MEM1 record 3: %s (remap rc %d, %s)\n", ht_rec ? "unexpected" : "not mapped", rc, romremap_stage()); }
         if (!ht_rec7 || ht_rec7[0] != 2304 || ht_rec7[1] != 922 || ht_rec7[2] != 2304 || ht_rec7[3] != 786)
         { bad++; ht_log("  MEM1 record 7: %s\n", ht_rec7 ? "unexpected" : "not mapped"); }
+        if (!rc) bad += ht_code_check();
     }
     if (bad) { snprintf(ht_state, sizeof(ht_state), "%d values unexpected: not applied", bad); return 0; }
     if (need_rec && !ht_cpu1_probe(786)) { snprintf(ht_state, sizeof(ht_state), "cpu1 remap failed: not applied"); return 0; }
     for (unsigned i = 0; i < HT_NW; i++) if (ht_new(i, col) != ht_w[i].old) ht_wr(i, ht_new(i, col));
-    if (need_rec) ht_recs(ht_rows[col]);
+    if (need_rec) { ht_recs(ht_rows[col]); ht_code_apply(ht_rows[col]); }
     int chk = 0;
     for (unsigned i = 0; i < HT_NW; i++) if (ht_rd(i) != ht_new(i, col)) chk++;
     if (chk || (need_rec && !ht_cpu1_probe(ht_rows[col])))
     {
         for (unsigned i = 0; i < HT_NW; i++) ht_wr(i, ht_w[i].old);
-        if (need_rec) ht_recs(786);
+        if (need_rec) { ht_recs(786); ht_code_restore(); }
         ht_log("  read-back failed (%d words): restored\n", chk);
         snprintf(ht_state, sizeof(ht_state), "read-back failed: restored");
         return 0;
@@ -242,6 +332,7 @@ static void ht_restore(const char *why)
     int col = ht_applied - 3;
     for (unsigned i = 0; i < HT_NW; i++) ht_wr(i, ht_w[i].old);
     if (ht_rows[col] != 786 && ht_rec && ht_rec7) ht_recs(786);
+    ht_code_restore();
     ht_log("t=%d HFR tall: Canon's values restored (%s), mode %d\n", get_ms_clock(), why, (int)HT_SMODE());
     ht_applied = 0;
     ht_state[0] = 0;
@@ -310,7 +401,13 @@ int hfrtall_alt_ok(void)
  * lvok = movie LV in FHD (mode 7) or HFR standby (mode 8) */
 void hfrtall_tick(int sel, int ok, int idle, int lvok)
 {
-    int want = ok && sel >= 3 && sel <= 9 ? sel : 0;
+    /* v5.49 boot safety: nothing is applied until the setting has been changed in this power-on (a saved taller set
+     * that froze the body would otherwise re-apply at every boot) */
+    static int last_sel = -1, session_ok;
+    if (last_sel < 0) last_sel = sel;
+    else if (sel != last_sel) { session_ok = 1; last_sel = sel; }
+    int want = ok && session_ok && sel >= 3 && sel <= 9 ? sel : 0;
+    if (!session_ok && ok && sel >= 3 && sel <= 9) { snprintf(ht_state, sizeof(ht_state), "select it again (boot safety)"); return; }
     uint32_t m = HT_SMODE();
     if (ht_applied && ht_applied != want && idle && m != 9) ht_restore(want ? "setting changed" : "setting off / raw off");
     /* PAL (slot 1 standby -> slot 11 REC) would send the 3x3 k2 words and the taller record with slot 11's 786-row

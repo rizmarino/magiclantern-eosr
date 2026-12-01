@@ -6,9 +6,9 @@
 #include <stddef.h>
 
 #ifdef RR_P2
-#define RR_NPAGES 10            /* v5.36 research (R_TESTS): + page 0xE06C2000 (FUN_e06c2842, ImageSequence DAF flag) */
+#define RR_NPAGES 13            /* v5.36 research (R_TESTS): + page 0xE06C2000 (FUN_e06c2842, ImageSequence DAF flag); v5.49 + 3 code pages */
 #else
-#define RR_NPAGES 9
+#define RR_NPAGES 12            /* v5.49: + 0xE08F3000, 0xE08F4000, 0xE06E2000 (taller HFR code immediates) */
 #endif
 
 int romremap_init(void);                    /* 0, or a negative step number (sticky for this power-on) */
