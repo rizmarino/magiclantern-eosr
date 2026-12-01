@@ -1,4 +1,4 @@
-/* R: taller HFR readout (EOS R 1.8.0, v5.43; v5.44 record 7 alt + set before HFR standby is built). Movie > RAW video (R) > HFR rows, choices 3 / 4 / 5.
+/* R: taller HFR readout (EOS R 1.8.0, v5.43; v5.44 record 7 alt + set before HFR standby is built; v5.45 sensor VD 0x50/0x7f/0x80 + 0x2c). Movie > RAW video (R) > HFR rows, choices 3 / 4 / 5.
  *
  * Desk (~/ml/ghidra/notes/hfr-desk.md 6f): Canon's HFR REC (m_SensorMode 9, SensorDrive mode 6 slot 10, 18.0 us line, no
  * dual-pixel AF) reads 2304x786. With FHD's 3x3 row pattern (v5.42, camera-proven) the same readout can cover FHD's
@@ -64,6 +64,30 @@ static const struct ht_w ht_w[] = {
     { 0xE1C62F10, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62F14, 4, 0x08471A40, { K, 0x08421A40, K } },
     { 0xE1C62FBC, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C62FC0, 4, 0x08471A40, { K, 0x08421A40, K } },
     { 0xE1C63068, 4, 0x00D11A00, { 0x011A1A00, 0x00D41A00, K } }, { 0xE1C6306C, 4, 0x08471A40, { K, 0x08421A40, K } },
+    /* v5.45: sensor frame length (VD-type, list values only in HFR: Canon writes no runtime 0x50/0x7f/0x80 there, CMOS log
+     * v5.41) and 0x2c (= ROD in every mode). v5.44 froze at 1106 rows: ROD 556 > sensor frame 0x50 = 462 lines. */
+    { 0xE1C61AA8, 4, 0x0B00018C, { 0x0B00022C, 0x0B000288, K } },   /* k2 w2 0x2c = ROD */
+    { 0xE1C61ACC, 4, 0x140001CE, { 0x1400026E, 0x140002CA, 0x1400026E } },   /* k2 w11 0x50 = VD - 1 */
+    { 0xE1C61B30, 4, 0x1FC101CB, { 0x1FC1026B, 0x1FC102C7, 0x1FC1026B } },   /* k2 w36 0x7f = 0x10000 | VD - 4 */
+    { 0xE1C61B34, 4, 0x200101CB, { 0x2001026B, 0x200102C7, 0x2001026B } },   /* k2 w37 0x80 */
+    { 0xE1C62B00, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 0 w28 0x50 */
+    { 0xE1C62B04, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 0 w29 0x80 */
+    { 0xE1C62BAC, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 1 w28 0x50 */
+    { 0xE1C62BB0, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 1 w29 0x80 */
+    { 0xE1C62C58, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 2 w28 0x50 */
+    { 0xE1C62C5C, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 2 w29 0x80 */
+    { 0xE1C62D04, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 3 w28 0x50 */
+    { 0xE1C62D08, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 3 w29 0x80 */
+    { 0xE1C62DB0, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 4 w28 0x50 */
+    { 0xE1C62DB4, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 4 w29 0x80 */
+    { 0xE1C62E5C, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 5 w28 0x50 */
+    { 0xE1C62E60, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 5 w29 0x80 */
+    { 0xE1C62F08, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 6 w28 0x50 */
+    { 0xE1C62F0C, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 6 w29 0x80 */
+    { 0xE1C62FB4, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 7 w28 0x50 */
+    { 0xE1C62FB8, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 7 w29 0x80 */
+    { 0xE1C63060, 4, 0x01CE1400, { 0x026E1400, 0x02CA1400, 0x026E1400 } },   /* per-gain 8 w28 0x50 */
+    { 0xE1C63064, 4, 0x01CB2001, { 0x026B2001, 0x02C72001, 0x026B2001 } },   /* per-gain 8 w29 0x80 */
     /* engine init values (FROM {reg, value} lists) */
     { 0xE1C67EF4, 4, 0x031308FC, { 0x045308FC, 0x050B08FC, K } },   /* 0xD0411214 {h+1, w-4} */
     { 0xE1C67F04, 4, 0x031308FC, { 0x045308FC, 0x050B08FC, K } },   /* 0xD041121C */
@@ -149,7 +173,7 @@ static int ht_cpu1_probe(uint32_t want)
 static int ht_apply(int sel)
 {
     int col = sel - 3;
-    ht_log("t=%d v5.43 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
+    ht_log("t=%d v5.45 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
            ht_rows[col], ht_vd[col], (int)HT_SMODE(), (int)HT_SLOT(), (int)MEM(HT_PATH + 0x1c), (int)MEM(HT_PATH + 0x24));
     uint32_t sd = MEM(HT_SDPTR);
     ht_base = sd - (HT_SDROM - HT_FROM);
