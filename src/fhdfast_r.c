@@ -87,6 +87,7 @@ static const struct f2_w f2_tab[] = {
 static volatile int f2_state;           /* 0 idle, 1 armed (wait magnify), 2 applied (wait magnify out), 3 held (fast), 4 ending (wait magnify),
                                          * 5 restored (wait magnify out) */
 static volatile int f2_req_end, f2_alive, f2_daf_on, f2_applied;
+static int f2_stage = 0;   /* v5.37 bisect: 0 control (remap + magnify detour, nothing written), 1 AF flag only, 2 full (as v5.36) */
 static char f2_result[48];
 static uint32_t f2_base;
 
@@ -184,9 +185,8 @@ static int f2_check(void)
 
 static void f2_restore(void)
 {
-    if (!f2_applied) return;
-    for (int i = F2_N - 1; i >= 0; i--) f2_set(i, f2_tab[i].old);
-    f2_set_hd(1210);
+    if (!f2_applied && !f2_daf_on) return;
+    if (f2_applied) { for (int i = F2_N - 1; i >= 0; i--) f2_set(i, f2_tab[i].old); f2_set_hd(1210); }
     if (f2_daf_on) { if (f2_flagfn(0)) f2_log("  F1 restore: cpu1 check failed (value written anyway)\n"); f2_daf_on = 0; }
     f2_applied = 0;
     f2_log("  restored: HD %d, TG %x, 0x6c %x\n", (int)f2_get_hd(), (int)MEM(f2_base + (0xE1C67184 - F2_FROM)), (int)MEM(f2_base + (0xE1C61758 - F2_FROM)));
@@ -194,9 +194,12 @@ static void f2_restore(void)
 
 static int f2_apply(void)
 {
+    f2_log("  apply stage %d: about to write\n", f2_stage);
+    if (f2_stage == 0) { f2_log("  stage 0: nothing written (control)\n"); return 0; }
     /* F1 first: if cpu1 can't see it, nothing else is written */
     if (f2_flagfn(1)) { f2_flagfn(0); f2_log("  F1 failed: nothing applied\n"); return -1; }
     f2_daf_on = 1;
+    if (f2_stage == 1) { f2_log("  stage 1: flag fn only written\n"); return 0; }
     f2_applied = 1;
     for (int i = 0; i < F2_N; i++) f2_set(i, f2_tab[i].nw);
     f2_set_hd(900);
@@ -208,8 +211,8 @@ static int f2_apply(void)
 
 static void f2_task(void *unused)
 {
-    uint32_t t0 = get_ms_clock(), tstop = 0;
-    f2_log("=== FHD fast fps (P2) v5.36 at %d ms\n", (int)t0);
+    uint32_t t0 = get_ms_clock(), tstop = 0, lastm = 7;
+    f2_log("=== FHD fast fps (P2) v5.37 stage %d at %d ms\n", f2_stage, (int)t0);
     f2_result[0] = 0;
     for (int k = 0; k < 100 && gui_menu_shown(); k++) msleep(100);
     if (gui_menu_shown() || !lv) { snprintf(f2_result, sizeof(f2_result), "menu open or no LV"); goto out; }
@@ -223,6 +226,8 @@ static void f2_task(void *unused)
     while (1)
     {
         uint32_t m = f2_mode();
+        if (m != lastm && f2_state >= 2) { f2_log("  mode %d -> %d at +%d ms (state %d, slot %d, HD %d, flag %d)\n", (int)lastm, (int)m, (int)(get_ms_clock() - t0), (int)f2_state, (int)MEM(F2_SDRV + 0x70), (int)MEM(F2_SDRV + 0x78), (int)MEM(F2_FLAG)); }
+        lastm = m;
         if (RECORDING && f2_state != 1) { f2_log("  RECORDING started: ending\n"); f2_req_end = 1; }
         if (f2_state == 1)
         {
@@ -306,6 +311,13 @@ static MENU_UPDATE_FUNC(f2_update)
 }
 
 static struct menu_entry f2_menu[] = {
+    {
+        .name   = "FHD fast: stage",
+        .priv   = &f2_stage,
+        .max    = 2,
+        .choices = CHOICES("0 control", "1 AF off only", "2 full"),
+        .help   = "Bisect: 0 nothing written, 1 only the AF flag patch, 2 everything (HD 900 line set).",
+    },
     {
         .name   = "FHD fast fps (P2 test)",
         .select = f2_select,
