@@ -39,6 +39,9 @@
 #include "gui-common.h"
 #include "property.h"   /* LVMS_ENABLE_MOVIE (crop marker) */
 #include "zebra.h"      /* get_global_draw (crop marker) */
+#ifndef RT_HOST
+#include "romremap_r.h"  /* v5.42 romremap_flush (HFR rows words) */
+#endif
 
 #ifndef RT_HOST
 static void *(*const ErscCreateLockEntry)(uint32_t *ids, int n) = (void *)0xE054761F;
@@ -199,7 +202,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.34"                  /* build of the recorder, printed in the run / clip lines (v5.34: HFR product defaults) */
+#define RT_VER "v5.42"                  /* build of the recorder, printed in the run / clip lines (v5.42: HFR rows 3x3) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -252,6 +255,83 @@ static void rr_hfr_bc(const char *fmt, ...)
     va_end(ap);
     FILE *f = FIO_CreateFileOrAppend("ML/LOGS/HFRREC.TXT");
     if (f) { FIO_WriteFile(f, b, MIN(n, (int)sizeof(b) - 1)); FIO_CloseFile(f); }
+}
+
+/* ---- v5.42 HFR rows: Canon's 3-of-5 or FHD's 3x3 row pattern in Canon's HFR readout ----
+ * Desk H1c + camera v5.41 (~/ml/ghidra/notes/hfr-desk.md 6d/6e): sensor regs 0x64/0x65 of the HFR full list k2 are the
+ * vertical row pattern. Canon sends k2 from this RAM copy at the 8 -> 9 switch (LV_MdChg2A, sensor stopped); with FHD's
+ * values (3x3) the HFR readout bins every 3 rows like FHD and the 2304x786 frame has square pixels (3x3 both ways),
+ * covering ~6912 x 2358 sensor px = ~2.9:1 instead of Canon's 16:9 3x5 (camera 2026-12-01: P1 / P1b stretched picture).
+ * Top: window start unchanged (camera-proven state, upper ~62% of the HFR view). Centred: window start reg 0x68 moved
+ * 0xd1 -> 0x248 [calc: (1910 - 786 x 1.474) / 2 units] in k2 AND in the nine per-gain lists Canon DMAs every HFR frame
+ * (else the next frame puts 0xd1 back); not camera-run yet. Words go in at the REC press in HFR standby (k2 and the
+ * per-gain lists are only used in mode 9), are checked against Canon's values first (refused on any mismatch) and are
+ * restored once Canon has left mode 9 (never during Canon's REC: the per-gain lists are sent every frame). RAM only;
+ * a power cycle restores them too. Canon's own HFR clip and screen look vertically squeezed-up (stretched) meanwhile. */
+static CONFIG_INT("r.rawrec.hfr33", rr_hfr33, 0);   /* Movie > RAW video (R) > HFR rows: 0 Canon 3 of 5, 1 3x3 top, 2 3x3 centred */
+struct rr_h33w { uint32_t ram, old, top, ctr; };
+static const struct rr_h33w rr_h33w[] = {
+    { 0x415012F4, 0x19201244, 0x19201242, 0x19201242 },   /* k2 w21 reg 0x64 row pattern (ROM 0xE1C61AF4) */
+    { 0x415012F8, 0x19503500, 0x19502301, 0x19502301 },   /* k2 w22 reg 0x65 row pattern */
+    { 0x41501300, 0x1A0000D1, 0x1A0000D1, 0x1A000248 },   /* k2 w24 reg 0x68 window start */
+    { 0x41502308, 0x00D11A00, 0x00D11A00, 0x02481A00 },   /* per-gain list 0..8 w30 reg 0x68, halfword-swapped (DMA form) */
+    { 0x415023B4, 0x00D11A00, 0x00D11A00, 0x02481A00 },
+    { 0x41502460, 0x00D11A00, 0x00D11A00, 0x02481A00 },
+    { 0x4150250C, 0x00D11A00, 0x00D11A00, 0x02481A00 },
+    { 0x415025B8, 0x00D11A00, 0x00D11A00, 0x02481A00 },
+    { 0x41502664, 0x00D11A00, 0x00D11A00, 0x02481A00 },
+    { 0x41502710, 0x00D11A00, 0x00D11A00, 0x02481A00 },
+    { 0x415027BC, 0x00D11A00, 0x00D11A00, 0x02481A00 },
+    { 0x41502868, 0x00D11A00, 0x00D11A00, 0x02481A00 },
+};
+static volatile int rr_h33_on;          /* words currently patched: 1 top, 2 centred */
+static volatile int rr_h33_res;         /* result of the last apply (words written, -1 refused) */
+static int c_h33;                       /* this clip's rows setting (0 Canon 3x5, 1/2 3x3) */
+#ifndef RT_HOST
+static uint32_t rr_h33_rd(int i) { return MEM(rr_h33w[i].ram); }
+static void rr_h33_wr(int i, uint32_t v)
+{
+    uint32_t *c = (uint32_t *)(rr_h33w[i].ram & ~0x40000000u);   /* cached alias, then clean: cached and uncached readers agree */
+    *c = v;
+    romremap_flush(c, 4);
+    if (MEM(rr_h33w[i].ram) != v) MEM(rr_h33w[i].ram) = v;
+}
+#else
+static uint32_t rr_h33_fake[COUNT(rr_h33w)];
+static int rr_h33_fake_init;
+static uint32_t rr_h33_rd(int i)
+{
+    if (!rr_h33_fake_init) { for (int k = 0; k < COUNT(rr_h33w); k++) rr_h33_fake[k] = rr_h33w[k].old; rr_h33_fake_init = 1; }
+    return rr_h33_fake[i];
+}
+static void rr_h33_wr(int i, uint32_t v) { rr_h33_rd(i); rr_h33_fake[i] = v; }
+#endif
+static uint32_t rr_h33_new(int i, int sel) { return sel == 2 ? rr_h33w[i].ctr : sel == 1 ? rr_h33w[i].top : rr_h33w[i].old; }
+/* key handler, HFR standby (mode 8): returns words written, or -1 (Canon's values not as expected: nothing written) */
+static int rr_h33_apply(int sel)
+{
+    if (sel < 1 || sel > 2 || rr_h33_on || RR_SMODE() == 9) return 0;
+    for (int i = 0; i < COUNT(rr_h33w); i++)
+        if (rr_h33_rd(i) != rr_h33w[i].old) return -1;
+    int n = 0;
+    for (int i = 0; i < COUNT(rr_h33w); i++)
+        if (rr_h33_new(i, sel) != rr_h33w[i].old) { rr_h33_wr(i, rr_h33_new(i, sel)); n++; }
+    for (int i = 0; i < COUNT(rr_h33w); i++)
+        if (rr_h33_rd(i) != rr_h33_new(i, sel))
+        {
+            for (int k = 0; k < COUNT(rr_h33w); k++) rr_h33_wr(k, rr_h33w[k].old);
+            return -1;
+        }
+    rr_h33_on = sel;
+    return n;
+}
+/* Canon's values back; only outside mode 9 (the per-gain lists are sent every HFR frame) */
+static int rr_h33_restore(void)
+{
+    if (!rr_h33_on || RR_SMODE() == 9) return 0;
+    for (int i = 0; i < COUNT(rr_h33w); i++) rr_h33_wr(i, rr_h33w[i].old);
+    rr_h33_on = 0;
+    return 1;
 }
 
 /* ---- log ---- */
@@ -1029,7 +1109,8 @@ static void rt_mlv_build_hdr(int file_num, uint32_t vframes)
         r16[0] = 6720; r16[1] = 4480; r16[2] = 100; r16[3] = 0;  /* sensor resolution, crop factor x100, reserved */
         uint8_t *r8 = p + 24;
         r8[0] = 3; r8[1] = 0;                                    /* columns: 3 (binning vs skipping unknown) */
-        r8[2] = 1; r8[3] = 4;                                    /* rows: 1 read of 5 (readout record {3, 5, ..}) */
+        if (c_h33) { r8[2] = 3; r8[3] = 0; }                     /* v5.42 HFR rows 3x3: rows binned in threes like FHD (square px) */
+        else { r8[2] = 1; r8[3] = 4; }                           /* rows: 1 read of 5 (readout record {3, 5, ..}) */
         int16_t *o16 = (int16_t *)(p + 28); o16[0] = -32768; o16[1] = -32768;   /* offset unknown */
         p += 32; rawc = 32;
     }
@@ -3089,11 +3170,14 @@ static void rt_task(void *unused)
     if (c_hfr)                          /* v5.29: a line only this build prints */
     {
         rt_printf("v5.29 HFR: REC went to Canon; armed in standby: mode %d slot %d HD %d, Mem1Path +1c %d alt %dx%d +28 %d; "
-                  "%s, source %d, %d-bit%s%s\n", RR_SMODE(), RR_SLOT(), RR_HD(), MEM(RT_PATH + 0x1c), MEM(RT_PATH + 0x20),
+                  "%s, source %d, %d-bit%s%s; v5.42 rows %s%s\n", RR_SMODE(), RR_SLOT(), RR_HD(), MEM(RT_PATH + 0x1c), MEM(RT_PATH + 0x20),
                   MEM(RT_PATH + 0x24), MEM(RT_PATH + 0x28), c_crx ? "lossless" : "uncompressed", c_crxd, c_bpp,
-                  rr_crx_src == 2 ? " (verify off in HFR)" : "", rr_audio ? ", no audio (Canon HFR has no sound)" : "");
-        rr_hfr_bc("t=%d " RT_VER " HFR armed: mode %d slot %d HD %d +1c %d +28 %d, %d-bit, source %d\n", get_ms_clock(),
-                  RR_SMODE(), RR_SLOT(), RR_HD(), MEM(RT_PATH + 0x1c), MEM(RT_PATH + 0x28), c_bpp, c_crxd);
+                  rr_crx_src == 2 ? " (verify off in HFR)" : "", rr_audio ? ", no audio (Canon HFR has no sound)" : "",
+                  rr_hfr33 == 2 ? "3x3 centred" : rr_hfr33 ? "3x3 top" : "Canon 3 of 5",
+                  rr_h33_res < 0 ? " REFUSED (Canon's words not as expected): Canon's 3x5" : rr_h33_on ? " (words patched)" : "");
+        c_h33 = rr_h33_on;              /* v5.42 HFR rows: setting, applied (1 top / 2 centred), words written (-1 refused) */
+        rr_hfr_bc("t=%d " RT_VER " HFR armed: mode %d slot %d HD %d +1c %d +28 %d, %d-bit, source %d, rows %d/%d/%d\n", get_ms_clock(),
+                  RR_SMODE(), RR_SLOT(), RR_HD(), MEM(RT_PATH + 0x1c), MEM(RT_PATH + 0x28), c_bpp, c_crxd, rr_hfr33, rr_h33_on, rr_h33_res);
         if (!c_crx || !c_crxd)
         {
             rt_printf("v5.29 HFR: needs Compression = Lossless and Lossless source = Direct (raw at 100-120 fps is 216-362 MiB/s)\n");
@@ -3851,6 +3935,7 @@ static void rr_task(void *unused)
     rt_last[0] = 0;
     rt_task(0);                         /* synchronous; clears rt_busy */
     rr_active = 0; rr_stop = 0;
+    if (rr_h33_on && rr_h33_restore()) rr_hfr_bc("t=%d HFR rows: Canon's 3x5 words restored at the clip end\n", get_ms_clock());
     rr_hfr_req = 0;                     /* v5.29 */
 }
 
@@ -3871,6 +3956,8 @@ static void rr_status_task(void *unused)
     {
         msleep(250);
         tall4k_tick();                     /* v4.81: Taller 4K mode watcher (no task of its own: DryOS task limit) */
+        if (rr_h33_on && !rr_active && !rr_hfr_req && rr_h33_restore())   /* v5.42: Canon was still in mode 9 at the clip end */
+            rr_hfr_bc("t=%d HFR rows: Canon's 3x5 words restored after Canon left mode 9\n", get_ms_clock());
         if (++tick % 4 == 0 && !rr_active && !rt_osd_run && !rt_busy && (rr_diag || sp_mode)) rr_key_flush();   /* no card writes of ours during a recording; v18: key log only with REC diagnostics; v20: or silent pictures on */
         int on = rr_active || rt_osd_run || sp_active;
         if (!on) { x_ms_last = 0; x_rate = 0; }       /* v4.26 */
@@ -4140,6 +4227,7 @@ int handle_rawrec_keys(struct event *event)
             else if (hfr == 1 && !rt_busy)
             {
                 rt_busy = 1; rr_hfr_req = 1;
+                rr_h33_res = rr_hfr33 ? rr_h33_apply(rr_hfr33) : 0;   /* v5.42: before Canon sees the press (its 8 -> 9 rebuild sends k2) */
                 task_create("rr_task", 0x1e, 0x2000, rr_task, 0);
             }
         }
@@ -4363,6 +4451,12 @@ static MENU_UPDATE_FUNC(rr_hfr_update)
     else if (rr_hfr_menu_mode()) MENU_SET_WARNING(MENU_WARN_INFO, "HFR: REC starts Canon 720p + raw");
     else MENU_SET_WARNING(MENU_WARN_INFO, "For Canon movie High Frame Rate: Enable.");
 }
+static MENU_UPDATE_FUNC(rr_h33_update)
+{
+    if (!rr_hfr_on) { MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Needs HFR with Canon REC ON."); return; }
+    if (rr_h33_res < 0) MENU_SET_WARNING(MENU_WARN_ADVICE, "Last REC: Canon's words not as expected, recorded Canon's 3x5.");
+    else if (rr_hfr33) MENU_SET_WARNING(MENU_WARN_INFO, "Applied at each HFR REC press, Canon's words back after the clip.");
+}
 static MENU_UPDATE_FUNC(rr_main_update)
 {
     if (!rr_on) return;
@@ -4585,6 +4679,15 @@ static struct menu_entry rr_menu[] = {
                 .update  = rr_hfr_update,
                 .help    = "Canon HFR (119.88/100 fps): REC starts Canon's 720p clip and records raw 2304x786 too.",
                 .help2   = "Lossless 10-bit, no audio. Raw starts ~3 s after Canon. 100 fps keeps ~99% of frames, 119.88 ~90%.",
+            },
+            {
+                .name    = "HFR rows",
+                .priv    = &rr_hfr33,
+                .max     = 2,
+                .choices = CHOICES("Canon 3 of 5", "3x3 top", "3x3 centred"),
+                .update  = rr_h33_update,
+                .help    = "3x3: rows binned like FHD: square pixels, 2304x786 = 2.9:1 of the sensor (Canon: 16:9, stretched).",
+                .help2   = "Canon's own HFR clip/screen look stretched while it records. Centred: v5.42 test, not camera-checked.",
             },
             {
                 .name    = "Pre-record",
