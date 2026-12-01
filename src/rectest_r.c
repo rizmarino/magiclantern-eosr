@@ -203,7 +203,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.43"                  /* build of the recorder, printed in the run / clip lines (v5.43: taller HFR) */
+#define RT_VER "v5.44"                  /* build of the recorder, printed in the run / clip lines (v5.44: taller HFR, record 7 alt) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -246,7 +246,7 @@ static int rr_hfr_rec_now(void) { return RR_SMODE() == 9 && rr_hfr_slot_ok(RR_SL
 static int rr_hfr_standby_now(void)
 {
     return RR_SMODE() == 8 && RR_SLOT() <= 1 && MEM(0x133CC + 0x28) == 1 && MEM(0x133CC + 0x20) == RR_HFR_W &&
-           (MEM(0x133CC + 0x24) == RR_HFR_H || MEM(0x133CC + 0x24) == RR_HFR_ROWS());   /* v5.43: alt size may follow the taller record */
+           MEM(0x133CC + 0x24) >= RR_HFR_H && MEM(0x133CC + 0x24) <= 1290;   /* v5.43/44: alt rows follow record 7 (786 .. 1290) */
 }
 /* card breadcrumbs for the HFR steps (file closed per line: survives a battery pull) */
 static void rr_hfr_bc(const char *fmt, ...)
@@ -3964,7 +3964,7 @@ static void rr_status_task(void *unused)
         msleep(250);
         tall4k_tick();                     /* v4.81: Taller 4K mode watcher (no task of its own: DryOS task limit) */
         hfrtall_tick(rr_hfr33, rr_on && rr_hfr_on && rr_crx && rr_crx_src, !rr_active && !rr_hfr_req && !rt_busy,
-                     lv && lv_movie_select == LVMS_ENABLE_MOVIE && rr_hfr_standby_now());   /* v5.43: taller HFR set in standby */
+                     lv && lv_movie_select == LVMS_ENABLE_MOVIE);   /* v5.44: set in FHD movie (mode 7) or HFR standby, checks inside */
         if (rr_h33_on && !rr_active && !rr_hfr_req && rr_h33_restore())   /* v5.42: Canon was still in mode 9 at the clip end */
             rr_hfr_bc("t=%d HFR rows: Canon's 3x5 words restored after Canon left mode 9\n", get_ms_clock());
         if (++tick % 4 == 0 && !rr_active && !rt_osd_run && !rt_busy && (rr_diag || sp_mode)) rr_key_flush();   /* no card writes of ours during a recording; v18: key log only with REC diagnostics; v20: or silent pictures on */
@@ -4233,6 +4233,12 @@ int handle_rawrec_keys(struct event *event)
         if (p == RR_KEY_REC_PRESS)
         {
             if (rr_active) rr_stop = 1;     /* Canon stops too; the clip also ends when Canon leaves mode 9 */
+            else if (hfr == 1 && !rt_busy && !hfrtall_alt_ok())
+            {
+                /* v5.44: standby was built for another height than Canon would switch to (v5.43 froze this way) */
+                NotifyBox(4000, "HFR rows: turn HFR off and on in Canon's menu first");
+                return rr_key_log(p, 1);
+            }
             else if (hfr == 1 && !rt_busy)
             {
                 rt_busy = 1; rr_hfr_req = 1;
@@ -4451,7 +4457,7 @@ extern MENU_UPDATE_FUNC(tall4k_view_update);
  * Canon may change live engine state while the ML menu is open (skill rule), the path's config words stay. */
 static int rr_hfr_menu_mode(void)
 {
-    return MEM(RT_PATH + 0x28) == 1 && MEM(RT_PATH + 0x20) == RR_HFR_W && (MEM(RT_PATH + 0x24) == RR_HFR_H || MEM(RT_PATH + 0x24) == RR_HFR_ROWS());
+    return MEM(RT_PATH + 0x28) == 1 && MEM(RT_PATH + 0x20) == RR_HFR_W && MEM(RT_PATH + 0x24) >= RR_HFR_H && MEM(RT_PATH + 0x24) <= 1290;
 }
 static MENU_UPDATE_FUNC(rr_hfr_update)
 {
@@ -4697,7 +4703,7 @@ static struct menu_entry rr_menu[] = {
                 .choices = CHOICES("Canon 3 of 5", "3x3 top", "3x3 centred", "3x3 1080p ~89fps", "3x3 full ~78fps", "timing test"),
                 .update  = rr_h33_update,
                 .help    = "3x3: square px, 2304x786 2.9:1. 1080p: 2304x1106 89.2 fps. Full: 2304x1290 (FHD's frame) 77.7 fps.",
-                .help2   = "1080p/full/timing test (786 rows at 89 fps): v5.43 research, NTSC only, set in HFR standby.",
+                .help2   = "1080p/full/timing: choose in FHD movie (HFR off), then turn HFR on. NTSC only. Research.",
             },
             {
                 .name    = "Pre-record",

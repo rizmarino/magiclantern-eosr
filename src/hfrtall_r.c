@@ -1,4 +1,4 @@
-/* R: taller HFR readout (EOS R 1.8.0, v5.43). Movie > RAW video (R) > HFR rows, choices 3 / 4 / 5.
+/* R: taller HFR readout (EOS R 1.8.0, v5.43; v5.44 record 7 alt + set before HFR standby is built). Movie > RAW video (R) > HFR rows, choices 3 / 4 / 5.
  *
  * Desk (~/ml/ghidra/notes/hfr-desk.md 6f): Canon's HFR REC (m_SensorMode 9, SensorDrive mode 6 slot 10, 18.0 us line, no
  * dual-pixel AF) reads 2304x786. With FHD's 3x3 row pattern (v5.42, camera-proven) the same readout can cover FHD's
@@ -41,6 +41,7 @@
 #define HT_FROM    0xE1C60000u
 #define HT_FROMEND 0xE1C80000u
 #define HT_REC3    0xE0F2E628u          /* MEM1 record 3 (HFR REC): {2304, 786, 0, 0} */
+#define HT_REC7    0xE0F2E668u          /* MEM1 record 7 (HFR standby): {2304, 922, alt 2304, alt 786} (v5.44) */
 #define HT_PATH    0x133CC
 
 enum { HT_N_SET = 3 };                  /* settings 3, 4, 5 -> column 0, 1, 2 */
@@ -93,7 +94,12 @@ static int ht_failed_sel;               /* setting whose apply failed (no retry 
 static int ht_stable_ticks;
 static char ht_state[40];
 static uint32_t ht_base;                /* FROM-blob RAM base (uncached) */
-static uint32_t *ht_rec;                /* MEM1 record 3 in the remap (cached alias) */
+static uint32_t *ht_rec, *ht_rec7;      /* MEM1 records 3 / 7 in the remap (cached alias) */
+static void ht_recs(uint32_t h)         /* record 3 h and record 7 alt h */
+{
+    ht_rec[1] = h; romremap_flush(&ht_rec[1], 4);
+    ht_rec7[3] = h; romremap_flush(&ht_rec7[3], 4);
+}
 
 static void ht_log(const char *fmt, ...)
 {
@@ -131,10 +137,12 @@ const char *hfrtall_state(void) { return ht_state; }
 
 static int ht_cpu1_probe(uint32_t want)
 {
-    int c1 = -1, calls = 0; uint32_t v1 = 0;
+    int c1 = -1, calls = 0, c7 = -1, n7 = 0; uint32_t v1 = 0, v7 = 0;
     int r = romremap_cpu1(HT_REC3 + 4, &c1, &v1, &calls);
-    ht_log("  cpu1 probe: rc %x, cpu %d, calls %d, record h %d (want %d)\n", r, c1, calls, (int)v1, (int)want);
-    return !r && v1 == want;
+    int r7 = romremap_cpu1(HT_REC7 + 12, &c7, &v7, &n7);
+    ht_log("  cpu1 probe: rc %x/%x, cpu %d, calls %d, record 3 h %d, record 7 alt h %d (want %d)\n", r, r7, c1, calls,
+           (int)v1, (int)v7, (int)want);
+    return !r && !r7 && v1 == want && v7 == want;
 }
 
 /* standby (mode 8): check every old value, then write; 1 = applied */
@@ -159,26 +167,29 @@ static int ht_apply(int sel)
     {
         int rc = romremap_init();
         ht_rec = rc ? 0 : (uint32_t *)romremap_ram(HT_REC3);
+        ht_rec7 = rc ? 0 : (uint32_t *)romremap_ram(HT_REC7);
         if (!ht_rec || ht_rec[0] != 2304 || ht_rec[1] != 786 || ht_rec[2] || ht_rec[3])
         { bad++; ht_log("  MEM1 record 3: %s (remap rc %d, %s)\n", ht_rec ? "unexpected" : "not mapped", rc, romremap_stage()); }
+        if (!ht_rec7 || ht_rec7[0] != 2304 || ht_rec7[1] != 922 || ht_rec7[2] != 2304 || ht_rec7[3] != 786)
+        { bad++; ht_log("  MEM1 record 7: %s\n", ht_rec7 ? "unexpected" : "not mapped"); }
     }
     if (bad) { snprintf(ht_state, sizeof(ht_state), "%d values unexpected: not applied", bad); return 0; }
     if (need_rec && !ht_cpu1_probe(786)) { snprintf(ht_state, sizeof(ht_state), "cpu1 remap failed: not applied"); return 0; }
     for (unsigned i = 0; i < HT_NW; i++) if (ht_new(i, col) != ht_w[i].old) ht_wr(i, ht_new(i, col));
-    if (need_rec) { ht_rec[1] = ht_rows[col]; romremap_flush(&ht_rec[1], 4); }
+    if (need_rec) ht_recs(ht_rows[col]);
     int chk = 0;
     for (unsigned i = 0; i < HT_NW; i++) if (ht_rd(i) != ht_new(i, col)) chk++;
     if (chk || (need_rec && !ht_cpu1_probe(ht_rows[col])))
     {
         for (unsigned i = 0; i < HT_NW; i++) ht_wr(i, ht_w[i].old);
-        if (need_rec) { ht_rec[1] = 786; romremap_flush(&ht_rec[1], 4); }
+        if (need_rec) ht_recs(786);
         ht_log("  read-back failed (%d words): restored\n", chk);
         snprintf(ht_state, sizeof(ht_state), "read-back failed: restored");
         return 0;
     }
     ht_applied = sel;
-    ht_log("  applied %d values%s\n", (int)HT_NW, need_rec ? " + MEM1 record 3 (cpu1 sees it)" : "");
-    snprintf(ht_state, sizeof(ht_state), "ready: %dx%d %s fps", 2304, ht_rows[col], col == 1 ? "~78" : "~89");
+    ht_log("  applied %d values%s, mode %d\n", (int)HT_NW, need_rec ? " + MEM1 records 3 / 7 alt (cpu1 sees them)" : "",
+           (int)HT_SMODE());
     return 1;
 }
 
@@ -187,15 +198,25 @@ static void ht_restore(const char *why)
     if (!ht_applied) return;
     int col = ht_applied - 3;
     for (unsigned i = 0; i < HT_NW; i++) ht_wr(i, ht_w[i].old);
-    if (ht_rows[col] != 786 && ht_rec) { ht_rec[1] = 786; romremap_flush(&ht_rec[1], 4); }
+    if (ht_rows[col] != 786 && ht_rec && ht_rec7) ht_recs(786);
     ht_log("t=%d HFR tall: Canon's values restored (%s), mode %d\n", get_ms_clock(), why, (int)HT_SMODE());
     ht_applied = 0;
     ht_state[0] = 0;
 }
 
+/* v5.44: Canon builds HFR standby (SAP 7) with the alt size of record 7 and keeps it for the REC switch; standby
+ * built with another alt than the record 3 height froze v5.43 at REC (1106 rows, alt 786). So the set goes in
+ * BEFORE HFR standby is built (FHD movie, mode 7, or standby to be re-entered), and REC is refused while the running
+ * standby's alt (Mem1Path +0x24) differs from the rows Canon would switch to. */
+int hfrtall_alt_ok(void)
+{
+    if (HT_SMODE() != 8 || MEM(HT_PATH + 0x28) != 1) return 1;     /* not HFR standby: nothing to compare */
+    return MEM(HT_PATH + 0x24) == (uint32_t)hfrtall_rows();
+}
+
 /* status task, every 250 ms. sel = HFR rows setting, ok = raw video + HFR with Canon REC on, idle = no clip running,
- * standby = Canon's HFR standby (mode 8, slot 0/1, alt 2304x786) */
-void hfrtall_tick(int sel, int ok, int idle, int standby)
+ * lvok = movie LV in FHD (mode 7) or HFR standby (mode 8) */
+void hfrtall_tick(int sel, int ok, int idle, int lvok)
 {
     int want = ok && sel >= 3 && sel <= 5 ? sel : 0;
     uint32_t m = HT_SMODE();
@@ -203,11 +224,23 @@ void hfrtall_tick(int sel, int ok, int idle, int standby)
     /* PAL (slot 1 standby -> slot 11 REC) would send the 3x3 k2 words and the taller record with slot 11's 786-row
      * timing: put Canon's values back as soon as standby is on PAL */
     if (ht_applied && idle && m == 8 && HT_SLOT() == 1) { ht_restore("PAL selected"); ht_failed_sel = 0; }
-    if (!want) { ht_failed_sel = 0; ht_stable_ticks = 0; if (!ht_applied) ht_state[0] = 0; return; }
-    if (ht_applied == want) return;
+    int stby = m == 8 && MEM(HT_PATH + 0x28) == 1;
+    if (!want)
+    {
+        ht_failed_sel = 0; ht_stable_ticks = 0;
+        snprintf(ht_state, sizeof(ht_state), "%s", stby && !hfrtall_alt_ok() ? "turn HFR off and on in Canon's menu" : "");
+        return;
+    }
+    if (ht_applied == want)
+    {
+        if (m == 7) snprintf(ht_state, sizeof(ht_state), "set: now turn HFR on (Canon menu)");
+        else if (stby) snprintf(ht_state, sizeof(ht_state), hfrtall_alt_ok() ? "ready: 2304x%d" : "turn HFR off and on (Canon menu)",
+                                hfrtall_rows());
+        return;
+    }
     if (ht_failed_sel == want) return;
-    if (!standby || !idle) { ht_stable_ticks = 0; snprintf(ht_state, sizeof(ht_state), "waiting for HFR standby"); return; }
-    if (HT_SLOT() != 0) { snprintf(ht_state, sizeof(ht_state), "NTSC 119.88 only (PAL: no)"); return; }
-    if (++ht_stable_ticks < 4) return;  /* ~1 s in standby */
+    if (!lvok || !idle || (m != 7 && m != 8)) { ht_stable_ticks = 0; snprintf(ht_state, sizeof(ht_state), "waiting for FHD movie / HFR standby"); return; }
+    if (m == 8 && HT_SLOT() != 0) { snprintf(ht_state, sizeof(ht_state), "NTSC 119.88 only (PAL: no)"); return; }
+    if (++ht_stable_ticks < 4) return;  /* ~1 s steady */
     if (!ht_apply(want)) ht_failed_sel = want;
 }
