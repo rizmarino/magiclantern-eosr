@@ -203,7 +203,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.55"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.56"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -4715,6 +4715,14 @@ static struct menu_entry rr_menu[] = {
                 .choices = CHOICES("Canon (stretched)", "Square pixels"),
                 .help    = "Taller HFR sets: REC screen / Canon MP4 via Canon's HD 720p develop path, square pixels.",
                 .help2   = "Full: whole frame 16:9. 1080p / +40: full width, black band below. Raw unaffected.",
+            },
+            {
+                .name    = "HFR tall tables",
+                .priv    = &hfrtall_tab,
+                .max     = 2,
+                .choices = CHOICES("Canon HFR (line)", "FHD V offset", "FHD V offset+grid"),
+                .help    = "Taller HFR sets: Canon's FHD shading tables for the REC screen / MP4 (HFR's end at row 786).",
+                .help2   = "Canon HFR = v5.55 behaviour: thin magenta line at 60% height. Raw unaffected. Research.",
             },
             {
                 .name    = "Pre-record",

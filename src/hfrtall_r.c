@@ -74,12 +74,8 @@ static const struct ht_w ht_w[] = {
     /* v5.45: sensor frame length (VD-type, list values only in HFR: Canon writes no runtime 0x50/0x7f/0x80 there, CMOS log
      * v5.41) and 0x2c (= ROD in every mode). v5.44 froze at 1106 rows: ROD 556 > sensor frame 0x50 = 462 lines. */
     { 0xE1C61AA8, 4, 0x0B00018C, { 0x0B00022C, 0x0B000288, K, 0x0B0001A0 } },   /* k2 w2 0x2c = ROD */
-    /* v5.55: k2 w5/w7/w9 0x41/0x43/0x45 = ROD in every HFR / photo-LV list (FHD: beyond frame end). Left at 396 they fire
-     * mid-frame in the taller sets: the 2-row magenta line at frame rows 786/787 (= unit 393), develop path only (SAP's
-     * per-row OB clamp hides it in the raw). v5.51-v5.54 probes. */
-    { 0xE1C61AB4, 4, 0x1040018C, { 0x1040022C, 0x10400288, K, 0x104001A0 } },   /* k2 w5 0x41 = ROD */
-    { 0xE1C61ABC, 4, 0x10C0018C, { 0x10C0022C, 0x10C00288, K, 0x10C001A0 } },   /* k2 w7 0x43 = ROD */
-    { 0xE1C61AC4, 4, 0x1140018C, { 0x1140022C, 0x11400288, K, 0x114001A0 } },   /* k2 w9 0x45 = ROD */
+    /* v5.55 set k2 w5/w7/w9 (0x41/0x43/0x45, = ROD in Canon's HFR / photo-LV lists) to the new ROD as the suspected source of
+     * the magenta line: camera showed no change. Back to Canon's 396 in v5.56 (the line is Hivshd's V-offset table, below). */
     { 0xE1C61ACC, 4, 0x140001CE, { 0x1400026E, 0x140002CA, 0x1400026E, 0x1400026E } },   /* k2 w11 0x50 = VD - 1 */
     { 0xE1C61B30, 4, 0x1FC101CB, { 0x1FC1026B, 0x1FC102C7, 0x1FC1026B, 0x1FC1026B } },   /* k2 w36 0x7f = 0x10000 | VD - 4 */
     { 0xE1C61B34, 4, 0x200101CB, { 0x2001026B, 0x200102C7, 0x2001026B, 0x2001026B } },   /* k2 w37 0x80 */
@@ -133,7 +129,7 @@ static const struct ht_w ht_w[] = {
 static const uint16_t ht_rows[HT_NSEL] = { 1106, 1290, 786, 826, 786, 826, 786 };   /* 7: records stay 786 */   /* MEM1 rows Canon switches to */
 static const uint16_t ht_vd[HT_NSEL]   = { 623, 715, 623, 623, 623, 623, 623 };
 static const uint8_t ht_col[HT_NSEL]   = { 0, 1, 2, 3, 3, 3, 3 };
-static int ht_sensor_side(uint32_t rom) { return rom == 0xE1C61B5C || rom == 0xE1C61AA8 || rom == 0xE1C61AB4 || rom == 0xE1C61ABC || rom == 0xE1C61AC4 || rom == 0xE1C761A0 || rom == 0xE1C763A8; }
+static int ht_sensor_side(uint32_t rom) { return rom == 0xE1C61B5C || rom == 0xE1C61AA8 || rom == 0xE1C761A0 || rom == 0xE1C763A8; }
 static int ht_engine(uint32_t rom) { return rom >= 0xE1C67000 && rom < 0xE1C6B000; }
 static int ht_digic_side(uint32_t rom) { return ht_engine(rom) || rom == 0xE1C759F2; }
 
@@ -375,6 +371,91 @@ static void ht_view_apply(uint32_t h)
            get_ms_clock(), (int)ht_v_cut(h));
 }
 
+/* v5.56: the magenta line at frame rows 786/787 (hfr-desk.md 6i, desk 2026-12-02). SapHivshd loads a per-row V-offset
+ * table by DMA: 2h words = 2 x s16 per row (even / odd column; 0x4000 = no offset, 1/32 LSB, subtracted). The pointer
+ * comes from Canon's LvGainDependant object (*0xD1C8, FUN_e01f5af0): FHD (scan mode 5) +0x260 + 4 * g, HFR REC (mode 6
+ * slot 10/11) +0x270 + 4 * g, g = ISO group 0..3. The tables are items {id 0x0105xxxx, size + 8} of the FROM blob at
+ * 0xE1720000 (RAM 0x44226400), back to back: FHD 1290 rows (5160 B), HFR 786 rows (3144 B). v5.49 made the DMA length
+ * follow the taller height (code patch 0: 2h), so rows 786/787 got the NEXT item's 8-byte header {0x010502D3, 0xC50}
+ * as offsets (about +500 LSB before white balance = the magenta line; raw is tapped before Hivshd) and rows 788.. the
+ * next ISO group's rows 0... The same driver's V grid (pVirGain, 4 values per 64 rows; LvIRCorrectDepend object
+ * *0x1AF58, 26 aperture tables: FHD +0x148 88 values, HFR REC +0x1B0 56 values) over-reads the same way with the
+ * patched grid count (code patch 1).
+ * Fix: while a taller set is applied, the HFR REC pointers point at Canon's FHD tables: 1290 rows / 88 grid values
+ * are the lengths the patched counts ask for (shorter sets read a prefix), and ISO group 0 is all 0x4000 in both.
+ * Plain RAM pointers in two heap objects, read only when Hivshd is set up for mode 9; written and restored outside
+ * mode 9. Canon may rebuild the objects (LV restart): the tick checks and redirects again. */
+CONFIG_INT("r.rawrec.hfrtab", hfrtall_tab, 2);
+#define HT_GD      0xD1C8u              /* -> LvGainDependant object (0x324 B) */
+#define HT_IR      0x1AF58u             /* -> LvIRCorrectDepend object */
+#define HT_T_NV    4
+#define HT_T_NI    26
+static uint32_t ht_tab_on;              /* 0 Canon's, 1 V offset redirected, 2 + V grid */
+static int ht_tab_fail;                 /* guards failed for this set: no retry until the set / menu changes */
+static uint32_t ht_tab_sv[HT_T_NV + HT_T_NI];
+static int ht_tab_obj(uint32_t o) { return o >= 0x10000u && o < 0x40000000u && !(o & 3); }
+static int ht_tab_item(uint32_t p, uint32_t size)      /* p = table pointer: item header {0x0105xxxx, size + 8} in front */
+{
+    if (p - 0x44226408u >= 0x508000u || (p & 3)) return 0;     /* inside the blob's RAM copy (0x44226400, 0x5085C4 B) */
+    return MEM(p - 8) >> 16 == 0x0105 && MEM(p - 4) == size + 8;
+}
+/* one pointer group: n pointers at obj + hfr become those at obj + fhd; 0 = fine */
+static int ht_tab_grp(uint32_t obj, uint32_t fhd, uint32_t hfr, int n, uint32_t fsz, uint32_t hsz, uint32_t *sv, int write)
+{
+    int bad = 0;
+    for (int k = 0; k < n; k++)
+    {
+        uint32_t f = MEM(obj + fhd + 4 * k), h = MEM(obj + hfr + 4 * k);
+        if (!ht_tab_item(f, fsz) || !(h == f ? ht_tab_item(sv[k], hsz) : ht_tab_item(h, hsz))) { bad++; continue; }
+        if (!write) continue;
+        if (h != f) sv[k] = h;          /* h == f: redirected before (object kept), Canon's pointer is still in sv */
+        MEM(obj + hfr + 4 * k) = f;
+    }
+    return bad;
+}
+static void ht_tab_restore(void)
+{
+    if (!ht_tab_on) return;
+    uint32_t g = MEM(HT_GD), ir = MEM(HT_IR);
+    int n = 0;
+    if (ht_tab_obj(g))
+        for (int k = 0; k < HT_T_NV; k++)
+            if (MEM(g + 0x270 + 4 * k) == MEM(g + 0x260 + 4 * k) && ht_tab_item(ht_tab_sv[k], 786 * 4)) { MEM(g + 0x270 + 4 * k) = ht_tab_sv[k]; n++; }
+    if (ht_tab_obj(ir))
+        for (int k = 0; k < HT_T_NI; k++)
+            if (MEM(ir + 0x1B0 + 4 * k) == MEM(ir + 0x148 + 4 * k) && ht_tab_item(ht_tab_sv[HT_T_NV + k], 112)) { MEM(ir + 0x1B0 + 4 * k) = ht_tab_sv[HT_T_NV + k]; n++; }
+    ht_tab_on = 0;
+    ht_log("t=%d HFR tall tables: Canon's %d HFR pointers restored\n", get_ms_clock(), n);
+}
+/* want: 0 Canon's, 1 V offset, 2 V offset + V grid. Only outside mode 9. */
+static void ht_tab_sync(int want)
+{
+    uint32_t g = MEM(HT_GD), ir = MEM(HT_IR);
+    if (ht_tab_on && !(ht_tab_obj(g) && MEM(g + 0x270) == MEM(g + 0x260) &&
+                       (ht_tab_on < 2 || (ht_tab_obj(ir) && MEM(ir + 0x1B0) == MEM(ir + 0x148)))))
+    {
+        ht_log("t=%d HFR tall tables: Canon rebuilt its objects (%x / %x): redirecting again\n", get_ms_clock(), (int)g, (int)ir);
+        ht_tab_on = 0;                  /* a fresh object holds Canon's pointers; a kept one is handled per pointer */
+    }
+    if ((int)ht_tab_on == want) return;
+    if (ht_tab_on) ht_tab_restore();
+    if (!want) { ht_tab_fail = 0; return; }
+    if (ht_tab_fail == want) return;
+    int bad = ht_tab_obj(g) ? ht_tab_grp(g, 0x260, 0x270, HT_T_NV, 1290 * 4, 786 * 4, ht_tab_sv, 0) : 100;
+    if (want > 1) bad += ht_tab_obj(ir) ? ht_tab_grp(ir, 0x148, 0x1B0, HT_T_NI, 176, 112, ht_tab_sv + HT_T_NV, 0) : 100;
+    if (bad)
+    {
+        ht_tab_fail = want;
+        ht_log("t=%d HFR tall tables: %d pointers unexpected (objects %x / %x): Canon's tables kept, the line stays\n", get_ms_clock(), bad, (int)g, (int)ir);
+        return;
+    }
+    ht_tab_grp(g, 0x260, 0x270, HT_T_NV, 1290 * 4, 786 * 4, ht_tab_sv, 1);
+    if (want > 1) ht_tab_grp(ir, 0x148, 0x1B0, HT_T_NI, 176, 112, ht_tab_sv + HT_T_NV, 1);
+    ht_tab_on = want; ht_tab_fail = 0;
+    ht_log("t=%d HFR tall tables: HFR REC V offset %x -> FHD's %x (4 ISO groups)%s, mode %d\n", get_ms_clock(), (int)ht_tab_sv[0],
+           (int)MEM(g + 0x270), want > 1 ? ", V grid -> FHD's (26 tables)" : "", (int)HT_SMODE());
+}
+
 /* v5.52 RAM probe (hfr-desk.md 6h): v5.51 showed the magenta line is in RawPro's output (develop input rows 763/764 =
  * frame rows 786/787, rewritten every frame with per-CFA offsets ~+150/+75/+63/+121), raw and LTKIDS sizes clean. To find
  * what still carries Canon's 786 frame end, copy Canon's low RAM (driver state / register lists, 0x4000..0x7FFFF,
@@ -419,6 +500,12 @@ void hfrtall_rec_settled(void)
     if (ht_applied && hfrtall_rows() != 786) ht_dram_set(hfrtall_rows());
     ht_log("t=%d HFR REC settled: defect geometry copy %x: w %d h %d -> %d/%d +54 %d (rows %d)\n", get_ms_clock(), (int)HT_DCOPY,
            (int)MEM(HT_DCOPY + 4), (int)h0, (int)MEM(HT_DCOPY + 0x4C), (int)MEM(HT_DCOPY + 0x50), (int)MEM(HT_DCOPY + 0x54), hfrtall_rows());
+    {
+        uint32_t g = MEM(HT_GD), ir = MEM(HT_IR);       /* v5.56: proof of what Hivshd was given at this REC switch */
+        ht_log("  tables %d: HFR REC V offset %x (FHD %x), V grid %x (FHD %x)\n", (int)ht_tab_on,
+               ht_tab_obj(g) ? (int)MEM(g + 0x270) : 0, ht_tab_obj(g) ? (int)MEM(g + 0x260) : 0,
+               ht_tab_obj(ir) ? (int)MEM(ir + 0x1B0) : 0, ht_tab_obj(ir) ? (int)MEM(ir + 0x148) : 0);
+    }
     if (!ht_view_on) return;
     uint32_t c = ht_v_cut(ht_view_on);
     if (c >= HT_V_CUTMAX) return;
@@ -441,7 +528,7 @@ static int ht_cpu1_probe(uint32_t want)
 static int ht_apply(int sel)
 {
     int col = sel - 3;
-    ht_log("t=%d v5.55 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
+    ht_log("t=%d v5.56 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
            ht_rows[col], ht_vd[col], (int)HT_SMODE(), (int)HT_SLOT(), (int)MEM(HT_PATH + 0x1c), (int)MEM(HT_PATH + 0x24));
     uint32_t sd = MEM(HT_SDPTR);
     ht_base = sd - (HT_SDROM - HT_FROM);
@@ -487,6 +574,7 @@ static int ht_apply(int sel)
     ht_log("  applied %d values%s, mode %d\n", (int)HT_NW, need_rec ? " + MEM1 records 3 / 7 alt (cpu1 sees them)" : "",
            (int)HT_SMODE());
     if (ht_view_wanted(sel)) ht_view_apply(ht_rows[col]);
+    ht_tab_sync(need_rec ? hfrtall_tab : 0);     /* v5.56 */
     return 1;
 }
 
@@ -498,6 +586,7 @@ static void ht_restore(const char *why)
     if (ht_rows[col] != 786 && ht_rec && ht_rec7) ht_recs(786);
     ht_code_restore();
     ht_view_restore();
+    ht_tab_sync(0);
     if (ht_dram_on) ht_dram_set(786);
     ht_log("t=%d HFR tall: Canon's values restored (%s), mode %d\n", get_ms_clock(), why, (int)HT_SMODE());
     ht_applied = 0;
@@ -599,6 +688,7 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
             }
             if (ht_view_wanted(want) && !ht_view_on) ht_view_apply(ht_rows[want - 3]);
             else if (!ht_view_wanted(want) && ht_view_on) ht_view_restore();
+            ht_tab_sync(ht_rows[want - 3] != 786 ? hfrtall_tab : 0);    /* v5.56: follows the menu, survives an LV restart */
         }
         if (m == 7) snprintf(ht_state, sizeof(ht_state), "set: now turn HFR on (Canon menu)");
         else if (stby) snprintf(ht_state, sizeof(ht_state), hfrtall_alt_ok() ? "ready: 2304x%d" : "turn HFR off and on (Canon menu)",
