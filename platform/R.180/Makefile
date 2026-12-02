@@ -43,6 +43,7 @@ ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrprobe_r.o   # v5.28 Debug > HFR tap probe (
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrp1_r.o     # v5.35 Debug > HFR row pattern (P1 test): FHD row pattern words in Canon HFR (research)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/fhdfast_r.o   # v5.36 Debug > FHD fast fps (P2 test): FHD with the HFR line set (research)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/p1b_r.o       # v5.41 Debug > Photo row pattern (P1b): FHD's 3/3 words in photo LV (research)
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/proplog_r.o   # v5.57 Debug > Canon settings log (find the HFR property; read-only)
 endif
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/tall4k_r.o     # v4.61 taller 4K: Movie > RAW video (R) > 4K frame height + Debug > Taller 4K tests
 # v4.88: test-only code in crxtest_r / silenttest_r / rectest_r / tall4k_r sits under #ifdef R_TESTS (not built)
