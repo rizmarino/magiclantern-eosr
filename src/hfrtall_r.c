@@ -74,6 +74,12 @@ static const struct ht_w ht_w[] = {
     /* v5.45: sensor frame length (VD-type, list values only in HFR: Canon writes no runtime 0x50/0x7f/0x80 there, CMOS log
      * v5.41) and 0x2c (= ROD in every mode). v5.44 froze at 1106 rows: ROD 556 > sensor frame 0x50 = 462 lines. */
     { 0xE1C61AA8, 4, 0x0B00018C, { 0x0B00022C, 0x0B000288, K, 0x0B0001A0 } },   /* k2 w2 0x2c = ROD */
+    /* v5.55: k2 w5/w7/w9 0x41/0x43/0x45 = ROD in every HFR / photo-LV list (FHD: beyond frame end). Left at 396 they fire
+     * mid-frame in the taller sets: the 2-row magenta line at frame rows 786/787 (= unit 393), develop path only (SAP's
+     * per-row OB clamp hides it in the raw). v5.51-v5.54 probes. */
+    { 0xE1C61AB4, 4, 0x1040018C, { 0x1040022C, 0x10400288, K, 0x104001A0 } },   /* k2 w5 0x41 = ROD */
+    { 0xE1C61ABC, 4, 0x10C0018C, { 0x10C0022C, 0x10C00288, K, 0x10C001A0 } },   /* k2 w7 0x43 = ROD */
+    { 0xE1C61AC4, 4, 0x1140018C, { 0x1140022C, 0x11400288, K, 0x114001A0 } },   /* k2 w9 0x45 = ROD */
     { 0xE1C61ACC, 4, 0x140001CE, { 0x1400026E, 0x140002CA, 0x1400026E, 0x1400026E } },   /* k2 w11 0x50 = VD - 1 */
     { 0xE1C61B30, 4, 0x1FC101CB, { 0x1FC1026B, 0x1FC102C7, 0x1FC1026B, 0x1FC1026B } },   /* k2 w36 0x7f = 0x10000 | VD - 4 */
     { 0xE1C61B34, 4, 0x200101CB, { 0x2001026B, 0x200102C7, 0x2001026B, 0x2001026B } },   /* k2 w37 0x80 */
@@ -127,7 +133,7 @@ static const struct ht_w ht_w[] = {
 static const uint16_t ht_rows[HT_NSEL] = { 1106, 1290, 786, 826, 786, 826, 786 };   /* 7: records stay 786 */   /* MEM1 rows Canon switches to */
 static const uint16_t ht_vd[HT_NSEL]   = { 623, 715, 623, 623, 623, 623, 623 };
 static const uint8_t ht_col[HT_NSEL]   = { 0, 1, 2, 3, 3, 3, 3 };
-static int ht_sensor_side(uint32_t rom) { return rom == 0xE1C61B5C || rom == 0xE1C61AA8 || rom == 0xE1C761A0 || rom == 0xE1C763A8; }
+static int ht_sensor_side(uint32_t rom) { return rom == 0xE1C61B5C || rom == 0xE1C61AA8 || rom == 0xE1C61AB4 || rom == 0xE1C61ABC || rom == 0xE1C61AC4 || rom == 0xE1C761A0 || rom == 0xE1C763A8; }
 static int ht_engine(uint32_t rom) { return rom >= 0xE1C67000 && rom < 0xE1C6B000; }
 static int ht_digic_side(uint32_t rom) { return ht_engine(rom) || rom == 0xE1C759F2; }
 
@@ -435,7 +441,7 @@ static int ht_cpu1_probe(uint32_t want)
 static int ht_apply(int sel)
 {
     int col = sel - 3;
-    ht_log("t=%d v5.54 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
+    ht_log("t=%d v5.55 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
            ht_rows[col], ht_vd[col], (int)HT_SMODE(), (int)HT_SLOT(), (int)MEM(HT_PATH + 0x1c), (int)MEM(HT_PATH + 0x24));
     uint32_t sd = MEM(HT_SDPTR);
     ht_base = sd - (HT_SDROM - HT_FROM);
