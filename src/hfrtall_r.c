@@ -139,6 +139,23 @@ static char ht_state[40];
 static uint32_t ht_base;                /* FROM-blob RAM base (uncached) */
 static uint32_t *ht_rec, *ht_rec7;      /* MEM1 records 3 / 7 in the remap (cached alias) */
 static uint32_t *ht_drec;
+/* v5.54: v5.53 camera showed Canon's working copy (RAM 0x7C3A8, HFR record id 11) still at 786: the ROM page patch
+ * never reached it (copied before / not through the MMU). Write the copy itself, only while it is the HFR record
+ * (w 2304, x 48, +0x54 68) and only outside mode 9's REC switch window; plus once right after the REC switch. */
+static uint32_t ht_dram_on;
+static int ht_dram_is_hfr(void)
+{
+    return MEM(HT_DCOPY + 4) == 2304 && MEM(HT_DCOPY + 8) == 2304 && MEM(HT_DCOPY + 0x18) == 48 && MEM(HT_DCOPY + 0x54) == 68;
+}
+static void ht_dram_set(uint32_t h)     /* h = taller rows, or 786 to restore */
+{
+    if (!ht_dram_is_hfr()) return;
+    uint32_t v = MEM(HT_DCOPY + 0x4C);
+    if (v != 786 && v != ht_dram_on && v != h) return;     /* not a value we know: leave it */
+    MEM(HT_DCOPY + 0x4C) = h; MEM(HT_DCOPY + 0x50) = h;
+    romremap_flush((void *)(HT_DCOPY + 0x4C), 8);          /* clean to RAM: readers may be uncached / DMA */
+    ht_dram_on = h == 786 ? 0 : h;
+}
 static void ht_recs(uint32_t h)         /* record 3 h and record 7 alt h; v5.53 defect record h */
 {
     ht_rec[1] = h; romremap_flush(&ht_rec[1], 4);
@@ -359,6 +376,7 @@ static void ht_view_apply(uint32_t h)
  * the two for words still holding 786 forms. Read-only. */
 #define HT_M_A0    0x4000u
 #define HT_M_N     (0x80000u - HT_M_A0)
+#define HT_M_RN    (0x1000u + 0x2000u)  /* v5.54: + engine registers 0xD0413000..0xD0413FFF, 0xD041E000..0xD041FFFF */
 static uint8_t *ht_ln_buf;
 static volatile int ht_ln_state;     /* 0 idle, 1 task running, 2 captured (write pending) */
 static uint32_t ht_ln_hdr[8];
@@ -366,9 +384,12 @@ static void ht_ln_task(void *unused)
 {
     msleep(3000);
     if (HT_SMODE() != 9) { ht_ln_state = 0; return; }
-    uint8_t *b = fio_malloc(HT_M_N);
+    uint8_t *b = fio_malloc(HT_M_N + HT_M_RN);
     if (!b) { ht_log("  RAM probe: no memory\n"); ht_ln_state = 0; return; }
     memcpy(b, (const void *)(HT_M_A0 | 0x40000000u), HT_M_N);
+    volatile uint32_t *rg = (volatile uint32_t *)(b + HT_M_N);
+    for (int i = 0; i < 0x400; i++) rg[i] = *(volatile uint32_t *)(0xD0413000 + 4 * i);
+    for (int i = 0; i < 0x800; i++) rg[0x400 + i] = *(volatile uint32_t *)(0xD041E000 + 4 * i);
     ht_ln_hdr[0] = 0x4D524854;  /* "HTRM" */
     ht_ln_hdr[1] = hfrtall_rows(); ht_ln_hdr[2] = ht_applied; ht_ln_hdr[3] = HT_M_A0; ht_ln_hdr[4] = HT_M_N;
     ht_ln_hdr[5] = ht_view_on; ht_ln_hdr[6] = get_ms_clock(); ht_ln_hdr[7] = HT_SLOT();
@@ -379,7 +400,7 @@ static void ht_ln_write(void)
 {
     char fn[32]; snprintf(fn, sizeof(fn), "ML/LOGS/HFRM%d.BIN", (int)ht_ln_hdr[1]);
     FILE *f = FIO_CreateFile(fn);
-    if (f) { FIO_WriteFile(f, ht_ln_hdr, sizeof(ht_ln_hdr)); FIO_WriteFile(f, ht_ln_buf, HT_M_N); FIO_CloseFile(f); }
+    if (f) { FIO_WriteFile(f, ht_ln_hdr, sizeof(ht_ln_hdr)); FIO_WriteFile(f, ht_ln_buf, HT_M_N + HT_M_RN); FIO_CloseFile(f); }
     ht_log("t=%d RAM probe: %s %s (set %d, view %d)\n", get_ms_clock(), fn, f ? "written" : "NOT written", (int)ht_ln_hdr[2], (int)ht_ln_hdr[5]);
     fio_free(ht_ln_buf); ht_ln_buf = 0; ht_ln_state = 0;
 }
@@ -388,8 +409,10 @@ static void ht_ln_write(void)
 void hfrtall_rec_settled(void)
 {
     if (!ht_ln_state) { ht_ln_state = 1; task_create("ht_ram", 0x1e, 0x1000, ht_ln_task, 0); }
-    ht_log("t=%d HFR REC settled: defect geometry copy %x: w %d h %d/%d +54 %d (rows %d)\n", get_ms_clock(), (int)HT_DCOPY,
-           (int)MEM(HT_DCOPY + 4), (int)MEM(HT_DCOPY + 0x4C), (int)MEM(HT_DCOPY + 0x50), (int)MEM(HT_DCOPY + 0x54), hfrtall_rows());
+    uint32_t h0 = MEM(HT_DCOPY + 0x4C);
+    if (ht_applied && hfrtall_rows() != 786) ht_dram_set(hfrtall_rows());
+    ht_log("t=%d HFR REC settled: defect geometry copy %x: w %d h %d -> %d/%d +54 %d (rows %d)\n", get_ms_clock(), (int)HT_DCOPY,
+           (int)MEM(HT_DCOPY + 4), (int)h0, (int)MEM(HT_DCOPY + 0x4C), (int)MEM(HT_DCOPY + 0x50), (int)MEM(HT_DCOPY + 0x54), hfrtall_rows());
     if (!ht_view_on) return;
     uint32_t c = ht_v_cut(ht_view_on);
     if (c >= HT_V_CUTMAX) return;
@@ -412,7 +435,7 @@ static int ht_cpu1_probe(uint32_t want)
 static int ht_apply(int sel)
 {
     int col = sel - 3;
-    ht_log("t=%d v5.53 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
+    ht_log("t=%d v5.54 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
            ht_rows[col], ht_vd[col], (int)HT_SMODE(), (int)HT_SLOT(), (int)MEM(HT_PATH + 0x1c), (int)MEM(HT_PATH + 0x24));
     uint32_t sd = MEM(HT_SDPTR);
     ht_base = sd - (HT_SDROM - HT_FROM);
@@ -469,6 +492,7 @@ static void ht_restore(const char *why)
     if (ht_rows[col] != 786 && ht_rec && ht_rec7) ht_recs(786);
     ht_code_restore();
     ht_view_restore();
+    if (ht_dram_on) ht_dram_set(786);
     ht_log("t=%d HFR tall: Canon's values restored (%s), mode %d\n", get_ms_clock(), why, (int)HT_SMODE());
     ht_applied = 0;
     ht_state[0] = 0;
@@ -562,6 +586,11 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
         /* v5.50: screen view words follow the menu while Canon is out of mode 9 (key 9 is read only at the REC switch) */
         if (idle && m != 9)
         {
+            if (ht_rows[want - 3] != 786 && MEM(HT_DCOPY + 0x4C) == 786 && ht_dram_is_hfr())
+            {
+                ht_dram_set(ht_rows[want - 3]);
+                ht_log("t=%d defect geometry copy: 786 -> %d (mode %d)\n", get_ms_clock(), (int)MEM(HT_DCOPY + 0x4C), (int)m);
+            }
             if (ht_view_wanted(want) && !ht_view_on) ht_view_apply(ht_rows[want - 3]);
             else if (!ht_view_wanted(want) && ht_view_on) ht_view_restore();
         }
