@@ -10,6 +10,7 @@ void hfrtall_hb_start(void);           /* v5.46: heartbeat log + card LED from t
 int hfrtall_alt_ok(void);              /* v5.44: not in HFR standby, or its alt rows (+0x24) = hfrtall_rows() */
 void hfrtall_tick(int sel, int ok, int idle, int lvok);
 extern int hfrtall_view;                /* v5.50 menu: 1 = HFR REC screen with square pixels (Canon's HD 720p develop path) */
+extern int hfrtall_auto;                /* v5.58 menu: ML toggles Canon's High Frame Rate (PROP_MOVIE_HFR) for taller sets */
 extern int hfrtall_tab;                 /* v5.56 menu: Hivshd tables for taller sets (0 Canon's HFR, 1 FHD V offset, 2 + FHD V grid) */
 void hfrtall_rec_settled(void);         /* v5.50: after the HFR REC switch settled (clears develop rows the cut leaves) */
 #endif

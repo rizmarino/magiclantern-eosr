@@ -460,6 +460,7 @@
 // buf[2]: a if 1080p (1/2 of 20fps??), f if 720p or 480p (1/2 of 30fps??)
 #else
 #define PROP_VIDEO_MODE 0x80000039 
+#define PROP_MOVIE_HFR  0x8004006B  // EOS R 1.8.0: Movie > High Frame Rate, 4 bytes, 0 Disable / 1 Enable (v5.57 settings log)
 // buf[0]: 8 if crop else 0
 // buf[1]: 0 if full hd, 1 if 720p, 2 if 680p
 // buf[2]: fps

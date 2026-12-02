@@ -203,7 +203,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.57"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.58"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -4711,10 +4711,17 @@ static struct menu_entry rr_menu[] = {
             {
                 .name    = "HFR tall screen",
                 .priv    = &hfrtall_view,
-                .max     = 2,
-                .choices = CHOICES("Canon (stretched)", "Square pixels", "Square, centred"),
+                .max     = 1,
+                .choices = CHOICES("Canon (stretched)", "Square pixels"),
                 .help    = "Taller HFR sets: REC screen / Canon MP4 via Canon's HD 720p develop path, square pixels.",
-                .help2   = "Full: whole frame 16:9. 1080p / +40: black band below, or bands above+below (centred).",
+                .help2   = "Full: whole frame 16:9. 1080p / +40: full width, black band below. Raw unaffected.",
+            },
+            {
+                .name    = "Auto Canon HFR",
+                .priv    = &hfrtall_auto,
+                .max     = 1,
+                .help    = "Taller sets: ML turns Canon's High Frame Rate off / on itself once the set is applied.",
+                .help2   = "Pick the set, close the ML menu, wait ~3 s for HFR standby. OFF: use Canon's menu. Research.",
             },
             {
                 .name    = "HFR tall tables",

@@ -76,7 +76,11 @@ const uint32_t prop_write_allow[] =
     // LV magnify (v4.77, Taller 4K auto switch): Canon's LVGMT handles RequestChangeProperty 0x80050015 itself
     // ("ReqChg PROP_LV_DISPSIZE ST:%d Pre:0x%x Next:0x%x", DbgMgr logs at every LV start, Next 0x1); 4 bytes,
     // values 1 / 5 / 0xA as set_lv_zoom() sends. First runtime use on the R: Debug > Auto magnify test.
-    PROP_LV_DISPSIZE
+    PROP_LV_DISPSIZE,
+    // Movie > High Frame Rate (v5.58, Auto Canon HFR for the taller HFR sets): 4 bytes, 0 / 1. The v5.57 settings log
+    // saw Canon's menu write it at each toggle, with PROP_VIDEO_MODE following within 1 ms (Canon derives the movie
+    // mode itself; ML never writes PROP_VIDEO_MODE).
+    PROP_MOVIE_HFR
 };
 
 // anything not listed above will allow reads but not writes
