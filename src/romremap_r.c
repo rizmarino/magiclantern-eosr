@@ -33,6 +33,7 @@ static const uint32_t rmp_pages[RR_NPAGES] = { 0xE0F16000, 0xE0B40000, 0xE0B4100
                                                /* v5.49 taller HFR: SAP driver code (SapHivshd / SapRshd / SapOrbben, section 0xE0800000)
                                                 * and the Warp size code (0xE06E2000) carry SAP mode 3 heights as immediates */
                                                , 0xE08F3000, 0xE08F4000, 0xE06E2000
+                                               , 0xE0F29000      /* v5.53: defect-correction geometry record (HFR id 11), section 0xE0F00000 */
 };
 static const uint32_t rmp_sections[] = { 0xE0F00000, 0xE0B00000, 0xE1200000, 0xE1100000, 0xE0600000, 0xE0800000 };
 static const uint32_t rmp_supers[] = { 0xE0000000, 0xE1000000 };

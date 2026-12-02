@@ -43,6 +43,12 @@
 #define HT_FROMEND 0xE1C80000u
 #define HT_REC3    0xE0F2E628u          /* MEM1 record 3 (HFR REC): {2304, 786, 0, 0} */
 #define HT_REC7    0xE0F2E668u          /* MEM1 record 7 (HFR standby): {2304, 922, alt 2304, alt 786} (v5.44) */
+/* v5.53: defect-correction mode geometry table 0xE0F28BE0 + i * 0x94 ("SortIDResult / Index X Y Grade ID" module,
+ * FUN_e0147156), HFR record id 11 at 0xE0F28FEC: +0x4C / +0x50 = frame height 786 (RAM copy 0x7C3A8.. during HFR REC,
+ * camera v5.52 RAM probe: still 786 in taller REC). Suspect for the 2-row magenta line at frame rows 786/787 (develop
+ * path only, raw clean): height follows the taller set. */
+#define HT_DREC    0xE0F28FECu
+#define HT_DCOPY   0x7C3A8u
 #define HT_PATH    0x133CC
 
 enum { HT_N_SET = 4 };                  /* settings 3, 4, 5, 6 -> column 0, 1, 2, 3 (v5.46: 6 = 3x3 +40 rows) */
@@ -132,10 +138,12 @@ static int ht_stable_ticks;
 static char ht_state[40];
 static uint32_t ht_base;                /* FROM-blob RAM base (uncached) */
 static uint32_t *ht_rec, *ht_rec7;      /* MEM1 records 3 / 7 in the remap (cached alias) */
-static void ht_recs(uint32_t h)         /* record 3 h and record 7 alt h */
+static uint32_t *ht_drec;
+static void ht_recs(uint32_t h)         /* record 3 h and record 7 alt h; v5.53 defect record h */
 {
     ht_rec[1] = h; romremap_flush(&ht_rec[1], 4);
     ht_rec7[3] = h; romremap_flush(&ht_rec7[3], 4);
+    if (ht_drec) { ht_drec[0] = h; ht_drec[1] = h; romremap_flush(ht_drec, 8); }
 }
 
 static void ht_log(const char *fmt, ...)
@@ -380,6 +388,8 @@ static void ht_ln_write(void)
 void hfrtall_rec_settled(void)
 {
     if (!ht_ln_state) { ht_ln_state = 1; task_create("ht_ram", 0x1e, 0x1000, ht_ln_task, 0); }
+    ht_log("t=%d HFR REC settled: defect geometry copy %x: w %d h %d/%d +54 %d (rows %d)\n", get_ms_clock(), (int)HT_DCOPY,
+           (int)MEM(HT_DCOPY + 4), (int)MEM(HT_DCOPY + 0x4C), (int)MEM(HT_DCOPY + 0x50), (int)MEM(HT_DCOPY + 0x54), hfrtall_rows());
     if (!ht_view_on) return;
     uint32_t c = ht_v_cut(ht_view_on);
     if (c >= HT_V_CUTMAX) return;
@@ -402,7 +412,7 @@ static int ht_cpu1_probe(uint32_t want)
 static int ht_apply(int sel)
 {
     int col = sel - 3;
-    ht_log("t=%d v5.52 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
+    ht_log("t=%d v5.53 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
            ht_rows[col], ht_vd[col], (int)HT_SMODE(), (int)HT_SLOT(), (int)MEM(HT_PATH + 0x1c), (int)MEM(HT_PATH + 0x24));
     uint32_t sd = MEM(HT_SDPTR);
     ht_base = sd - (HT_SDROM - HT_FROM);
@@ -421,6 +431,9 @@ static int ht_apply(int sel)
         int rc = romremap_init();
         ht_rec = rc ? 0 : (uint32_t *)romremap_ram(HT_REC3);
         ht_rec7 = rc ? 0 : (uint32_t *)romremap_ram(HT_REC7);
+        ht_drec = rc ? 0 : (uint32_t *)romremap_ram(HT_DREC + 0x4C);    /* +0x4C.. is on page 0xE0F29000 */
+        if (!ht_drec || MEM(HT_DREC) != 11 || MEM(HT_DREC + 4) != 2304 || ht_drec[0] != 786 || ht_drec[1] != 786 || ht_drec[2] != 68)
+        { bad++; ht_log("  defect record: %s\n", ht_drec ? "unexpected" : "not mapped"); }
         if (!ht_rec || ht_rec[0] != 2304 || ht_rec[1] != 786 || ht_rec[2] || ht_rec[3])
         { bad++; ht_log("  MEM1 record 3: %s (remap rc %d, %s)\n", ht_rec ? "unexpected" : "not mapped", rc, romremap_stage()); }
         if (!ht_rec7 || ht_rec7[0] != 2304 || ht_rec7[1] != 922 || ht_rec7[2] != 2304 || ht_rec7[3] != 786)
