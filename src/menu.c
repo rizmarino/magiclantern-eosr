@@ -44,6 +44,14 @@
 //~ #define CONFIG_MENU_DIM_HACKS
 #undef SUBMENU_DEBUG_JUNKIE
 
+/* riz fork v5.61: Prefs > Menu style "Sidebar" (menu_sidebar_r.c, included above menus_display) */
+#if defined(CONFIG_R) && !defined(CONFIG_INSTALLER)
+#define MENU_SIDEBAR_UI
+static int mui_active(void);
+static int mui_last_frame;
+static void mui_menu_init(void);
+#endif
+
 #ifdef FEATURE_VRAM_RGBA
 // For D6+ RGBA we don't need double buffering
 #define DOUBLE_BUFFERING 0
@@ -440,6 +448,9 @@ static struct menu_entry mod_menu_placeholders[] = {
 
 void customize_menu_init()
 {
+#ifdef MENU_SIDEBAR_UI
+    mui_menu_init();
+#endif
     menu_add("Prefs", customize_menu, COUNT(customize_menu));
 
     // this is added at the end, after all the others
@@ -4013,6 +4024,10 @@ show_vscroll(struct menu * parent){
     }
 }
 
+#ifdef MENU_SIDEBAR_UI
+#include "menu_sidebar_r.c"
+#endif
+
 static EXCLUDES(menu_sem)
 void menus_display(
     struct menu *       menu,
@@ -4069,6 +4084,15 @@ void menus_display(
 
     // will override them only if rack focus items are selected
     reset_override_zoom_buttons();
+
+#ifdef MENU_SIDEBAR_UI
+    mui_last_frame = 0;
+    if (mui_active() && mui_display(menu, submenu))
+    {
+        give_semaphore( menu_sem );
+        return;
+    }
+#endif
 
     // how many tabs should we display? we should know in order to adjust the spacing between them
     // keep the conditions in sync with the next loop
@@ -4809,7 +4833,11 @@ menu_redraw_do()
 
         if (!menu_lv_transparent_mode && !SUBMENU_OR_EDIT && !junkie_mode)
         {
+#ifdef MENU_SIDEBAR_UI
+            if (is_menu_active("Help") && !mui_last_frame)
+#else
             if (is_menu_active("Help"))
+#endif
                 menu_show_version();
         }
         

@@ -92,6 +92,13 @@ uint32_t indexed2rgb(uint8_t color);
 void rgba_buffer_clear(void);
 
 #define RGB_LUT_SIZE 80
+
+/* v5.61 Sidebar menu style (menu_sidebar_r.c): palette slots only that style draws with (indices above
+ * RGB_LUT_SIZE, unused elsewhere); bmp_set_menu_ui_colors() sets their 0xRRGGBB colours */
+#define MUI_COLOR_FIRST 0xA0
+#define MUI_NCOLORS     16
+void bmp_set_menu_ui_colors(const uint32_t *rgb);
+
 inline uint8_t *bmp_vram_raw() {
     struct MARV *marv = rgb_vram_info;
     return marv ? marv->bitmap_data : NULL;

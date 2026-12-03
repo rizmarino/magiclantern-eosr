@@ -584,8 +584,25 @@ static uint32_t indexed2uyvyLUT[COLOR_ORANGE + 1] = {
 #endif
 
 
+#if defined(CONFIG_R) && !defined(CONFIG_INSTALLER)
+/* v5.61 Sidebar menu style: colours of the MUI_COLOR_FIRST.. slots (bmp.h), set by menu_sidebar_r.c per scheme.
+ * A change forces one full conversion pass, as the diff shadow only sees changed indices. */
+static uint32_t mui_rgb[MUI_NCOLORS];
+void bmp_set_menu_ui_colors(const uint32_t *rgb)
+{
+    for (int i = 0; i < MUI_NCOLORS; i++)
+        mui_rgb[i] = 0xFF000000 | rgb[i];
+    r_force_full = 1;
+    ml_refresh_display_needed = 1;
+}
+#endif
+
 uint32_t indexed2rgb(uint8_t color)
 {
+#if defined(CONFIG_R) && !defined(CONFIG_INSTALLER)
+    if (color >= MUI_COLOR_FIRST && color < MUI_COLOR_FIRST + MUI_NCOLORS)
+        return mui_rgb[color - MUI_COLOR_FIRST];
+#endif
     if (color < RGB_LUT_SIZE)
     {
         return indexed2rgbLUT[color];
