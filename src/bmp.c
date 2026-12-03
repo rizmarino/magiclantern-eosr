@@ -238,7 +238,9 @@ static void r_build_lut(int opaque, int scheme)
     for (int i = 0; i < 256; i++)
     {
         uint32_t c = indexed2rgb(i);
-        r_lut[i] = r_scheme_rgb((opaque && !(c >> 24)) ? 0xFF000000 : c, scheme);
+        c = (opaque && !(c >> 24)) ? 0xFF000000 : c;
+        /* v5.62: the Sidebar menu slots keep their own scheme (Display > Color scheme Bright Gray made all five grey) */
+        r_lut[i] = (i >= MUI_COLOR_FIRST && i < MUI_COLOR_FIRST + MUI_NCOLORS) ? c : r_scheme_rgb(c, scheme);
     }
 }
 

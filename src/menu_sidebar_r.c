@@ -10,7 +10,8 @@
  *   - bottom, full width: help line, then the warning (or the second help line);
  *   - SET on a multiple-choice entry: a choice panel with radio marks on the right.
  * Colours: 16 palette slots (MUI_COLOR_FIRST.. in bmp.h) that only this style draws with; Prefs > Menu colours picks
- * one of the schemes below (Teal = the Quick tiles mock-up colours, riz's pick on t_f6c31c52).
+ * one of the schemes below (Teal = the Quick tiles mock-up colours, riz's pick on t_f6c31c52; default Amber since v5.62,
+ * his pick on the camera). Display > Color scheme does not apply to these slots (bmp.c r_build_lut, v5.62).
  * Falls back to the Classic drawing for customize mode, LV transparent mode, junkie mode and for entries that draw
  * their own full page (Debug > Show tasks, free memory map).
  * Crash guard: ML/SETTINGS/MENUUI.PND exists only while the first Sidebar frame of a power-on is drawn; if it is still
@@ -20,7 +21,7 @@
  */
 
 static CONFIG_INT("menu.style", menu_style, 1);     /* 0 = Classic, 1 = Sidebar */
-static CONFIG_INT("menu.colors", menu_colors, 0);   /* index into mui_schemes */
+static CONFIG_INT("menu.colors", menu_colors, 1);   /* index into mui_schemes; v5.62: default Amber (riz's pick) */
 
 /* palette slots (index = MUI_COLOR_FIRST + slot) */
 #define MUI_BG          (MUI_COLOR_FIRST + 0)   /* list background */
@@ -563,7 +564,7 @@ static struct menu_entry mui_prefs_menu[] = {
         .max        = MUI_NSCHEMES - 1,
         .choices    = CHOICES("Teal", "Amber", "Blue", "Night red", "High contrast"),
         .update     = mui_colors_update,
-        .help       = "Colours of the Sidebar menu.",
+        .help       = "Colours of the Sidebar menu (Display > Color scheme leaves them as they are).",
         .help2      = "Teal: black with teal and a white highlight.\n"
                       "Amber: warm dark grey with amber.\n"
                       "Blue: cool dark grey with blue.\n"
