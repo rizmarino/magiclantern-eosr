@@ -15,4 +15,9 @@ extern int hfrtall_auto;                /* v5.58 menu: ML toggles Canon's High F
 extern int hfrtall_cen;                 /* v5.59 test (not saved): 0 off, 1 Opti origin y in output px, 2 in input px */
 extern int hfrtall_tab;                 /* v5.56 menu: Hivshd tables for taller sets (0 Canon's HFR, 1 FHD V offset, 2 + FHD V grid) */
 void hfrtall_rec_settled(void);         /* v5.50: after the HFR REC switch settled (clears develop rows the cut leaves) */
+int hfrtall_band_rows(void);             /* v5.65: light-blue band rows (of 720) on the HFR REC screen now, 0 = none */
+int hfrtall_band_bottom(void);           /* v5.65: BMP y below the band cover, 0 = not drawn */
+void hfrtall_overlay_tick(int menu, int tick);   /* v5.65: draws / clears the band cover (status task, ~250 ms) */
+void hfrtall_clip_done(int ok);          /* v5.65: ML HFR clip ended (ok = MLV without errors, frames > 0) */
+extern int hfrtall_mp4;                  /* v5.65 menu: Canon MP4 (HFR): 0 Keep, 1 Delete after an OK ML clip */
 #endif

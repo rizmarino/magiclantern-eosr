@@ -3830,6 +3830,7 @@ static void rt_task(void *unused)
                   "%d dropped (%d past the deadline), %d missed, exit %d, %d CBR re-hooks, %d reflexes, lead %d us, %d unfinished last "
                   "encode(s) discarded\n", c_hfr_slot, mlv_fps_nom, mlv_fps_den, sv_irq_med, m1_w, m1_h, c_bpp, nfr, frames, x_written,
                   drops, x_late, missed, rr_hfr_exit, rr_hfr_rehooks, rr_hfr_reflex, x_lead, x_hfr_disc);
+    if (c_hfr && rr_active) hfrtall_clip_done(!w_err && x_written > 0);   /* v5.65: Canon MP4 cleanup (if chosen) */
     if (rr_active)                      /* v18: clip summary for the user */
     {
         snprintf(rt_last, sizeof(rt_last), "%s.MLV %dx%d %d-bit%s, %d frames%s", rr_base, crop_w, crop_h, c_bpp,
@@ -3962,6 +3963,7 @@ static void rr_key_flush(void);
 
 #define RR_STATUS_Y 8                   /* v19.3: meters sit to the right of it (RA_M_X) */
 #define RR_STATUS_CLEAR_W (RA_M_X - 12)   /* clearing the status never touches the meters */
+#define RR_STATUS_BG (RR_STATUS_Y < hfrtall_band_bottom() ? COLOR_BLACK : COLOR_EMPTY)   /* v5.65: inside the band cover */
 static uint32_t x_ms_last, x_kb_last, x_rate;   /* v4.26 status line rate (status task only) */
 extern void tall4k_tick(void);
 static void rr_status_task(void *unused)
@@ -3980,12 +3982,13 @@ static void rr_status_task(void *unused)
 #endif
         hfrtall_tick(rr_hfr33, rr_on && rr_hfr_on, !rr_active && !rr_hfr_req && !rt_busy,   /* v5.60: HFR = lossless Direct always */
                      lv && lv_movie_select == LVMS_ENABLE_MOVIE);   /* v5.44: set in FHD movie (mode 7) or HFR standby, checks inside */
+        hfrtall_overlay_tick(gui_menu_shown(), tick);   /* v5.65: black bar over the light-blue band (HFR REC, centred) */
         if (rr_h33_on && !rr_active && !rr_hfr_req && rr_h33_restore())   /* v5.42: Canon was still in mode 9 at the clip end */
             rr_hfr_bc("t=%d HFR rows: Canon's 3x5 words restored after Canon left mode 9\n", get_ms_clock());
         if (++tick % 4 == 0 && !rr_active && !rt_osd_run && !rt_busy && (rr_diag || sp_mode)) rr_key_flush();   /* no card writes of ours during a recording; v18: key log only with REC diagnostics; v20: or silent pictures on */
         int on = rr_active || rt_osd_run || sp_active;
         if (!on) { x_ms_last = 0; x_rate = 0; }       /* v4.26 */
-        if (!on) { if (shown) { rr_meter_layout(); bmp_fill(COLOR_EMPTY, 8, RR_STATUS_Y, RR_STATUS_CLEAR_W, 30); shown = 0; last[0] = 0; } continue; }
+        if (!on) { if (shown) { rr_meter_layout(); bmp_fill(RR_STATUS_BG, 8, RR_STATUS_Y, RR_STATUS_CLEAR_W, 30); shown = 0; last[0] = 0; } continue; }
         if (tick % 4 == 0 && c_crxd == 1 && rr_active && rr_t0_ms && !rr_stop)   /* v4.32b: 1 line/s while recording Direct (freeze hunt) */
             rt_bc("t=%d fr %d busy %d late %d stg %d xe %d share %d fail %d lost %d cp %d/%d enc %d free %d wait %d kb %d werr %d\n",
                   get_ms_clock(), x_frames, x_dbusy, x_late, x_stage, xe_busy, xe_f64, xe_fail, x_cp_lost, x_last_cp, x_cp_max,
@@ -4017,7 +4020,7 @@ static void rr_status_task(void *unused)
         else if (c_crx) snprintf(t, sizeof(t), " REC %02d:%02d LL%d %dMB/s ", s_rec / 60, s_rec % 60, c_bpp, x_rate);   /* v4.26: lossless: compressed rate instead of the size */
         else snprintf(t, sizeof(t), " REC %02d:%02d %dx%d %db ", s_rec / 60, s_rec % 60, c_cw, c_ch, c_bpp);   /* v18: + size */
         if (shown && !strcmp(t, last)) continue;
-        if (shown && strlen(t) != strlen(last)) { rr_meter_layout(); bmp_fill(COLOR_EMPTY, 8, RR_STATUS_Y, RR_STATUS_CLEAR_W, 30); }
+        if (shown && strlen(t) != strlen(last)) { rr_meter_layout(); bmp_fill(RR_STATUS_BG, 8, RR_STATUS_Y, RR_STATUS_CLEAR_W, 30); }
         bmp_printf(FONT(FONT_MED, COLOR_WHITE, red ? COLOR_RED : COLOR_BLACK), 8, RR_STATUS_Y, "%s", t);
         snprintf(last, sizeof(last), "%s", t);
         shown = 1;
@@ -4740,7 +4743,7 @@ static struct menu_entry rr_menu[] = {
                 .choices = CHOICES("Canon (stretched)", "Square pixels"),
                 .advanced = 1,                  /* v5.60 */
                 .help    = "Taller HFR sets: REC screen / Canon MP4 via Canon's HD 720p develop path, square pixels.",
-                .help2   = "Full: whole frame 16:9. 1080p / +40: full width, black band below. Raw unaffected.",
+                .help2   = "Full: whole frame 16:9. 1080p / +40: centred, black bars on screen (MP4: blue top bar). Raw unaffected.",
             },
 #ifdef RT_RESEARCH  /* v5.60: research kits only */
             {
@@ -4749,9 +4752,17 @@ static struct menu_entry rr_menu[] = {
                 .max     = 2,
                 .choices = CHOICES("OFF", "Opti origin out px", "Opti origin in px"),
                 .help    = "v5.59 proof: 1080p / +40 with Square pixels: moves the REC screen / MP4 picture down to centre.",
-                .help2   = "Not saved. Set before REC. Look at the top band: black, streaks, green or noise. Raw unaffected.",
+                .help2   = "Not saved; ON (out px) at boot since v5.65 (proven). OFF = picture at the top. Raw unaffected.",
             },
 #endif
+            {
+                .name    = "Canon MP4 (HFR)",
+                .priv    = &hfrtall_mp4,
+                .max     = 1,
+                .choices = CHOICES("Keep", "Delete after REC"),
+                .help    = "Canon records its own 1280x720 MP4 next to ML's MLV in HFR. Delete: removed after the clip.",
+                .help2   = "Only when the MLV ended without errors. Canon still writes the MP4 during REC (card speed).",
+            },
             {
                 .name    = "Auto Canon HFR",
                 .priv    = &hfrtall_auto,

@@ -30,6 +30,8 @@
 #include "romremap_r.h"
 #include "hfrtall_r.h"
 #include "property.h"
+#include "bmp.h"
+#include "zebra.h"
 
 #ifndef MEM
 #define MEM(x) (*(volatile uint32_t *)(x))
@@ -326,7 +328,7 @@ static uint32_t ht_v_cut(uint32_t h) { return h - 24 < HT_V_CUTMAX ? h - 24 : HT
  * (1080p: 218, +40: 138, full: 270). Variant 2 = the other reading (input px): 270 - (1260 - (cut - 3)) / 2 (1080p:
  * 180). The window then starts above input row 0: what Opti shows there (black / edge rows / green / memory) is the
  * question the test answers. Not saved (a freeze must not come back at the next boot). */
-int hfrtall_cen = 0;
+int hfrtall_cen = 1;                    /* v5.65: centred by default (camera-proven v5.59..v5.64) */
 static int ht_view_cen;                 /* centre variant the view words were applied with */
 #ifdef RT_RESEARCH
 static volatile int ht_od_have[2];      /* v5.63 Opti dump taken: [0] standby, [1] REC */
@@ -617,7 +619,7 @@ static int ht_cpu1_probe(uint32_t want)
 static int ht_apply(int sel)
 {
     int col = sel - 3;
-    ht_log("t=%d v5.64 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
+    ht_log("t=%d v5.65 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
            ht_rows[col], ht_vd[col], (int)HT_SMODE(), (int)HT_SLOT(), (int)MEM(HT_PATH + 0x1c), (int)MEM(HT_PATH + 0x24));
     uint32_t sd = MEM(HT_SDPTR);
     ht_base = sd - (HT_SDROM - HT_FROM);
@@ -825,6 +827,146 @@ static int ht_boot_resume(int sel)      /* first tick of the power-on: 1 = apply
  * built with another alt than the record 3 height froze v5.43 at REC (1106 rows, alt 786). So the set goes in
  * BEFORE HFR standby is built (FHD movie, mode 7, or standby to be re-entered), and REC is refused while the running
  * standby's alt (Mem1Path +0x24) differs from the rows Canon would switch to. */
+/* v5.65 HFR REC screen band cover (riz): with the centred picture Opti paints a light-blue band above it (hard-wired
+ * fill, hfr-desk.md 6l/6m: no register holds it). The band is only on the screen and in Canon's MP4; the MLV never has
+ * it. During HFR REC with the centred entry active, ML draws an opaque black bar over the band rows of the LV image
+ * (rows 0 .. 270 - origin y of the 720-row output, + 1 LV row), redrawn every ~2 s and after the ML menu closes. */
+int hfrtall_band_rows(void)
+{
+    if (!ht_view_on || !ht_view_cen || HT_SMODE() != 9 || MEM(0x18D90) != 0xE11D4C84u) return 0;
+    uint32_t oy = ht_v_oy(ht_view_on, ht_view_cen);
+    return oy < 270 ? (int)(270 - oy) : 0;
+}
+static int ht_bd_on, ht_bd_x, ht_bd_y, ht_bd_w, ht_bd_h, ht_bd_logged;
+int hfrtall_band_bottom(void) { return ht_bd_on ? ht_bd_y + ht_bd_h : 0; }
+void hfrtall_overlay_tick(int menu, int tick)
+{
+    int rows = hfrtall_band_rows();
+    if (!rows)
+    {
+        if (ht_bd_on) bmp_fill(COLOR_EMPTY, ht_bd_x, ht_bd_y, ht_bd_w, ht_bd_h);
+        ht_bd_on = 0; ht_bd_logged = 0;
+        return;
+    }
+    if (menu) { ht_bd_on = 0; return; }             /* the menu draws over it; redraw as soon as it closes */
+    if (ht_bd_on && tick % 8) return;
+    struct vram_info *v = get_yuv422_vram();        /* also refreshes the overlay geometry */
+    if (!v || !vram_lv.width || !vram_lv.height) return;
+    int lr = (rows * vram_lv.height + 719) / 720 + 1;
+    int x0 = LV2BM_X(0), x1 = LV2BM_X(vram_lv.width), y0 = LV2BM_Y(0), y1 = LV2BM_Y(lr);
+    if (x1 <= x0 || y1 <= y0) return;
+    ht_bd_x = x0; ht_bd_y = y0; ht_bd_w = x1 - x0; ht_bd_h = y1 - y0;
+    bmp_fill(COLOR_BLACK, ht_bd_x, ht_bd_y, ht_bd_w, ht_bd_h);
+    ht_bd_on = 1;
+    if (!ht_bd_logged)
+    {
+        ht_bd_logged = 1;
+        ht_log("t=%d band cover: %d of 720 rows -> LV %dx%d rows 0..%d -> BMP x %d y %d w %d h %d\n", get_ms_clock(), rows,
+               vram_lv.width, vram_lv.height, lr - 1, ht_bd_x, ht_bd_y, ht_bd_w, ht_bd_h);
+    }
+}
+
+/* v5.65 Canon MP4 cleanup (riz): Canon records its own 1280x720 MP4 during HFR REC. With Movie > RAW video (R) >
+ * Canon MP4 (HFR) = Delete, the MP4(s) Canon wrote during an ML HFR clip are deleted once Canon has closed them,
+ * ONLY if ML's MLV ended without a write/encoder error and has frames (the MP4 is then not the only copy).
+ * Which files: a baseline (highest MP4 number in the DCIM folder) is taken every ~5 s in HFR standby; after the clip,
+ * MP4s numbered above it in the same folder (1 or 2, sizes stable over 1 s) are removed. Folder change, more than 2
+ * new files, or no baseline -> nothing is deleted (logged). */
+CONFIG_INT("r.rawrec.hfrmp4", hfrtall_mp4, 0);
+static char ht_mp_dir[48];
+static int ht_mp_base = -1, ht_mp_pending, ht_mp_stage, ht_mp_n;
+static uint32_t ht_mp_t, ht_mp_t0;
+static char ht_mp_name[2][16];
+static uint32_t ht_mp_size[2];
+static int ht_mp_num(const char *n)
+{
+    if (strlen(n) != 12 || strcmp(n + 8, ".MP4")) return -1;
+    int v = 0;
+    for (int i = 4; i < 8; i++) { if (n[i] < '0' || n[i] > '9') return -1; v = v * 10 + n[i] - '0'; }
+    return v;
+}
+/* returns the highest MP4 number in the folder (-1 none / error); files above 'above' go to names/sizes (count in *n) */
+static int ht_mp_scan(int above, char names[][16], uint32_t *sizes, int *n)
+{
+    struct fio_file file;
+    int top = -1; *n = 0;
+    struct fio_dirent *d = FIO_FindFirstEx(get_dcim_dir(), &file);
+    if (IS_ERROR(d)) return -2;
+    do {
+        if (file.mode & ATTR_DIRECTORY) continue;
+        int v = ht_mp_num(file.name);
+        if (v < 0) continue;
+        if (v > top) top = v;
+        if (above >= 0 && v > above)
+        {
+            if (*n < 2) { snprintf(names[*n], 16, "%s", file.name); sizes[*n] = file.size; }
+            (*n)++;
+        }
+    } while (FIO_FindNextEx(d, &file) == 0);
+    FIO_FindClose(d);
+    return top;
+}
+void hfrtall_clip_done(int ok)
+{
+    if (!hfrtall_mp4) return;
+    if (!ok || ht_mp_base < 0)
+    {
+        ht_log("t=%d Canon MP4 kept: %s\n", get_ms_clock(), !ok ? "the MLV clip had an error or no frames" : "no folder baseline yet");
+        return;
+    }
+    ht_mp_pending = 1; ht_mp_stage = 0; ht_mp_t = ht_mp_t0 = get_ms_clock();
+}
+static void ht_mp_tick(int idle)
+{
+    static int t;
+    if (!hfrtall_mp4) { ht_mp_pending = 0; ht_mp_base = -1; return; }
+    uint32_t now = get_ms_clock(), m = HT_SMODE();
+    if (!ht_mp_pending)
+    {
+        if (idle && m == 8 && (ht_mp_base < 0 || ++t % 20 == 0))
+        {
+            int n, b = ht_mp_scan(-1, 0, 0, &n);
+            if (b >= -1) { ht_mp_base = b < 0 ? 0 : b; snprintf(ht_mp_dir, sizeof(ht_mp_dir), "%s", get_dcim_dir()); }
+        }
+        return;
+    }
+    if (!idle || m == 9) { ht_mp_t = now; return; }     /* Canon still recording / closing */
+    if (now - ht_mp_t < 3000) return;
+    if (strcmp(get_dcim_dir(), ht_mp_dir))
+    {
+        ht_log("t=%d Canon MP4 kept: DCIM folder changed (%s -> %s)\n", now, ht_mp_dir, get_dcim_dir());
+        ht_mp_pending = 0; ht_mp_base = -1; return;
+    }
+    char nm[2][16]; uint32_t sz[2]; int n;
+    ht_mp_scan(ht_mp_base, nm, sz, &n);
+    if (n == 0 || n > 2)
+    {
+        if (n > 2 || now - ht_mp_t0 > 30000)
+        {
+            ht_log("t=%d Canon MP4 kept: %d new MP4 file(s) above %04d\n", now, n, ht_mp_base);
+            ht_mp_pending = 0; ht_mp_base = -1;
+        }
+        return;
+    }
+    int same = ht_mp_stage && n == ht_mp_n;
+    for (int i = 0; same && i < n; i++) same = !strcmp(nm[i], ht_mp_name[i]) && sz[i] == ht_mp_size[i];
+    if (!same)
+    {   /* first look, or Canon still growing it: look again in ~1 s */
+        ht_mp_n = n; ht_mp_stage = 1;
+        for (int i = 0; i < n; i++) { snprintf(ht_mp_name[i], 16, "%s", nm[i]); ht_mp_size[i] = sz[i]; }
+        ht_mp_t = now - 2000;
+        return;
+    }
+    for (int i = 0; i < n; i++)
+    {
+        char path[80]; snprintf(path, sizeof(path), "%s/%s", ht_mp_dir, nm[i]);
+        int r = FIO_RemoveFile(path);
+        ht_log("t=%d Canon MP4 %s (%d MB): %s\n", now, nm[i], (int)(sz[i] >> 20), r ? "delete FAILED" : "deleted");
+        if (!r) NotifyBox(2500, "Canon MP4 deleted: %s", nm[i]);
+    }
+    ht_mp_pending = 0; ht_mp_base = -1;                /* fresh baseline in standby */
+}
+
 int hfrtall_alt_ok(void)
 {
     if (HT_SMODE() != 8 || MEM(HT_PATH + 0x28) != 1) return 1;     /* not HFR standby: nothing to compare */
@@ -838,9 +980,10 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
     /* v5.49 boot safety: nothing is applied until the setting has been changed in this power-on (a saved taller set
      * that froze the body would otherwise re-apply at every boot) */
     static int last_sel = -1, session_ok;
+    ht_mp_tick(idle);                   /* v5.65 Canon MP4 cleanup */
 #ifndef RT_RESEARCH
     hfrtall_tab = 2;                    /* v5.60 product build: FHD V offset + grid (camera-proven fix), menu entry gone */
-    hfrtall_cen = 0;
+    hfrtall_cen = 1;                    /* v5.65: centred REC screen (camera-proven), band covered on screen */
 #endif
     if (ht_ln_state == 2 && idle && HT_SMODE() != 9) ht_ln_write();     /* v5.52 RAM probe file, after REC */
     if (last_sel < 0) { last_sel = sel; session_ok = ht_boot_resume(sel); }
