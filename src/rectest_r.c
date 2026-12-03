@@ -4717,6 +4717,14 @@ static struct menu_entry rr_menu[] = {
                 .help2   = "Full: whole frame 16:9. 1080p / +40: full width, black band below. Raw unaffected.",
             },
             {
+                .name    = "HFR centre test",
+                .priv    = &hfrtall_cen,
+                .max     = 2,
+                .choices = CHOICES("OFF", "Opti origin out px", "Opti origin in px"),
+                .help    = "v5.59 proof: 1080p / +40 with Square pixels: moves the REC screen / MP4 picture down to centre.",
+                .help2   = "Not saved. Set before REC. Look at the top band: black, streaks, green or noise. Raw unaffected.",
+            },
+            {
                 .name    = "Auto Canon HFR",
                 .priv    = &hfrtall_auto,
                 .max     = 1,

@@ -312,6 +312,7 @@ static const struct ht_vw ht_vw[] = {
     { 0xE1225164, 762 },        /* Win28 h (EDMAC write to MEMNAVI 0x10012) */
     { 0xE123928C, 4 },          /* MvDevelop lookup {9, 0, 0, 4}: entry 4 -> 14 (HD 720p, record 0xE1239CF4 2240x1260) */
     { 0xE11D3FD8, 13 },         /* MvPostDevelop lookup {9, 0, 0, 0, 13}: entry 13 -> 10 (HD 720p, k -768 / -768) */
+    { 0xE11D4D0C, 270 },        /* v5.59: PostDev entry 10 +0x88 Opti origin y (u16, +0x8A = 0); changed only by the centre test */
 };
 #define HT_NV (sizeof(ht_vw) / sizeof(ht_vw[0]))
 #define HT_V_CUTMAX 1266
@@ -319,7 +320,22 @@ static const struct ht_vw ht_vw[] = {
 #define HT_V_ROWB   3372u
 static uint32_t ht_view_on;           /* rows the view words were applied for, 0 = Canon's */
 static uint32_t ht_v_cut(uint32_t h) { return h - 24 < HT_V_CUTMAX ? h - 24 : HT_V_CUTMAX; }
-static uint32_t ht_v_new(unsigned i, uint32_t h) { return i == 0 ? h : i < 3 ? ht_v_cut(h) : i == 3 ? 14 : 10; }
+/* v5.59 centre test (desk hfr-centre-desk.md, hfr-desk.md 6k): the developed picture is cut - 3 rows of the 1260-row
+ * Opti input, at the top. Opti zooms about the input centre after adding the origin, so the origin acts in OUTPUT px
+ * (fits v5.13 S1b): moving the picture to the middle of the 720-row output = origin y 270 - (1260 - (cut - 3)) / 3.5
+ * (1080p: 218, +40: 138, full: 270). Variant 2 = the other reading (input px): 270 - (1260 - (cut - 3)) / 2 (1080p:
+ * 180). The window then starts above input row 0: what Opti shows there (black / edge rows / green / memory) is the
+ * question the test answers. Not saved (a freeze must not come back at the next boot). */
+int hfrtall_cen = 0;
+static int ht_view_cen;                 /* centre variant the view words were applied with */
+static uint32_t ht_v_oy(uint32_t h, int cen)
+{
+    uint32_t c = ht_v_cut(h);
+    if (!cen || c >= HT_V_CUTMAX) return 270;
+    uint32_t d = 1260 - (c - 3);
+    return cen == 1 ? 270 - (2 * d + 3) / 7 : 270 - d / 2;
+}
+static uint32_t ht_v_new(unsigned i, uint32_t h) { return i == 0 ? h : i < 3 ? ht_v_cut(h) : i == 3 ? 14 : i == 4 ? 10 : ht_v_oy(h, ht_view_cen); }
 static void ht_v_wr(unsigned i, uint32_t v)
 {
     uint32_t *r = (uint32_t *)romremap_ram(ht_vw[i].a);
@@ -348,8 +364,9 @@ static void ht_view_restore(void)
 }
 static void ht_view_apply(uint32_t h)
 {
-    if (ht_view_on == h) return;
+    if (ht_view_on == h && ht_view_cen == hfrtall_cen) return;
     ht_view_restore();
+    ht_view_cen = hfrtall_cen;
     int bad = 0;
     for (unsigned i = 0; i < HT_NV; i++)
     {
@@ -358,6 +375,7 @@ static void ht_view_apply(uint32_t h)
         { bad++; ht_log("  view %08x: RAM %x view %x, want %x\n", (int)ht_vw[i].a, r ? (int)*r : -1, (int)MEM(ht_vw[i].a), (int)ht_vw[i].old); }
     }
     if (MEM(0xE1239280) != 9 || MEM(0xE11D3FC8) != 9) bad++;     /* lookup keys */
+    if (MEM(0xE11D4D08) != 0x01E00101 || MEM(0xE11D4D14) != 0xE11D3E4C) bad++;  /* v5.59: entry 10 origin x / RectSkip, k record */
     if (bad) { ht_log("t=%d HFR tall screen: %d words unexpected, Canon's view kept\n", get_ms_clock(), bad); return; }
     for (unsigned i = 0; i < HT_NV; i++) ht_v_wr(i, ht_v_new(i, h));
     if (!ht_v_cpu1(h))
@@ -368,8 +386,8 @@ static void ht_view_apply(uint32_t h)
         return;
     }
     ht_view_on = h;
-    ht_log("t=%d HFR tall screen: REC cut 2248x%d, develop 2240x1260 (MvDev 14), Opti -> 1280x720 k -768/-768 (PostDev 10); cpu1 sees all\n",
-           get_ms_clock(), (int)ht_v_cut(h));
+    ht_log("t=%d HFR tall screen: REC cut 2248x%d, develop 2240x1260 (MvDev 14), Opti -> 1280x720 k -768/-768 (PostDev 10), origin y %d (centre test %d); cpu1 sees all\n",
+           get_ms_clock(), (int)ht_v_cut(h), (int)ht_v_oy(h, ht_view_cen), ht_view_cen);
 }
 
 /* v5.56: the magenta line at frame rows 786/787 (hfr-desk.md 6i, desk 2026-12-02). SapHivshd loads a per-row V-offset
@@ -508,6 +526,8 @@ void hfrtall_rec_settled(void)
                ht_tab_obj(ir) ? (int)MEM(ir + 0x1B0) : 0, ht_tab_obj(ir) ? (int)MEM(ir + 0x148) : 0);
     }
     if (!ht_view_on) return;
+    ht_log("  screen: PostDev entry %x (want e11d4c84), origin y word %x, Opti offset regs set0 %x set1 %x (centre test %d)\n",
+           (int)MEM(0x18D90), (int)MEM(0xE11D4D0C), (int)*(volatile uint32_t *)0xD0450350, (int)*(volatile uint32_t *)0xD04505A0, ht_view_cen);
     uint32_t c = ht_v_cut(ht_view_on);
     if (c >= HT_V_CUTMAX) return;
     if (MEM(0xD530)) { ht_log("  screen: Canon 10-bit output on, rows %d.. not cleared\n", (int)c); return; }
@@ -529,7 +549,7 @@ static int ht_cpu1_probe(uint32_t want)
 static int ht_apply(int sel)
 {
     int col = sel - 3;
-    ht_log("t=%d v5.58 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
+    ht_log("t=%d v5.59 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
            ht_rows[col], ht_vd[col], (int)HT_SMODE(), (int)HT_SLOT(), (int)MEM(HT_PATH + 0x1c), (int)MEM(HT_PATH + 0x24));
     uint32_t sd = MEM(HT_SDPTR);
     ht_base = sd - (HT_SDROM - HT_FROM);
@@ -732,7 +752,7 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
                 ht_dram_set(ht_rows[want - 3]);
                 ht_log("t=%d defect geometry copy: 786 -> %d (mode %d)\n", get_ms_clock(), (int)MEM(HT_DCOPY + 0x4C), (int)m);
             }
-            if (ht_view_wanted(want) && !ht_view_on) ht_view_apply(ht_rows[want - 3]);
+            if (ht_view_wanted(want) && (!ht_view_on || ht_view_cen != hfrtall_cen)) ht_view_apply(ht_rows[want - 3]);
             else if (!ht_view_wanted(want) && ht_view_on) ht_view_restore();
             ht_tab_sync(ht_rows[want - 3] != 786 ? hfrtall_tab : 0);    /* v5.56: follows the menu, survives an LV restart */
         }
