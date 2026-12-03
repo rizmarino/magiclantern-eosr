@@ -495,18 +495,29 @@ static void ht_tab_sync(int want)
  * Rich + Lite globals 0x000..0x2FC and the per-set holes 0x358 / 0x35C / 0x590 (+0x250 n, n = 0..4), once in HFR
  * standby with the screen words applied and once 1 s into REC -> ML/LOGS/HFRFILL.TXT ("addr value", for
  * fill_decode.py). Plain reads of a block ML already reads (0x350 / 0x5A0 since v5.59); nothing is written. */
-#define HT_OD_N   (192 + 15)
-static uint32_t ht_od[2][HT_OD_N];
+/* v5.64: + the blocks v5.63 did not read (desk hfr-outbuf-desk.md: the fill is made in Opti -> Orca, not in RAM):
+ * Opti 0x300..0x340 and 0xD94..0xFFC, Opti cache 0x1000..0x10FC, Orca output block 0xD045D000..0xDFFC. Still read-only. */
+static const uint32_t ht_od_rng[][2] = {        /* {first address, words} */
+    { 0xD0450000u, 192 }, { 0xD0450300u, 17 }, { 0xD0450D94u, 155 }, { 0xD0451000u, 64 }, { 0xD045D000u, 1024 },
+};
+#define HT_OD_NR  (sizeof(ht_od_rng) / sizeof(ht_od_rng[0]))
+#define HT_OD_N   (192 + 17 + 155 + 64 + 1024 + 15)
+static uint32_t *ht_od[2];              /* v5.64: heap (2 x 5.8 KB), allocated at the first grab */
 static uint32_t ht_od_meta[2][3];       /* ms clock, mode, PostDev entry pointer */
 static uint32_t ht_od_addr(int i)
 {
-    if (i < 192) return 0xD0450000u + 4 * i;
+    for (unsigned r = 0; r < HT_OD_NR; r++)
+    {
+        if (i < (int)ht_od_rng[r][1]) return ht_od_rng[r][0] + 4 * i;
+        i -= ht_od_rng[r][1];
+    }
     static const uint16_t hole[3] = { 0x358, 0x35C, 0x590 };
-    i -= 192;
     return 0xD0450000u + hole[i % 3] + 0x250 * (i / 3);
 }
 static void ht_od_grab(int k)
 {
+    if (!ht_od[k]) ht_od[k] = malloc(HT_OD_N * 4);
+    if (!ht_od[k]) return;
     for (int i = 0; i < HT_OD_N; i++) ht_od[k][i] = *(volatile uint32_t *)ht_od_addr(i);
     ht_od_meta[k][0] = get_ms_clock(); ht_od_meta[k][1] = HT_SMODE(); ht_od_meta[k][2] = MEM(0x18D90);
     ht_od_have[k] = 1;
@@ -606,7 +617,7 @@ static int ht_cpu1_probe(uint32_t want)
 static int ht_apply(int sel)
 {
     int col = sel - 3;
-    ht_log("t=%d v5.63 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
+    ht_log("t=%d v5.64 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
            ht_rows[col], ht_vd[col], (int)HT_SMODE(), (int)HT_SLOT(), (int)MEM(HT_PATH + 0x1c), (int)MEM(HT_PATH + 0x24));
     uint32_t sd = MEM(HT_SDPTR);
     ht_base = sd - (HT_SDROM - HT_FROM);
