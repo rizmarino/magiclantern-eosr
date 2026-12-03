@@ -514,7 +514,9 @@ static void ht_ln_write(void)
  * developer reads (else the last FHD frame's bottom shows under the picture) */
 void hfrtall_rec_settled(void)
 {
+#ifdef RT_RESEARCH  /* v5.60: the RAM probe (500 KB copy 3 s into REC + HFRM<rows>.BIN per clip) only in research kits */
     if (!ht_ln_state) { ht_ln_state = 1; task_create("ht_ram", 0x1e, 0x1000, ht_ln_task, 0); }
+#endif
     uint32_t h0 = MEM(HT_DCOPY + 0x4C);
     if (ht_applied && hfrtall_rows() != 786) ht_dram_set(hfrtall_rows());
     ht_log("t=%d HFR REC settled: defect geometry copy %x: w %d h %d -> %d/%d +54 %d (rows %d)\n", get_ms_clock(), (int)HT_DCOPY,
@@ -535,6 +537,7 @@ void hfrtall_rec_settled(void)
     ht_log("t=%d HFR tall screen: rows %d..%d of the develop input cleared (black band under the picture)\n", get_ms_clock(), (int)c, HT_V_CUTMAX - 1);
 }
 
+static void ht_ses_mark(void);          /* v5.60 boot resume (below) */
 static int ht_cpu1_probe(uint32_t want)
 {
     int c1 = -1, calls = 0, c7 = -1, n7 = 0; uint32_t v1 = 0, v7 = 0;
@@ -592,6 +595,7 @@ static int ht_apply(int sel)
         return 0;
     }
     ht_applied = sel;
+    ht_ses_mark();                      /* v5.60 boot resume */
     ht_log("  applied %d values%s, mode %d\n", (int)HT_NW, need_rec ? " + MEM1 records 3 / 7 alt (cpu1 sees them)" : "",
            (int)HT_SMODE());
     if (ht_view_wanted(sel)) ht_view_apply(ht_rows[col]);
@@ -656,11 +660,16 @@ static void ht_hb_task(void *unused)
     info_led_off();
     ht_hb_run = 0;
 }
+static volatile int ht_rec_pending;     /* v5.60: set applied at the REC press; checked once Canon is out of mode 9 */
 void hfrtall_hb_start(void)
 {
-    if (!ht_applied || ht_hb_run) return;
+    if (!ht_applied) return;
+    ht_rec_pending = ht_applied;
+#ifdef RT_RESEARCH  /* v5.60: heartbeat log + card LED blinker (freeze hunt) only in research kits */
+    if (ht_hb_run) return;
     ht_hb_run = 1;
     task_create("ht_hb", 0x1c, 0x1000, ht_hb_task, 0);
+#endif
 }
 
 /* v5.58 Auto Canon HFR. PROP_MOVIE_HFR 0x8004006B = Canon's Movie > High Frame Rate (0 Disable, 1 Enable): the v5.57
@@ -706,6 +715,47 @@ static void ht_auto_step(int stby)
     }
 }
 
+int hfrtall_auto_busy(void) { return hfrtall_auto && ht_auto_sel > 0 && ht_auto_phase < 3; }   /* v5.60: REC message */
+
+/* v5.60 boot resume: the camera-proven taller sets (3 1080p, 4 full) come back by themselves at the next power-on once
+ * the set has finished an HFR REC, instead of 'select it again (boot safety)'. Not after a power-on that applied a set
+ * and then ended without ML's shutdown config save (freeze, battery pull): ML/SETTINGS/HFRBOOT.SES holds the number of
+ * the last power-on that applied a set (written at the apply, before any REC), magic.cfg the number of the last
+ * power-on that shut down cleanly. File number > saved number = that power-on never shut down cleanly. */
+CONFIG_INT("r.rawrec.hfrok", hfrtall_okset, 0);   /* set that finished a REC (3 / 4), 0 = none: reselect at boot */
+CONFIG_INT("r.rawrec.hfrses", hfrtall_ses, 0);    /* power-on number, saved at clean shutdown */
+#define HT_SES_FILE "ML/SETTINGS/HFRBOOT.SES"
+static int ht_ses_marked;
+static int ht_ses_read(void)
+{
+    char b[16] = { 0 };
+    FILE *f = FIO_OpenFile(HT_SES_FILE, O_RDONLY | O_SYNC);
+    if (!f) return -1;
+    int n = FIO_ReadFile(f, b, sizeof(b) - 1);
+    FIO_CloseFile(f);
+    return n > 0 ? atoi(b) : -1;
+}
+static void ht_ses_mark(void)           /* first apply of a taller set in this power-on (status task, never during REC) */
+{
+    if (ht_ses_marked) return;
+    ht_ses_marked = 1;
+    char b[16]; int n = snprintf(b, sizeof(b), "%d\n", hfrtall_ses);
+    FILE *f = FIO_CreateFile(HT_SES_FILE);
+    if (f) { FIO_WriteFile(f, b, n); FIO_CloseFile(f); }
+}
+static int ht_boot_resume(int sel)      /* first tick of the power-on: 1 = apply the saved set without reselecting */
+{
+    int saved = hfrtall_ses, last = ht_ses_read();
+    int clean = last <= saved;          /* also: no file (-1) */
+    hfrtall_ses = MAX(saved, last) + 1;
+    int ok = clean && (sel == 3 || sel == 4) && sel == hfrtall_okset;
+    if (!clean) hfrtall_okset = 0;      /* proven again only by a REC that finishes */
+    if (sel >= 3 || !clean)
+        ht_log("t=%d boot: power-on %d, last apply in %d, last clean shutdown %d: %s, set %d (proven %d): %s\n", get_ms_clock(),
+               hfrtall_ses, last, saved, clean ? "clean" : "NOT clean", sel, hfrtall_okset, ok ? "applied again" : "waits for a reselect");
+    return ok;
+}
+
 /* v5.44: Canon builds HFR standby (SAP 7) with the alt size of record 7 and keeps it for the REC switch; standby
  * built with another alt than the record 3 height froze v5.43 at REC (1106 rows, alt 786). So the set goes in
  * BEFORE HFR standby is built (FHD movie, mode 7, or standby to be re-entered), and REC is refused while the running
@@ -723,9 +773,20 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
     /* v5.49 boot safety: nothing is applied until the setting has been changed in this power-on (a saved taller set
      * that froze the body would otherwise re-apply at every boot) */
     static int last_sel = -1, session_ok;
+#ifndef RT_RESEARCH
+    hfrtall_tab = 2;                    /* v5.60 product build: FHD V offset + grid (camera-proven fix), menu entry gone */
+    hfrtall_cen = 0;
+#endif
     if (ht_ln_state == 2 && idle && HT_SMODE() != 9) ht_ln_write();     /* v5.52 RAM probe file, after REC */
-    if (last_sel < 0) last_sel = sel;
+    if (last_sel < 0) { last_sel = sel; session_ok = ht_boot_resume(sel); }
     else if (sel != last_sel) { session_ok = 1; last_sel = sel; }
+    if (ht_rec_pending && idle && HT_SMODE() != 9)
+    {   /* v5.60: Canon is back out of HFR REC and ML's clip ended: the body survived a REC with this set */
+        if (ht_rec_pending == 3 || ht_rec_pending == 4) hfrtall_okset = ht_rec_pending;
+        ht_log("t=%d REC with set %d finished (mode %d), back at the next power-on: %s\n", get_ms_clock(), ht_rec_pending,
+               (int)HT_SMODE(), hfrtall_okset == ht_rec_pending ? "yes" : "no (test set)");
+        ht_rec_pending = 0;
+    }
     int want = ok && session_ok && sel >= 3 && sel <= 9 ? sel : 0;
     if (hfrtall_view > 1) hfrtall_view = 1;                           /* v5.58: v5.57's 'centred' (2) is gone */
     if (want != ht_auto_sel) { ht_auto_sel = want; ht_auto_phase = 0; ht_auto_t = get_ms_clock(); }

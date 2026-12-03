@@ -11,7 +11,7 @@ ML records raw sensor data as MLV files instead of Canon's H.264. Two ways:
 ## Quick start
 1. Canon: movie mode, **Movie rec size 4K 23.98p** (or FHD), Movie digital IS off.
 2. ML (Trash): Movie > **RAW video (R)**: ON. Inside (PLAY on the entry):
-   Resolution **Full frame**, Bit depth **10-bit**, Compression **Lossless**, Lossless source **Direct**.
+   Resolution **Full frame**, Bit depth **10-bit**, Compression **Lossless** (Lossless source is **Direct** by default).
 3. Close the ML menu, press **REC**. Press REC again to stop. Clips go to the card root as `M<day>-<hhmm>.MLV`
    (with `.M00`, `.M01` parts for long clips).
 4. On the PC: `python3 tools/eosr/lossless/crx2mlv.py M27-1522.MLV`, then open the `_RAW.MLV` in MLV App.
@@ -25,24 +25,29 @@ ML records raw sensor data as MLV files instead of Canon's H.264. Two ways:
 | Frame guide, Screen view | | [4k-frame-height.md](4k-frame-height.md) |
 | Bit depth | 14 / 12 / 10-bit | 10-bit is the usual choice for 4K |
 | Compression | OFF / Lossless | Lossless needed for 4K Full frame and 3840x2160 |
-| Lossless source | Copy / **Direct** / Direct+verify | Direct: Canon's encoder reads the frame buffer itself; needed for 29.97p. +verify stores 1 uncompressed frame per second (diagnostic) |
-| Lossless copy-out | HPCopy / HPCopy+EDMAC | two copy engines (faster); 12-bit 4K 29.97p always uses HPCopy |
+| Lossless source | Copy / **Direct** (default) / Direct+verify | under **Advanced...**. Direct: Canon's encoder reads the frame buffer itself; needed for 29.97p. +verify stores 1 uncompressed frame per second (diagnostic) |
+| Lossless copy-out | HPCopy / HPCopy+EDMAC | under **Advanced...**. Two copy engines (faster); 12-bit 4K 29.97p always uses HPCopy |
 | HFR with Canon REC | OFF / ON (default ON) | in Canon's High Frame Rate movie mode, REC starts Canon's clip **and** an ML lossless raw clip at 100 / 119.88 fps: see [High frame rate](#high-frame-rate-100--11988-fps) |
+| HFR rows | Canon 3 of 5, 3x3 top, 3x3 centred, 3x3 1080p ~89fps, 3x3 full ~78fps | 3x3 = square pixels. 1080p (2304x1106) and full (2304x1290) read more rows at a lower rate, NTSC only; ML turns Canon's HFR off and on itself to switch, and after one REC the set comes back by itself at the next power-on |
+| HFR tall screen, Auto Canon HFR | | under **Advanced...**: square-pixel REC screen for 1080p / full (default), and ML switching Canon's HFR itself (default ON; OFF = do it in Canon's menu) |
 | Pre-record | OFF / 0.5 / 1 / 2 s | 1st REC arms (PRE-REC), 2nd REC starts the clip that far back, 3rd stops. Trash cancels |
 | Audio | OFF / ON | camera mic or input into the MLV, 48 kHz stereo; needs Canon Sound recording Auto or Manual |
 | Audio meters | OFF / ON | L/R bars while recording |
 | Crop marker | OFF / ON | frame around the recorded area (needs Global Draw ON) |
 | Data rate | (info) | rate the current setting needs, and the card speed measured in the last clip |
+| Advanced... | | shows the entries marked "under Advanced..." above (an entry set to something other than its default is always shown) |
 
 ## High frame rate (100 / 119.88 fps)
-ML records raw at Canon's own high frame rate, **alongside** Canon's 720p H.264 clip. This is not 1080p: the sensor
+ML records raw at Canon's own high frame rate, **alongside** Canon's 720p H.264 clip. With HFR rows at Canon 3 of 5
+(the default) this is not 1080p: the sensor
 reads only 786 rows in Canon's HFR mode (2304x786, about 2256x762 real pixels, the rest is subsampling), which is the
 same detail as Canon's own HFR file.
 
 1. Canon: movie mode, **Movie rec size HFR: Enable** (119.88P; 100P needs Video system PAL). Manual focus: Canon's
    HFR recording has no AF.
-2. ML: RAW video (R) ON, Bit depth **10-bit**, Compression **Lossless**, Lossless source **Direct**, **HFR with Canon
-   REC** ON (the default). Audio, Pre-record and Verify are not used in HFR.
+2. ML: RAW video (R) ON, Bit depth **10-bit**, **HFR with Canon REC** ON (the default). HFR clips are always lossless
+   with the Direct source, whatever Compression and Lossless source are set to. Audio, Pre-record and Verify are not
+   used in HFR.
 3. Press **REC**: Canon records its clip; about 3 s later ML starts the raw clip (`M<day>-<hhmm>.MLV`, 120000/1001 or
    100000/1000 fps in the file). Press REC again, or let Canon stop: both stop together. Wait for the screen to settle
    (about 2 s) before the next REC, or Canon records alone.

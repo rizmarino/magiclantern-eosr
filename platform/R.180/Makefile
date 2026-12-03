@@ -18,6 +18,7 @@ RESTARTSTART = 0xb0080 # 0xb0078 in ROM
 CFLAGS_PLATFORM = -mthumb -mlong-calls
 ifdef R_TESTS
 CFLAGS_PLATFORM += -DRR_P2   # v5.36: romremap gets the FUN_e06c2842 page (FHD fast fps test)
+CFLAGS_PLATFORM += -DRT_RESEARCH   # v5.60: research menu entries / probes inside product files (rectest_r, hfrtall_r)
 endif
 PLATFORM_ARCH = armv7-a
 

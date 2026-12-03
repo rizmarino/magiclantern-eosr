@@ -123,7 +123,7 @@ static const uint16_t rt_crop_wh[][2] = { { 1920, 1080 }, { 1920, 960 }, { 1920,
  * (algsmgr type 0 = Canon's lossless CR3 profile, crxtest_r.c) into MLV VIDF blocks; a PC tool (crx2mlv.py)
  * turns the clip into a standard uncompressed MLV. No audio and no pre-record with it yet. */
 static CONFIG_INT("r.rawrec.crx", rr_crx, 0);
-static CONFIG_INT("r.rawrec.crxsrc", rr_crx_src, 0);
+static CONFIG_INT("r.rawrec.crxsrc", rr_crx_src, 1);   /* v5.60: default Direct (the recommended choice; the entry is under Advanced...) */
 static CONFIG_INT("r.rawrec.xsplit", rr_xsplit, 1);   /* v4.32: Direct copy-out on HPCopy + EDMAC (v4.31) or HPCopy only; v4.48: 2 = pipelined */    /* v4.28: 0 copy, 1 direct, 2 direct + RAWV verify frames */
 #define RT_CROP_FULL 3
 static const int rt_dur_s[] = { 10, 20, 40 };
@@ -203,7 +203,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.58"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.60"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -271,6 +271,11 @@ static void rr_hfr_bc(const char *fmt, ...)
  * restored once Canon has left mode 9 (never during Canon's REC: the per-gain lists are sent every frame). RAM only;
  * a power cycle restores them too. Canon's own HFR clip and screen look vertically squeezed-up (stretched) meanwhile. */
 static CONFIG_INT("r.rawrec.hfr33", rr_hfr33, 0);   /* Movie > RAW video (R) > HFR rows: 0 Canon 3 of 5, 1 3x3 top, 2 3x3 centred */
+#ifdef RT_RESEARCH
+#define RR_H33_MAX 9                    /* v5.60: research kits: + timing / +40 / bisection test sets */
+#else
+#define RR_H33_MAX 4                    /* v5.60: product: up to 3x3 full (camera-proven sets only) */
+#endif
 struct rr_h33w { uint32_t ram, old, top, ctr; };
 static const struct rr_h33w rr_h33w[] = {
     { 0x415012F4, 0x19201244, 0x19201242, 0x19201242 },   /* k2 w21 reg 0x64 row pattern (ROM 0xE1C61AF4) */
@@ -3156,6 +3161,12 @@ static void rt_task(void *unused)
     c_bpp = c_dng ? (sp_bits ? 12 : 10) : rt_fmt_bpp[rt_fmt_sel];
     c_crx = rr_crx && c_mlv;            /* v4.25 */
     c_crxd = c_crx ? rr_crx_src : 0;    /* v4.28 */
+    if (c_hfr && c_mlv && (!c_crx || !c_crxd))
+    {   /* v5.60: HFR clips are always lossless Direct (raw at 100-120 fps is 216-362 MiB/s): no more refusing the clip
+         * ('need Lossless Direct') when the menu holds another choice */
+        rt_printf("v5.60 HFR: lossless Direct used (menu: Compression %s, source %d)\n", rr_crx ? "Lossless" : "OFF", rr_crx_src);
+        c_crx = 1; c_crxd = 1;
+    }
     if (c_hfr && c_crxd == 2) c_crxd = 1;   /* v5.29: no verify frames at 100-120 fps (EDMAC copy in the capture task) */
     const int pre_on = rr_active && c_mlv && rr_pre_sel > 0 && rr_pre_sel < COUNT(rr_pre_ms) && !c_hfr;   /* v5.29: no pre-record in HFR */   /* v4.8; v4.26 also lossless */
     if (c_crx) rt_printf("v4.26 lossless (CRX) clip, source %s\n", c_crxd == 2 ? "direct + verify (v4.28)" : c_crxd ? "direct (v4.28)" : "copy");
@@ -3964,7 +3975,10 @@ static void rr_status_task(void *unused)
     {
         msleep(250);
         tall4k_tick();                     /* v4.81: Taller 4K mode watcher (no task of its own: DryOS task limit) */
-        hfrtall_tick(rr_hfr33, rr_on && rr_hfr_on && rr_crx && rr_crx_src, !rr_active && !rr_hfr_req && !rt_busy,
+#if !defined(RT_RESEARCH) && !defined(RT_HOST)
+        if (rr_hfr33 > RR_H33_MAX) rr_hfr33 = 0;   /* v5.60: product build: a test set saved by a research kit is not kept */
+#endif
+        hfrtall_tick(rr_hfr33, rr_on && rr_hfr_on, !rr_active && !rr_hfr_req && !rt_busy,   /* v5.60: HFR = lossless Direct always */
                      lv && lv_movie_select == LVMS_ENABLE_MOVIE);   /* v5.44: set in FHD movie (mode 7) or HFR standby, checks inside */
         if (rr_h33_on && !rr_active && !rr_hfr_req && rr_h33_restore())   /* v5.42: Canon was still in mode 9 at the clip end */
             rr_hfr_bc("t=%d HFR rows: Canon's 3x5 words restored after Canon left mode 9\n", get_ms_clock());
@@ -4236,8 +4250,9 @@ int handle_rawrec_keys(struct event *event)
             if (rr_active) rr_stop = 1;     /* Canon stops too; the clip also ends when Canon leaves mode 9 */
             else if (hfr == 1 && !rt_busy && !hfrtall_alt_ok())
             {
-                /* v5.44: standby was built for another height than Canon would switch to (v5.43 froze this way) */
-                NotifyBox(4000, "HFR rows: turn HFR off and on in Canon's menu first");
+                /* v5.44: standby was built for another height than Canon would switch to (v5.43 froze this way);
+                 * v5.60: say so plainly, and that ML is on it when Auto Canon HFR is still switching */
+                NotifyBox(4000, hfrtall_auto_busy() ? "HFR rows: ML is restarting HFR, wait" : "HFR rows: Canon HFR off, then on");
                 return rr_key_log(p, 1);
             }
             else if (hfr == 1 && !rt_busy)
@@ -4464,9 +4479,16 @@ static int rr_hfr_menu_mode(void)
 static MENU_UPDATE_FUNC(rr_hfr_update)
 {
     if (!rr_hfr_on) { MENU_SET_WARNING(MENU_WARN_INFO, "OFF: in Canon HFR, REC records 59.94p raw only."); return; }
-    if (!rr_crx || !rr_crx_src) MENU_SET_WARNING(MENU_WARN_ADVICE, "HFR needs Lossless + Direct source.");
-    else if (rr_hfr_menu_mode()) MENU_SET_WARNING(MENU_WARN_INFO, "HFR: REC starts Canon 720p + raw");
+    if (rr_hfr_menu_mode()) MENU_SET_WARNING(MENU_WARN_INFO, "HFR: REC starts Canon 720p + raw (always lossless, Direct).");   /* v5.60 */
     else MENU_SET_WARNING(MENU_WARN_INFO, "For Canon movie High Frame Rate: Enable.");
+}
+/* v5.60: Resolution: say what a choice needs instead of leaving it to the data rate line / the clip result */
+static MENU_UPDATE_FUNC(rr_res_update)
+{
+    if (rt_crop_sel == 7 && !rr_crx)
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "3840x2160 uncompressed is faster than any card: set Compression Lossless.");
+    else if (rt_crop_sel >= 4 && rt_crop_sel <= 6)
+        MENU_SET_WARNING(MENU_WARN_INFO, "Needs Canon movie size 4K for this width (FHD: 2304 wide).");
 }
 static MENU_UPDATE_FUNC(rr_h33_update)
 {
@@ -4484,7 +4506,7 @@ static MENU_UPDATE_FUNC(rr_main_update)
     else MENU_SET_VALUE("%dx%d %d-bit", rt_crop_wh[rt_crop_sel][0], rt_crop_wh[rt_crop_sel][1], bpp);
     if (rr_hfr_on && rr_hfr_menu_mode())    /* v5.29 */
     {
-        MENU_SET_VALUE("HFR 2304x786, %d-bit", bpp);
+        MENU_SET_VALUE("HFR 2304x%d, %d-bit", (int)RR_HFR_ROWS(), bpp);   /* v5.60: taller sets show their rows */
         MENU_SET_WARNING(MENU_WARN_INFO, "HFR: REC starts Canon 720p + raw");
     }
     if (tall4k_active()) MENU_SET_VALUE(t4_pmode == 1 ? "4K 16:9 4104x2312, 10-bit" : t4_pmode == 3 ? "4K wide 4320x2168, 10-bit" : t4_pmode == 4 ? "4K wide 16:9 4320x2430, 10-bit" : "4K tall 4104x2648, 10-bit");
@@ -4629,6 +4651,7 @@ static struct menu_entry rr_menu[] = {
                 .priv    = &rt_crop_sel,
                 .max     = 7,
                 .choices = CHOICES("1920x1080", "1920x960", "1920x800", "Full frame", "2560x1080", "2560x1440", "2880x1216", "3840x2160"),
+                .update  = rr_res_update,       /* v5.60 */
                 .help    = "2560 and 2880 need Canon movie size 4K (1:1 pixels, narrower view). In FHD they shrink",
                 .help2   = "to 2304 wide. Full frame: FHD 2256x1268, 4K 4104x2168. 4K Full frame and 3840x2160 need Lossless.",
             },
@@ -4679,6 +4702,7 @@ static struct menu_entry rr_menu[] = {
                 .priv    = &rr_crx_src,
                 .max     = 2,
                 .choices = CHOICES("Copy", "Direct", "Direct+verify"),
+                .advanced = 1,                  /* v5.60: under Advanced... (shown anyway when not the default) */
                 .help    = "Copy: each frame is copied, then compressed. Direct (recommended): the encoder reads Canon's",
                 .help2   = "frame buffer itself (less memory traffic, needed for 29.97p). +verify: diagnostic, 1 raw frame/s.",
             },
@@ -4687,6 +4711,7 @@ static struct menu_entry rr_menu[] = {
                 .priv    = &rr_xsplit,
                 .max     = 1,
                 .choices = CHOICES("HPCopy", "HPCopy+EDMAC"),
+                .advanced = 1,                  /* v5.60 */
                 .help    = "Direct source: HPCopy+EDMAC copies each compressed frame on two engines (faster, v4.31).",
                 .help2   = "HPCopy: one engine. 12-bit 4K 29.97p always uses HPCopy (any overlap froze it).",
             },
@@ -4696,26 +4721,28 @@ static struct menu_entry rr_menu[] = {
                 .max     = 1,
                 .update  = rr_hfr_update,
                 .help    = "Canon HFR (119.88/100 fps): REC starts Canon's 720p clip and records raw 2304x786 too.",
-                .help2   = "Lossless 10-bit, no audio. Raw starts ~3 s after Canon. 100 fps keeps ~99% of frames, 119.88 ~90%.",
+                .help2   = "Always lossless Direct, no audio. Raw starts ~3 s after Canon. 100 fps keeps ~99% of frames, 119.88 ~90%.",
             },
             {
                 .name    = "HFR rows",
                 .priv    = &rr_hfr33,
-                .max     = 9,
+                .max     = RR_H33_MAX,          /* v5.60: product build stops at 3x3 full; test sets in research kits */
                 .choices = CHOICES("Canon 3 of 5", "3x3 top", "3x3 centred", "3x3 1080p ~89fps", "3x3 full ~78fps", "timing test", "3x3 +40 rows test",
                                    "+40 sensor+engine", "+40 sensor+records", "3x3 slow control"),
                 .update  = rr_h33_update,
                 .help    = "3x3: square px, 2304x786 2.9:1. 1080p: 2304x1106 89.2 fps. Full: 2304x1290 (FHD's frame) 77.7 fps.",
-                .help2   = "1080p/full/timing: choose in FHD movie (HFR off), then turn HFR on. NTSC only. Research.",
+                .help2   = "1080p/full: NTSC only. ML restarts Canon HFR itself; after one REC they also come back at power-on.",
             },
             {
                 .name    = "HFR tall screen",
                 .priv    = &hfrtall_view,
                 .max     = 1,
                 .choices = CHOICES("Canon (stretched)", "Square pixels"),
+                .advanced = 1,                  /* v5.60 */
                 .help    = "Taller HFR sets: REC screen / Canon MP4 via Canon's HD 720p develop path, square pixels.",
                 .help2   = "Full: whole frame 16:9. 1080p / +40: full width, black band below. Raw unaffected.",
             },
+#ifdef RT_RESEARCH  /* v5.60: research kits only */
             {
                 .name    = "HFR centre test",
                 .priv    = &hfrtall_cen,
@@ -4724,13 +4751,16 @@ static struct menu_entry rr_menu[] = {
                 .help    = "v5.59 proof: 1080p / +40 with Square pixels: moves the REC screen / MP4 picture down to centre.",
                 .help2   = "Not saved. Set before REC. Look at the top band: black, streaks, green or noise. Raw unaffected.",
             },
+#endif
             {
                 .name    = "Auto Canon HFR",
                 .priv    = &hfrtall_auto,
                 .max     = 1,
+                .advanced = 1,                  /* v5.60 */
                 .help    = "Taller sets: ML turns Canon's High Frame Rate off / on itself once the set is applied.",
-                .help2   = "Pick the set, close the ML menu, wait ~3 s for HFR standby. OFF: use Canon's menu. Research.",
+                .help2   = "Pick the set, close the ML menu: HFR standby with the new rows in ~3 s. OFF: Canon's menu by hand.",
             },
+#ifdef RT_RESEARCH  /* v5.60: research kits only; the product build always uses FHD V offset+grid (camera-proven) */
             {
                 .name    = "HFR tall tables",
                 .priv    = &hfrtall_tab,
@@ -4739,6 +4769,7 @@ static struct menu_entry rr_menu[] = {
                 .help    = "Taller HFR sets: Canon's FHD shading tables for the REC screen / MP4 (HFR's end at row 786).",
                 .help2   = "Canon HFR = v5.55 behaviour: thin magenta line at 60% height. Raw unaffected. Research.",
             },
+#endif
             {
                 .name    = "Pre-record",
                 .priv    = &rr_pre_sel,
@@ -4776,6 +4807,7 @@ static struct menu_entry rr_menu[] = {
                 .help    = "Needed at 23.98p / 29.97p. Card: write speed measured during the last clip.",
                 .help2   = "Hardware-tested: 2560x1440 10-bit 23.98p, 2560x1080 10-bit 29.97p (40 s each).",
             },
+            MENU_ADVANCED_TOGGLE,               /* v5.60: copy-out / source / HFR screen + auto switches under Advanced... */
             MENU_EOL,
         },
     },

@@ -7,6 +7,7 @@ int hfrtall_vd(void);                   /* SensorDrive VD of slot 10 (463 = Cano
 int hfrtall_33(void);                   /* the applied set reads 3x3 rows */
 const char *hfrtall_state(void);        /* menu text */
 void hfrtall_hb_start(void);           /* v5.46: heartbeat log + card LED from the REC press */
+int hfrtall_auto_busy(void);            /* v5.60: Auto Canon HFR is still switching Canon's HFR for the chosen set */
 int hfrtall_alt_ok(void);              /* v5.44: not in HFR standby, or its alt rows (+0x24) = hfrtall_rows() */
 void hfrtall_tick(int sel, int ok, int idle, int lvok);
 extern int hfrtall_view;                /* v5.50 menu: 1 = HFR REC screen with square pixels (Canon's HD 720p develop path) */
