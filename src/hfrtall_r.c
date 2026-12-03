@@ -328,6 +328,9 @@ static uint32_t ht_v_cut(uint32_t h) { return h - 24 < HT_V_CUTMAX ? h - 24 : HT
  * question the test answers. Not saved (a freeze must not come back at the next boot). */
 int hfrtall_cen = 0;
 static int ht_view_cen;                 /* centre variant the view words were applied with */
+#ifdef RT_RESEARCH
+static volatile int ht_od_have[2];      /* v5.63 Opti dump taken: [0] standby, [1] REC */
+#endif
 static uint32_t ht_v_oy(uint32_t h, int cen)
 {
     uint32_t c = ht_v_cut(h);
@@ -367,6 +370,9 @@ static void ht_view_apply(uint32_t h)
     if (ht_view_on == h && ht_view_cen == hfrtall_cen) return;
     ht_view_restore();
     ht_view_cen = hfrtall_cen;
+#ifdef RT_RESEARCH
+    ht_od_have[0] = 0;                  /* v5.63: a fresh standby dump for the new words */
+#endif
     int bad = 0;
     for (unsigned i = 0; i < HT_NV; i++)
     {
@@ -483,12 +489,57 @@ static void ht_tab_sync(int want)
 #define HT_M_A0    0x4000u
 #define HT_M_N     (0x80000u - HT_M_A0)
 #define HT_M_RN    (0x1000u + 0x2000u)  /* v5.54: + engine registers 0xD0413000..0xD0413FFF, 0xD041E000..0xD041FFFF */
+#ifdef RT_RESEARCH
+/* v5.63 Opti fill hunt (desk hfr-fill-desk.md route F step 1): the light-blue band above the centred picture is a
+ * constant Opti paints for out-of-input taps; no Canon code writes it. Read-only dump of Engine::Opti (0xD0450000):
+ * Rich + Lite globals 0x000..0x2FC and the per-set holes 0x358 / 0x35C / 0x590 (+0x250 n, n = 0..4), once in HFR
+ * standby with the screen words applied and once 1 s into REC -> ML/LOGS/HFRFILL.TXT ("addr value", for
+ * fill_decode.py). Plain reads of a block ML already reads (0x350 / 0x5A0 since v5.59); nothing is written. */
+#define HT_OD_N   (192 + 15)
+static uint32_t ht_od[2][HT_OD_N];
+static uint32_t ht_od_meta[2][3];       /* ms clock, mode, PostDev entry pointer */
+static uint32_t ht_od_addr(int i)
+{
+    if (i < 192) return 0xD0450000u + 4 * i;
+    static const uint16_t hole[3] = { 0x358, 0x35C, 0x590 };
+    i -= 192;
+    return 0xD0450000u + hole[i % 3] + 0x250 * (i / 3);
+}
+static void ht_od_grab(int k)
+{
+    for (int i = 0; i < HT_OD_N; i++) ht_od[k][i] = *(volatile uint32_t *)ht_od_addr(i);
+    ht_od_meta[k][0] = get_ms_clock(); ht_od_meta[k][1] = HT_SMODE(); ht_od_meta[k][2] = MEM(0x18D90);
+    ht_od_have[k] = 1;
+}
+static void ht_od_write(void)
+{
+    FILE *f = FIO_CreateFile("ML/LOGS/HFRFILL.TXT");
+    if (!f) { ht_log("  Opti dump: HFRFILL.TXT NOT written\n"); return; }
+    static const char *nm[2] = { "standby", "REC +1 s" };
+    for (int k = 0; k < 2; k++)
+    {
+        if (!ht_od_have[k]) continue;
+        my_fprintf(f, "# %s: t=%d mode %d PostDev entry %08x rows %d origin y word %d centre test %d\n", nm[k],
+                   (int)ht_od_meta[k][0], (int)ht_od_meta[k][1], (int)ht_od_meta[k][2], hfrtall_rows(),
+                   (int)MEM(0xE11D4D0C), ht_view_cen);
+        for (int i = 0; i < HT_OD_N; i++) my_fprintf(f, "%08x %08x\n", (int)ht_od_addr(i), (int)ht_od[k][i]);
+    }
+    FIO_CloseFile(f);
+    ht_log("t=%d Opti dump: ML/LOGS/HFRFILL.TXT written (standby %d, REC %d)\n", get_ms_clock(), ht_od_have[0], ht_od_have[1]);
+}
+#endif
 static uint8_t *ht_ln_buf;
 static volatile int ht_ln_state;     /* 0 idle, 1 task running, 2 captured (write pending) */
 static uint32_t ht_ln_hdr[8];
 static void ht_ln_task(void *unused)
 {
+#ifdef RT_RESEARCH
+    msleep(1000);                       /* v5.63: Opti register dump 1 s into REC (read-only) */
+    if (HT_SMODE() == 9 && ht_view_on && MEM(0x18D90) == 0xE11D4C84u) ht_od_grab(1);
+    msleep(2000);
+#else
     msleep(3000);
+#endif
     if (HT_SMODE() != 9) { ht_ln_state = 0; return; }
     uint8_t *b = fio_malloc(HT_M_N + HT_M_RN);
     if (!b) { ht_log("  RAM probe: no memory\n"); ht_ln_state = 0; return; }
@@ -504,6 +555,9 @@ static void ht_ln_task(void *unused)
 }
 static void ht_ln_write(void)
 {
+#ifdef RT_RESEARCH
+    if (ht_od_have[1]) { ht_od_write(); ht_od_have[0] = ht_od_have[1] = 0; }
+#endif
     char fn[32]; snprintf(fn, sizeof(fn), "ML/LOGS/HFRM%d.BIN", (int)ht_ln_hdr[1]);
     FILE *f = FIO_CreateFile(fn);
     if (f) { FIO_WriteFile(f, ht_ln_hdr, sizeof(ht_ln_hdr)); FIO_WriteFile(f, ht_ln_buf, HT_M_N + HT_M_RN); FIO_CloseFile(f); }
@@ -552,7 +606,7 @@ static int ht_cpu1_probe(uint32_t want)
 static int ht_apply(int sel)
 {
     int col = sel - 3;
-    ht_log("t=%d v5.59 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
+    ht_log("t=%d v5.63 HFR tall: apply setting %d (rows %d, VD %d): mode %d slot %d +1c %d +24 %d\n", get_ms_clock(), sel,
            ht_rows[col], ht_vd[col], (int)HT_SMODE(), (int)HT_SLOT(), (int)MEM(HT_PATH + 0x1c), (int)MEM(HT_PATH + 0x24));
     uint32_t sd = MEM(HT_SDPTR);
     ht_base = sd - (HT_SDROM - HT_FROM);
@@ -817,6 +871,9 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
             else if (!ht_view_wanted(want) && ht_view_on) ht_view_restore();
             ht_tab_sync(ht_rows[want - 3] != 786 ? hfrtall_tab : 0);    /* v5.56: follows the menu, survives an LV restart */
         }
+#ifdef RT_RESEARCH
+        if (idle && stby && ht_view_on && hfrtall_alt_ok() && !ht_od_have[0]) ht_od_grab(0);   /* v5.63 Opti dump */
+#endif
         int au = hfrtall_auto && ht_auto_phase < 3;
         if (hfrtall_auto && idle) ht_auto_step(stby);
         if (m == 7) snprintf(ht_state, sizeof(ht_state), au ? "set: ML turns HFR on (close menu)" : "set: now turn HFR on (Canon menu)");
