@@ -1419,7 +1419,7 @@ static void t4_census_task(void *unused)
 static void t4_cselect(void *priv, int delta)
 {
     if (t4_running || t4_cs_running) { NotifyBox(2000, "Taller 4K test already running"); return; }
-    if (t4_pmode) { NotifyBox(3000, "Set 4K frame height to Normal first"); return; }
+    if (t4_pmode) { NotifyBox(3000, "Set 4K tall/wide (R) OFF first"); return; }
     t4_cs_running = 1;
     task_create("t4census", 0x1e, 0x1000, t4_census_task, 0);
     NotifyBox(4000, "Width census: close the ML menu to start");
@@ -1430,7 +1430,7 @@ static void t4_wselect(void *priv, int delta)
      * v4.96: priv 1 = "Longer line, no raw tap" (HD +16, width unchanged), 2 = wider +64 with HD +16 (blank kept) */
     int v = priv ? *(int *)priv : 2;
     if (t4_running) { NotifyBox(2000, "Taller 4K test already running"); return; }
-    if (t4_pmode) { NotifyBox(3000, "Set 4K frame height to Normal first"); return; }
+    if (t4_pmode) { NotifyBox(3000, "Set 4K tall/wide (R) OFF first"); return; }
     t4_persist_run = 0; t4_dump = 0; t4_tap = 0; t4_hold = 0;   /* v4.98: never hold a test width */
     t4_drows = 0; t4_dcols = (v == 1 || v == 5) ? 0 : (v == 4 || v == 6) ? 56 : 64; t4_dhd = 16;
     if (v == 7) t4_dcols = 0;                            /* v5.01 W4a: longer line, normal width, 0x76 = 0xaa (left half) */
@@ -1540,7 +1540,7 @@ int tall4k_keys(int k)
     if (k == 0x20 && !t4_running && t4_soon)
     { NotifyBox(2000, "4K height: switching, wait"); return 0; }   /* v4.86: REC hit the switch in v4.85 */
     if (!t4_holding) return 1;
-    if (k == 0x20 && !rawrec_on()) { NotifyBox(3000, "REC: turn on Movie > RAW video (R)"); return 0; }
+    if (k == 0x20 && !rawrec_on()) { NotifyBox(3000, "REC: turn on Movie > 4K tall/wide (R)"); return 0; }
     if (k != BGMT_MENU && k != BGMT_PLAY && k != BGMT_PRESS_SET) return 1;
     if (rawrec_running() || RECORDING) { NotifyBox(2000, "Stop recording first"); return 0; }
     if (!t4_key_pend)
@@ -1703,12 +1703,12 @@ void tall4k_guide_tick(void)
 extern int get_global_draw(void);
 MENU_UPDATE_FUNC(tall4k_height_update)
 {
-    /* v4.85: Movie > RAW video (R) > 4K frame height (was Debug > Taller 4K mode, v4.79-v4.84) */
+    /* v4.85: Movie > RAW video (R) > 4K frame height (was Debug > Taller 4K mode, v4.79-v4.84); v5.67: Movie > 4K tall/wide (R) */
     if (!t4_pmode) return;
     if (t4_holding && t4_persist_run) MENU_SET_RINFO("ON");
     else if (t4_suspend) MENU_SET_RINFO("paused");
     else MENU_SET_RINFO("waiting");
-    if (!rawrec_on()) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Only with RAW video (R) ON: Canon video stays normal 4K.");
+    if (!rawrec_on()) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Only with 4K tall/wide (R) ON: Canon video stays normal 4K.");
     else if (get_global_draw()) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Needs Overlay > Global Draw OFF.");
     else if (t4_suspend && t4_nomag[0]) MENU_SET_WARNING(MENU_WARN_ADVICE, "Paused: %s. AF method 1-point AF? Then Normal and back.", t4_nomag);
     else if (t4_suspend) MENU_SET_WARNING(MENU_WARN_ADVICE, "Paused (%s): set Normal and back to retry.", t4_result[0] ? t4_result : "failed switch");
@@ -1721,7 +1721,7 @@ MENU_UPDATE_FUNC(tall4k_view_update)
 {
     /* v5.14: Movie > RAW video (R) > Screen view */
     if (!t4_view) return;
-    if (!t4_pmode) MENU_SET_WARNING(MENU_WARN_INFO, "Used with 4K frame height 16:9, Tall or Wide 16:9 (23.98p).");
+    if (!t4_pmode) MENU_SET_WARNING(MENU_WARN_INFO, "Used when 4K tall/wide (R) is 16:9, Tall or Wide 16:9 (23.98p).");
     else if (t4_holding && t4_persist_run && t4_wf) MENU_SET_RINFO("ON");
     else if (t4_holding && t4_persist_run && t4_wf_why[0]) MENU_SET_WARNING(MENU_WARN_ADVICE, "Centre view now: %s.", t4_wf_why);
     else if (t4_pmode == 3) MENU_SET_WARNING(MENU_WARN_ADVICE, "Wide 4320x2168 keeps the centre view (too few rows). Use Wide 16:9.");
@@ -1733,8 +1733,8 @@ static struct menu_entry t4_menu[] = {
     {
         .name     = "Taller 4K tests",
         .select   = menu_open_submenu,
-        .help     = "Step-by-step taller 4K test tools (v4.61-v4.78). Everyday use: Movie > RAW video (R) >",
-        .help2    = "4K frame height. Don't run these while a frame height other than Normal is set.",
+        .help     = "Step-by-step taller 4K test tools (v4.61-v4.78). Everyday use: Movie >",
+        .help2    = "4K tall/wide (R). Don't run these while 4K tall/wide (R) is ON.",
         .children = (struct menu_entry[]) {
             {
                 .name    = "Taller 4K rows",
