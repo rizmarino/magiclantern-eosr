@@ -194,6 +194,85 @@ static const struct { uint8_t i, st; uint32_t v; } t4_ogtab[] = {   /* i = index
 int t4_ogbar = 3;                       /* menu (rectest_r.c, RT_RESEARCH): 0 OFF, 1..5 = 50..54 px of a 720-px picture */
 static int t4_ogbar_n, t4_ogbar_g[5];   /* draws in this hold; last width, left x, right x, y, rows (logged by the main task) */
 static const char *t4_og_name(int st) { return st == 1 ? "P0 bars" : st == 2 ? "T0 sizes" : st == 3 ? "Fill" : st == 4 ? "Fit" : "off"; }
+/* v5.74 research (desk stage OG-screen, ghidra/notes/ogscreen-desk.md): 3:2 picture on the LCD panel under Fill.
+ * The panel is written by the Orca "Panel" port through the OrcaPary resizer: vertical record index 19 at 0xE0F65BA4
+ * (ratio 4 / 15, 288 + 288 rows), picked by Orca Panel row {1, 6} at 0xE0F6DEAC. Canon places the picture with the
+ * movie LCD record of property 0x30050 at 0xE1DB2380 {1024, 682, 1024, 576, 0, 0, 0, 53} (pointer to the property
+ * at RAM 0x8464, read at every delivered frame). Fill squeezes the 3840x2520 develop into Canon's 3840x2160 product;
+ * the resizer at 14 / 45 (336 + 336 rows) stretches it back: 1024x672 at screen y 5, undistorted.
+ * Movie > 4K tall/wide (R) > 3:2 screen test (plain int, OFF at every power-on; Open gate + view test Fill only):
+ *   1 L0 log : nothing written; logs pointer, records, Orca modes, display type, Pary registers, panel rows.
+ *   2 P1     : ONE word, screen y 53 -> 0 (Canon's photo 3:2 value). Predicted: picture at the top edge, bar below.
+ *   3 S1     : the 5 resizer words. Predicted: undistorted, bottom 14 pct of the frame cut off at the lower bar.
+ *   4 S2     : S1 + picture H 576 -> 672, screen y 53 -> 5. Predicted: whole 3:2 frame, 5-row bars.
+ * The display words are only written when MEM(0x8464) points at the ROM property (0xE1DB2360): a RAM copy might be
+ * saved back to flash. Written in magnify (both records are idle there), apply order Den, Num, 2^21 / Num, rows 1,
+ * rows 2, screen y, H; restored in reverse. NOT camera-run. */
+int t4_ogs;                             /* menu (rectest_r.c, RT_RESEARCH): 0 OFF, 1 L0 log, 2 P1, 3 S1, 4 S2 */
+static int t4_ogs_run;                  /* the stage the running switch was started for */
+static int t4_os;                       /* stage planned / applied for the running switch, 0 = none */
+static char t4_os_why[24];              /* why the stage was refused, "" = not refused */
+#define T4_OS_PTR   0x8464u             /* DeliverStage: pointer to property 0x30050 (movie display rectangles) */
+#define T4_OS_PROP  0xE1DB2360u
+#define T4_OS_DREC  0xE1DB2380u         /* movie LCD record {VRAM W, H, picture W, H, src x, y, screen x, y} */
+#define T4_OS_PARY  0xE0F65BA4u         /* OrcaPary vertical record, index 19 (14 words) */
+#define T4_OS_ROW   0xE0F6DEACu         /* Orca Panel row {I mode 1, Panel mode 6} (15 words, check only) */
+static const uint32_t t4_os_pary_old[14] = { 0, 4, 15, 524288, 3, 6, 288, 1, 3, 0, 288, 9, 3, 0 };
+static const uint32_t t4_os_drec_old[8] = { 1024, 682, 1024, 576, 0, 0, 0, 53 };
+static const uint32_t t4_os_row_old[15] = { 1, 6, 19, 3840, 2160, 1024, 682, 0, 0, 0, 54, 1024, 576, 0, 0 };
+static const struct { uint32_t a, old; uint8_t st; } t4_ostab[] = {   /* apply order; st: 3 = S1 and S2, 4 = S2 only, 2 = P1 */
+    { 0xE0F65BAC, 15,     3 },          /* Den 15 -> 45 (before Num: 4 / 45 is a plain reduce) */
+    { 0xE0F65BA8, 4,      3 },          /* Num 4 -> 14 */
+    { 0xE0F65BB0, 524288, 3 },          /* round(2^21 / Num) -> 149797 */
+    { 0xE0F65BBC, 288,    3 },          /* rows, Y division 1 -> 336 (after the ratio: 336 rows at 4 / 15 would wait for input) */
+    { 0xE0F65BCC, 288,    3 },          /* rows, Y division 2 -> 336 */
+    { 0xE1DB239C, 53,     2 },          /* screen y -> 0 (P1) / 5 (S2), before H */
+    { 0xE1DB238C, 576,    4 },          /* picture H -> 672 */
+};
+#define T4_NOS ((int)(sizeof(t4_ostab) / sizeof(t4_ostab[0])))
+static uint32_t *t4s_os[T4_NOS];
+static const char *t4_os_name(int st) { return st == 1 ? "L0 log" : st == 2 ? "P1" : st == 3 ? "S1" : st == 4 ? "S2" : "off"; }
+static uint32_t t4_os_val(int i, int st)   /* the value word i should hold in stage st */
+{
+    static const uint32_t s1[5] = { 45, 14, 149797, 336, 336 };
+    if (i < 5) return (st == 3 || st == 4) ? s1[i] : t4_ostab[i].old;
+    if (i == 5) return st == 2 ? 0 : st == 4 ? 5 : 53;
+    return st == 4 ? 672 : 576;
+}
+static int t4_os_writes(int i, int st) { return i < 5 ? (st == 3 || st == 4) : i == 5 ? (st == 2 || st == 4) : st == 4; }
+static void t4_os_log(const char *when)
+{
+    /* read-only: Canon's pointer and record, Orca modes, display type, Pary vertical registers, panel rows */
+    uint32_t p = MEM(T4_OS_PTR);
+    int pok = !(p & 3) && ((p >= 0x1000 && p < 0x40000000) || (p >= 0xE0000000 && p < 0xE2000000));
+    t4_log("OGS %s: ptr 0x8464 %x, rec %d %d %d %d %d %d %d %d, 3C054 %x, FA28 %d FA30 %d, disp %x\n", when, (int)p,
+           pok ? (int)MEM(p + 0x20) : -1, pok ? (int)MEM(p + 0x24) : -1, pok ? (int)MEM(p + 0x28) : -1, pok ? (int)MEM(p + 0x2C) : -1,
+           pok ? (int)MEM(p + 0x30) : -1, pok ? (int)MEM(p + 0x34) : -1, pok ? (int)MEM(p + 0x38) : -1, pok ? (int)MEM(p + 0x3C) : -1,
+           (int)MEM(0x3C054), (int)MEM(0xFA28), (int)MEM(0xFA30), (int)DV_DISP_TYPE);
+    t4_log("OGS %s: Pary 504 %x 508 %x 514 %x 51C %x 520 %x 53C %x 540 %x 604 %x 60C %x\n", when, (int)MEM(0xD0455504),
+           (int)MEM(0xD0455508), (int)MEM(0xD0455514), (int)MEM(0xD045551C), (int)MEM(0xD0455520), (int)MEM(0xD045553C),
+           (int)MEM(0xD0455540), (int)MEM(0xD0455604), (int)MEM(0xD045560C));
+    t4_log("OGS %s: words %d %d %d %d %d, y %d H %d\n", when, (int)MEM(t4_ostab[0].a), (int)MEM(t4_ostab[1].a), (int)MEM(t4_ostab[2].a),
+           (int)MEM(t4_ostab[3].a), (int)MEM(t4_ostab[4].a), (int)MEM(t4_ostab[5].a), (int)MEM(t4_ostab[6].a));
+    /* panel VRAM luma (UYVY: Y at odd bytes) at rows 300, 560, 600, 640, 670, 678, cols 256..767: rows past 576 that
+     * hold picture (not padding, Y 255 in movie mode) mean the resizer wrote 672 rows */
+    uint32_t v = DV_VRAM_PANEL;
+    if (v >= 0x1000 && !(v & 3))
+    {
+        static const int rows[6] = { 300, 560, 600, 640, 670, 678 };
+        int m[6], mx[6];
+        for (int k = 0; k < 6; k++)
+        {
+            volatile uint8_t *r = (volatile uint8_t *)(v + rows[k] * 2048);
+            int s = 0, hi = 0;
+            for (int x = 256; x < 768; x += 4) { int y = r[2 * x + 1]; s += y; if (y > hi) hi = y; }
+            m[k] = s / 128; mx[k] = hi;
+        }
+        t4_log("OGS %s: panel %x Y mean/max r300 %d/%d r560 %d/%d r600 %d/%d r640 %d/%d r670 %d/%d r678 %d/%d\n", when, (int)v,
+               m[0], mx[0], m[1], mx[1], m[2], mx[2], m[3], mx[3], m[4], mx[4], m[5], mx[5]);
+    }
+    else t4_log("OGS %s: panel VRAM %x not read\n", when, (int)v);
+}
 static void t4_wf_log(const char *when)
 {
     t4_log("WF %s: k %d %d, PD entry %x in %d %d, MD entry %x, dev %d %d, 10b %d\n", when, (int)MEM(T4_PK), (int)MEM(T4_PK + 4),
@@ -539,10 +618,17 @@ static void t4_apply_all(void)
             t4s_vout[0][1] = (T4_OG_CH - 2160) / 2; romremap_flush(t4s_vout[0], 68);
         }
     }
+    if (t4_os >= 2 && t4_og == 3)               /* v5.74 3:2 screen test, in t4_ostab order */
+        for (int i = 0; i < T4_NOS; i++)
+            if (t4s_os[i] && t4_os_writes(i, t4_os)) { *t4s_os[i] = t4_os_val(i, t4_os); romremap_flush(t4s_os[i], 4); }
 }
 
 static void t4_restore_all(void)
 {
+    /* v5.74 3:2 screen test: display H, screen y, then the resizer rows before its ratio (reverse apply order). Old
+     * values only, so this is safe whatever stage ran. The display record is live: it goes back first. */
+    for (int i = T4_NOS - 1; i >= 0; i--)
+        if (t4s_os[i] && *t4s_os[i] != t4_ostab[i].old) { *t4s_os[i] = t4_ostab[i].old; romremap_flush(t4s_os[i], 4); }
     /* v5.72 Open gate view test: the Viton row goes back before the cut rows (row 183 needs the 2526-row cut) */
     if (t4_og >= 2 && t4s_vout[0]) { t4s_vout[0][1] = 3; romremap_flush(t4s_vout[0], 68); }
     /* v5.13: the cut size first (it sizes the raw buffer write) */
@@ -610,11 +696,14 @@ static void t4_restore_all(void)
  * lost a word. 0 = every word as planned on both cores. */
 static int t4_og_c1(void)
 {
-    static const uint32_t a[5] = { T4_PK, T4_PK + 4, 0xE11D41D0, 0xE1239CF0, 0xE12250D0 };
-    const uint32_t want[5] = { (t4_og == 1 || t4_og == 4) ? T4_OG_K : 0, t4_og >= 3 ? T4_OG_K : 0,
-                               t4_og >= 2 ? 2519 : 2159, t4_og >= 2 ? 2520 : 2160, t4_og >= 2 ? T4_OG_CH : 2166 };
+    /* v5.74: + the 3:2 screen test words, one per new page plus the display H (Den, screen y, H) */
+    static const uint32_t a[8] = { T4_PK, T4_PK + 4, 0xE11D41D0, 0xE1239CF0, 0xE12250D0, 0xE0F65BAC, 0xE1DB239C, 0xE1DB238C };
+    const int os = (t4_os >= 2 && t4_og == 3) ? t4_os : 0;
+    const uint32_t want[8] = { (t4_og == 1 || t4_og == 4) ? T4_OG_K : 0, t4_og >= 3 ? T4_OG_K : 0,
+                               t4_og >= 2 ? 2519 : 2159, t4_og >= 2 ? 2520 : 2160, t4_og >= 2 ? T4_OG_CH : 2166,
+                               t4_os_val(0, os), t4_os_val(5, os), t4_os_val(6, os) };
     int bad = 0;
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < (os ? 8 : 5); i++)
     {
         int c = -1, n = 0, rc = 0, k = 0; uint32_t v = 0;
         for (k = 0; k < 3; k++)
@@ -713,7 +802,7 @@ static void t4_nomag_why(void)
 extern int rawrec_on(void);             /* v5.23: the frame height only applies while Movie > RAW video (R) is ON */
 static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
 {
-    int seen13 = 0, rq5 = 0, rq1 = 0, ending = 0, dlg_warned = 0, mchg = 0, afn = 0;
+    int seen13 = 0, rq5 = 0, rq1 = 0, ending = 0, dlg_warned = 0, mchg = 0, afn = 0, oslog = 0;
     uint32_t afsig = 0, aft = 0;            /* v5.16 AF log while held */
     uint32_t t0 = get_ms_clock(), t13 = 0, trq = 0, tstop = 0;
     while (get_ms_clock() - t0 < (uint32_t)timeout_ms)
@@ -727,6 +816,7 @@ static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
              * "confirm") keeps the frame; v4.85 ended it on the first change and the next clip came out normal 4K */
             int ch = t4_pmode != t4_pmode_run || t4_preview != t4_preview_run || t4_wlv != t4_wlv_run || t4_view != t4_view_run || t4_aft != t4_aft_run
                      || (t4_pmode_run == 5 && t4_ogv != t4_ogv_run)   /* v5.72 */
+                     || (t4_pmode_run == 5 && t4_ogs != t4_ogs_run)   /* v5.74 */
                      || !rawrec_on();   /* v5.23: RAW video switched OFF ends it too (at menu close) */   /* v4.89: a preview change re-applies too; v5.10: zoom proof */
             if (ch != mchg)
             {
@@ -741,6 +831,7 @@ static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
             }
         }
         if (t4_end_req) ending = 1;                 /* kept after t4_end_req is cleared at magnify */
+        if (t4_holding && t4_os && !seen13 && !oslog && get_ms_clock() - t0 > 2000) { oslog = 1; t4_os_log("held 2 s"); }   /* v5.74 */
         if (t4_holding && !seen13)
         {   /* v5.16: AF readout words on change while held (AF-ON moves cmosStart), at most every 100 ms, 60 lines */
             uint32_t sg = t4_af_sig();
@@ -922,7 +1013,7 @@ static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
 
 static void t4_task(void *unused)
 {
-    int raw = 0, packed = 0, patched = 0, narrowed = 0, reflex14 = 0, rc = 0, rebuilt = 0, held = 0, wf_bad = 0;
+    int raw = 0, packed = 0, patched = 0, narrowed = 0, reflex14 = 0, rc = 0, rebuilt = 0, held = 0, wf_bad = 0, os_bad = 0;
     static uint32_t base; uint32_t orig_pack[5] = {0}, w0 = 0;
     base = 0;
     static volatile uint32_t *full, *lvt;
@@ -936,8 +1027,9 @@ static void t4_task(void *unused)
     t4_result[0] = 0;
     if (!t4_persist_run) t4_view_run = 0;   /* the whole-frame view only rides on the 4K frame height mode */
     if (!t4_persist_run) t4_ogv_run = 0;
-    t4_wf = 0; t4_wf_why[0] = 0; t4_og = 0;
-    t4_log("=== taller 4K v5.73 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
+    if (!t4_persist_run) t4_ogs_run = 0;
+    t4_wf = 0; t4_wf_why[0] = 0; t4_og = 0; t4_os = 0; t4_os_why[0] = 0;
+    t4_log("=== taller 4K v5.74 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
     for (int k = 0; k < 100 && gui_menu_shown(); k++) msleep(100);
     if (gui_menu_shown() || !lv) { snprintf(t4_result, sizeof(t4_result), "menu open or no LV: not started"); goto out; }
 
@@ -1167,6 +1259,36 @@ static void t4_task(void *unused)
         else if (ogreq) t4_og = ogreq;
         else t4_wf = 1;
     }
+    if (t4_og == 3 && t4_ogs_run)
+    {
+        /* v5.74 3:2 screen test: every gate read-only, before anything is written. Old words through the remap page
+         * (the RAM alias) and through the ROM address, the records' other words, Canon's pointer, Orca modes and the
+         * panel being the display. Any mismatch: the stage is refused, Fill runs as in v5.73. */
+        const char *why = 0;
+        int obad = 0;
+        t4_os_log("plan");
+        for (int i = 0; i < T4_NOS; i++)
+        {
+            t4s_os[i] = rc ? 0 : (uint32_t *)romremap_ram(t4_ostab[i].a);
+            if (!t4s_os[i] || *t4s_os[i] != t4_ostab[i].old || MEM(t4_ostab[i].a) != t4_ostab[i].old)
+            {
+                obad++;
+                t4_log("OGS word %x: %s %x / ROM view %x (want %x)\n", (int)t4_ostab[i].a, t4s_os[i] ? "RAM" : "not mapped",
+                       t4s_os[i] ? (int)*t4s_os[i] : 0, (int)MEM(t4_ostab[i].a), (int)t4_ostab[i].old);
+            }
+        }
+        for (int i = 0; i < 14; i++) if (MEM(T4_OS_PARY + 4 * i) != t4_os_pary_old[i]) obad++;
+        for (int i = 0; i < 8; i++) if (MEM(T4_OS_DREC + 4 * i) != t4_os_drec_old[i]) obad++;
+        for (int i = 0; i < 15; i++) if (MEM(T4_OS_ROW + 4 * i) != t4_os_row_old[i]) obad++;
+        if (MEM(0xE067B1F8) != 0xE0F6DA38 || MEM(0xE067B258) != 0xE0F6577C) obad++;   /* Orca Panel table / Pary V table pointers */
+        if (obad) why = "table differs";
+        else if (t4_ogs_run >= 2 && t4_ogs_run != 3 && MEM(T4_OS_PTR) != T4_OS_PROP) why = "display rec in RAM";
+        else if ((DV_DISP_TYPE & 0x11) != 0x01) why = "not on the LCD";
+        else if (MEM(0xFA28) != 1 || MEM(0xFA30) != 6) why = "Orca modes differ";
+        t4_log("OGS plan: stage %s: %s; %d unexpected, ptr %x\n", t4_os_name(t4_ogs_run), why ? why : "ok", obad, (int)MEM(T4_OS_PTR));
+        if (why) snprintf(t4_os_why, sizeof(t4_os_why), "%s", why);
+        else t4_os = t4_ogs_run;
+    }
     if (T4_DCOLS) t4_log("wide screen fix %d: valid area in_w %d -> %d, x 272 -> %d\n", t4_wlv, T4_W, t4_wlv ? (int)T4_WN : T4_W,
                          t4_wlv == 2 ? 272 + 4 * (int)T4_LU : t4_wlv == 3 ? (int)((272 + 4 * T4_LU + 15) & ~15u) : 272);
     t4_log("preview: %s (valid area y %d h %d, output w %d)\n", t4_preview == 2 ? "fit" : t4_preview ? "squeeze" : "centre",
@@ -1270,6 +1392,22 @@ static void t4_task(void *unused)
         t4_log("OG Opti regs: origin %x %x, rectangle %x %x %x %x\n", (int)MEM(0xD0450350), (int)MEM(0xD04505A0),
                (int)MEM(0xD0450098), (int)MEM(0xD045009C), (int)MEM(0xD04500A0), (int)MEM(0xD04500A4));
         t4_log("OG view verdict (%s): %s\n", t4_og_name(t4_og), wf_bad ? "state MISMATCH" : "state as planned");
+    }
+    if (t4_os)
+    {
+        /* v5.74 3:2 screen test, read-only: did the resizer take the new rows (registers per desk 6.1) and does Canon's
+         * pointer show the patched record? L0 has no verdict. */
+        t4_os_log("after rebuild");
+        uint32_t p = MEM(T4_OS_PTR);
+        int s1 = t4_os == 3 || t4_os == 4;
+        int regs_new = MEM(0xD0455504) == 0x000E002D && MEM(0xD045551C) == 0x014F0000 && MEM(0xD045553C) == 0x014F0000
+                       && MEM(0xD0455604) == 0x014F01FF && MEM(0xD045560C) == 0x014F01FF;
+        int regs_old = MEM(0xD0455504) == 0x0004000F && MEM(0xD045551C) == 0x011F0000 && MEM(0xD045553C) == 0x011F0000;
+        int drec_ok = p == T4_OS_PROP && MEM(p + 0x3C) == t4_os_val(5, t4_os) && MEM(p + 0x2C) == t4_os_val(6, t4_os);
+        os_bad = (t4_os >= 2 && !drec_ok) || (s1 && !regs_new) || MEM(0xFA28) != 1 || MEM(0xFA30) != 6;
+        t4_log("OGS verdict (%s): Pary regs %s, display record %s, Orca %d / %d: %s\n", t4_os_name(t4_os),
+               regs_new ? "NEW" : regs_old ? "old" : "other", drec_ok ? "as planned" : p == T4_OS_PROP ? "old" : "not via ROM",
+               (int)MEM(0xFA28), (int)MEM(0xFA30), t4_os == 1 ? "log only" : os_bad ? "state MISMATCH" : "state as planned");
     }
     t4_log("after rebuild: MEM1 %dx%d (+18 %d, +1c %d), f2 %d, unit %x, live lv7 0x68 %x 0x69 %x\n", (int)m1w, (int)m1h,
            (int)MEM(T4_PATH + 0x18), (int)MEM(T4_PATH + 0x1c), (int)MEM(T4_PATH + 0x6c), (int)MEM(T4_UNIT),
@@ -1415,6 +1553,11 @@ revert:
                 if (t4_persist_run && t4_pmode_run == 5 && t4_ogv_run)   /* v5.72: longest 33 / 32 chars */
                 {
                     if (!t4_og) NotifyBox(8000, "OG test refused: %s", t4_wf_why);
+                    else if (t4_ogs_run && !wf_bad)   /* v5.74: longest "3:2 L0 log refused: display rec in RAM" 37 chars */
+                    {
+                        if (!t4_os) NotifyBox(8000, "3:2 %s refused: %s", t4_os_name(t4_ogs_run), t4_os_why[0] ? t4_os_why : "not Fill");
+                        else NotifyBox(8000, "Fill + 3:2 %s: %s", t4_os_name(t4_os), t4_os == 1 ? "logged" : os_bad ? "differs, see log" : "on");
+                    }
                     else NotifyBox(8000, "Open gate test %s: %s", t4_og_name(t4_og), wf_bad ? "BAD, off" : "on");
                     if (t4_og && wf_bad)
                     {   /* sizes did not come up as planned: leave the test through the normal switch (the watcher in
@@ -1768,6 +1911,7 @@ void tall4k_tick(void)
     t4_wlv_run = t4_wlv;
     t4_view_run = t4_view;
     t4_ogv_run = t4_ogv;                    /* v5.72 */
+    t4_ogs_run = t4_ogs;                    /* v5.74 */
     t4_drows = t4_pmode == 4 ? 264 : t4_pmode == 3 ? 0 : (t4_pmode == 2 || t4_pmode == 5) ? 480 : 200;   /* v5.05: 4 = wide 16:9; v5.70: 5 = Tall */
     if (t4_pmode == 3 || t4_pmode == 4)
     {   /* v5.03: 4K frame height "Wide 4480x2214" = the camera-verified v5.02 set (desk W4c): sensor window 351..1430
@@ -1921,6 +2065,16 @@ MENU_UPDATE_FUNC(tall4k_view_update)
     else if (t4_holding && t4_persist_run && t4_wf) MENU_SET_RINFO("ON");
     else if (t4_holding && t4_persist_run && t4_wf_why[0]) MENU_SET_WARNING(MENU_WARN_ADVICE, "Centre view now: %s.", t4_wf_why);
     else if (t4_pmode == 3) MENU_SET_WARNING(MENU_WARN_ADVICE, "Wide 4320x2168 keeps the centre view (too few rows). Use Wide 16:9.");
+}
+
+MENU_UPDATE_FUNC(tall4k_ogs_update)
+{
+    /* v5.74 research: Movie > 4K tall/wide (R) > 3:2 screen test */
+    if (!t4_ogs) return;
+    if (t4_pmode != 5 || t4_ogv != 3) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Only with Open gate and Open gate view test = Fill.");
+    else if (t4_holding && t4_persist_run && t4_os == t4_ogs) MENU_SET_RINFO("ON");
+    else if (t4_holding && t4_persist_run && t4_ogs_run == t4_ogs && t4_os_why[0]) MENU_SET_WARNING(MENU_WARN_ADVICE, "Refused: %s. Fill runs without it.", t4_os_why);
+    else MENU_SET_WARNING(MENU_WARN_INFO, "Switches ~2 s after the menu closes. OFF again at power-on.");
 }
 
 MENU_UPDATE_FUNC(tall4k_ogv_update)

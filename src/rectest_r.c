@@ -4502,6 +4502,8 @@ extern MENU_UPDATE_FUNC(tall4k_view_update);
 extern int t4_ogv;                       /* v5.72 tall4k_r.c: Open gate view test (plain int, research) */
 extern MENU_UPDATE_FUNC(tall4k_ogv_update);
 extern int t4_ogbar;                     /* v5.73 tall4k_r.c: Fit side bar width choice (plain int, research) */
+extern int t4_ogs;                       /* v5.74 tall4k_r.c: 3:2 screen test stage (plain int, research) */
+extern MENU_UPDATE_FUNC(tall4k_ogs_update);
 #endif
 /* v5.29: Canon's HFR movie mode is set (menu lines): the Mem1Path alt-size words of the HFR path build. Not m_SensorMode:
  * Canon may change live engine state while the ML menu is open (skill rule), the path's config words stay. */
@@ -4983,6 +4985,15 @@ static struct menu_entry rr_menu[] = {
                 .choices = CHOICES("OFF", "50 px", "51 px", "52 px", "53 px", "54 px"),
                 .help    = "Research: black bars ML draws over Canon's blue side strips in Fit (px of 720).",
                 .help2   = "Predicted 51.3. OFF shows the blue strips. Takes effect when the menu closes.",
+            },
+            {
+                .name    = "3:2 screen test",        /* v5.74, desk ogscreen-desk.md; not camera-run */
+                .priv    = &t4_ogs,              /* plain int: OFF at every power-on */
+                .max     = 4,
+                .choices = CHOICES("OFF", "L0 log", "P1 move up", "S1 resizer", "S2 full 3:2"),
+                .update  = tall4k_ogs_update,
+                .help    = "Research, with Open gate view test = Fill: 3:2 picture on the LCD (1024x672).",
+                .help2   = "L0 logs only, P1 1 word, S1 5 resizer words, S2 all 7. Stop on it, close the menu.",
             },
             {
                 .name    = "cpu1 probe cache op",
