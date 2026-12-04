@@ -4761,7 +4761,7 @@ static struct menu_entry rr_menu[] = {
                 .max     = 1,
                 .choices = CHOICES("Keep", "Delete after REC"),
                 .help    = "Canon records its own 1280x720 MP4 next to ML's MLV in HFR. Delete: removed after the clip.",
-                .help2   = "Only when the MLV ended without errors. Canon still writes the MP4 during REC (card speed).",
+                .help2   = "Only after an MLV without errors. Canon playback shows that clip as unplayable until power off/on.",
             },
             {
                 .name    = "Auto Canon HFR",
