@@ -203,7 +203,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.72"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.73"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -4501,6 +4501,7 @@ extern MENU_UPDATE_FUNC(tall4k_view_update);
 #ifdef RT_RESEARCH
 extern int t4_ogv;                       /* v5.72 tall4k_r.c: Open gate view test (plain int, research) */
 extern MENU_UPDATE_FUNC(tall4k_ogv_update);
+extern int t4_ogbar;                     /* v5.73 tall4k_r.c: Fit side bar width choice (plain int, research) */
 #endif
 /* v5.29: Canon's HFR movie mode is set (menu lines): the Mem1Path alt-size words of the HFR path build. Not m_SensorMode:
  * Canon may change live engine state while the ML menu is open (skill rule), the path's config words stay. */
@@ -4972,8 +4973,16 @@ static struct menu_entry rr_menu[] = {
                 .max     = 4,
                 .choices = CHOICES("OFF", "P0 bars", "T0 sizes", "Fill", "Fit"),
                 .update  = tall4k_ogv_update,
-                .help    = "Research, Open gate only: screen view from a 3840x2520 develop. One test per power-on.",
+                .help    = "Research, Open gate only: screen view from a 3840x2520 develop (camera-run v5.72).",
                 .help2   = "P0 side bars proof, T0 sizes only, Fill squeezed, Fit bars. Stop on the choice, close the menu.",
+            },
+            {
+                .name    = "Fit bar width",         /* v5.73; not camera-run */
+                .priv    = &t4_ogbar,            /* plain int: 52 px at every power-on */
+                .max     = 5,
+                .choices = CHOICES("OFF", "50 px", "51 px", "52 px", "53 px", "54 px"),
+                .help    = "Research: black bars ML draws over Canon's blue side strips in Fit (px of 720).",
+                .help2   = "Predicted 51.3. OFF shows the blue strips. Takes effect when the menu closes.",
             },
             {
                 .name    = "cpu1 probe cache op",

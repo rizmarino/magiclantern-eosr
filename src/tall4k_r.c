@@ -189,6 +189,10 @@ static const struct { uint8_t i, st; uint32_t v; } t4_ogtab[] = {   /* i = index
     { 13, 2, 2520       },
 };
 #define T4_NOG ((int)(sizeof(t4_ogtab) / sizeof(t4_ogtab[0])))
+/* v5.73: Fit shows the picture on output cols 274..3565 of 3840 and Opti paints the side strips light blue (camera
+ * v5.72, riz's eye). ML covers them with black on its own layer: 273.4 / 3840 x 720 = 51.3 layer px each side. */
+int t4_ogbar = 3;                       /* menu (rectest_r.c, RT_RESEARCH): 0 OFF, 1..5 = 50..54 px of a 720-px picture */
+static int t4_ogbar_n, t4_ogbar_g[5];   /* draws in this hold; last width, left x, right x, y, rows (logged by the main task) */
 static const char *t4_og_name(int st) { return st == 1 ? "P0 bars" : st == 2 ? "T0 sizes" : st == 3 ? "Fill" : st == 4 ? "Fit" : "off"; }
 static void t4_wf_log(const char *when)
 {
@@ -933,7 +937,7 @@ static void t4_task(void *unused)
     if (!t4_persist_run) t4_view_run = 0;   /* the whole-frame view only rides on the 4K frame height mode */
     if (!t4_persist_run) t4_ogv_run = 0;
     t4_wf = 0; t4_wf_why[0] = 0; t4_og = 0;
-    t4_log("=== taller 4K v5.72 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
+    t4_log("=== taller 4K v5.73 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
     for (int k = 0; k < 100 && gui_menu_shown(); k++) msleep(100);
     if (gui_menu_shown() || !lv) { snprintf(t4_result, sizeof(t4_result), "menu open or no LV: not started"); goto out; }
 
@@ -1401,7 +1405,9 @@ revert:
             {
                 /* v4.75: keep the taller frame (10-bit, ML order) for Movie > RAW video; the recorder only flips the
                  * bit order for its encoder and leaves the tap on (tall4k_active). Ends with magnify, no time limit. */
+                t4_ogbar_n = 0;
                 t4_holding = 1; t4_nocancel = 1; t4_gm0 = CURRENT_GUI_MODE; held = 1;
+                if (t4_og == 4) t4_log("OG Fit bars: setting %d (%d px of 720, 0 = off)\n", t4_ogbar, t4_ogbar ? 49 + t4_ogbar : 0);   /* v5.73 */
                 t4_log("hold: Canon GUI mode %d\n", t4_gm0);
                 t4_log("HOLD: taller 4K %dx%d stays on for recording; magnify x5 + exit ends it\n", (int)T4_WN, T4_H + T4_DROWS);
                 t4_end_req = 0;
@@ -1434,6 +1440,9 @@ revert:
             rc = t4_cycle(hold ? 24 * 3600 * 1000 : 30000, &narrowed, &reflex14);
             t4_holding = 0; t4_nocancel = 0;
             if (hold) t4_log("HOLD ended (%s)\n", rc == 0 ? "magnify" : rc == 3 ? "4K path stopped" : "timeout");
+            if (hold && t4_og == 4)
+                t4_log("OG Fit bars: drawn %d x in this hold; last %d px at x %d and x %d, y %d, %d rows\n", t4_ogbar_n,
+                       t4_ogbar_g[0], t4_ogbar_g[1], t4_ogbar_g[2], t4_ogbar_g[3], t4_ogbar_g[4]);
             if (rc == 3) snprintf(t4_result, sizeof(t4_result), "ended (LV left 4K)");
             else if (hold && rc == 0) snprintf(t4_result, sizeof(t4_result), "ended");
             t4_log("cycle 2: %s, MEM1 %dx%d, +1c %d\n", rc == 0 ? "done" : rc == 1 ? "cancelled" : rc == 3 ? "4K path stopped" : "timeout",
@@ -1790,11 +1799,40 @@ static int t4g_margin(int v, int dim, int len)
     if (v > 8 && m < 4) m = 4;          /* something is outside: keep a visible gap inside the 2-px border */
     return m < 2 ? 2 : m;
 }
+/* v5.73: black side bars of the Open gate Fit view. Same rules as the guide: draw-only on ML's layer, redrawn when a
+ * probe pixel is gone, no logging here (rr_mark task). Returns the bar width while the bars are up, else 0. */
+static int t4_ogbars_tick(int menu)
+{
+    static int drawn, bx0, bx1, by, bw, bh;
+    if (menu) { drawn = 0; return 0; }
+    int want = t4_og == 4 && t4_ogbar > 0 && t4_holding && lv && lv_dispsize == 1 && DISPLAY_IS_ON && bmp_vram();
+    int w = 0, x0 = 0, x1 = 0, y = 0, h = 0;
+    if (want)
+    {
+        get_yuv422_vram();              /* refreshes os (panel / EVF image area) */
+        w = (49 + t4_ogbar) * (os.x_max - os.x0) / 720; x0 = os.x0; x1 = os.x_max - w; y = os.y0; h = os.y_max - os.y0;
+        if (w < 2 || h < 4 || x0 < 0 || y < 0 || x1 + w > 720 || y + h > 480 || x1 < x0 + w) want = 0;
+    }
+    if (drawn && (!want || x0 != bx0 || x1 != bx1 || y != by || w != bw || h != bh))
+    {
+        bmp_fill(COLOR_EMPTY, bx0, by, bw, bh); bmp_fill(COLOR_EMPTY, bx1, by, bw, bh);
+        drawn = 0;
+    }
+    if (!want) return 0;
+    if (drawn && bmp_getpixel(x0 + 1, y + 1) == COLOR_BLACK && bmp_getpixel(x0 + 1, y + h / 2) == COLOR_BLACK
+        && bmp_getpixel(x1 + 1, y + h / 2) == COLOR_BLACK && bmp_getpixel(x1 + w - 2, y + h - 2) == COLOR_BLACK) return w;
+    bmp_fill(COLOR_BLACK, x0, y, w, h); bmp_fill(COLOR_BLACK, x1, y, w, h);
+    bx0 = x0; bx1 = x1; by = y; bw = w; bh = h; drawn = 1;
+    t4_ogbar_g[0] = w; t4_ogbar_g[1] = x0; t4_ogbar_g[2] = x1; t4_ogbar_g[3] = y; t4_ogbar_g[4] = h; t4_ogbar_n++;
+    return w;
+}
+
 void tall4k_guide_tick(void)
 {
     static int drawn, gx, gy, gw, gh, tick;
     static uint32_t sig;
     tick++;
+    const int obw = t4_ogbars_tick(gui_menu_shown());   /* v5.73: Fit side bars first; the guide moves inside them */
     if (gui_menu_shown()) { drawn = 0; return; }   /* the ML menu owns the screen and clears it when it closes */
     int want = t4_guide && t4_holding && lv && lv_dispsize == 1 && DISPLAY_IS_ON && bmp_vram();
     if (!want)
@@ -1822,7 +1860,7 @@ void tall4k_guide_tick(void)
     int l = MAX(sx, 0), r = MAX(pw - sw - sx, 0), t = MAX(sy, 0), b = MAX(ph - sh - sy, 0);
     get_yuv422_vram();                  /* refreshes os (panel / EVF image area) */
     int w = T4G_W, h = (T4G_W * ph / pw + 1) & ~1;
-    int x = (t4_guide == 2 || t4_guide == 4) ? os.x_max - w - 8 : os.x0 + 8;
+    int x = (t4_guide == 2 || t4_guide == 4) ? os.x_max - w - 8 - obw : os.x0 + 8 + obw;
     /* v5.19+ (v5.20): keep clear of Canon's movie LV icons (phone photo 2026-11-27, 720x480 layer): bottom bar boxes from
      * row ~416 (the guide at y_max - 8 overlapped "1/50"), magnify icon at the right rows ~373..411, Q / clock at the top
      * rows ~10..60. Bottom left ends 40 rows above the picture bottom, bottom right 76, top corners start 32 below. */
