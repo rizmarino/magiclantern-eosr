@@ -153,6 +153,43 @@ static const struct { uint32_t a, old, wf; } t4_wftab[] = {
 #define T4_NWF ((int)(sizeof(t4_wftab) / sizeof(t4_wftab[0])))
 static uint32_t *t4s_wf[sizeof(t4_wftab) / sizeof(t4_wftab[0])];
 static int t4_wf_pdsize_ok;             /* plan: PostDev state +0xB0 / +0xB4 held 3839 / 2159 (address check for the verdict) */
+/* v5.72 research (desk stage OG-view, ghidra/notes/ogview-desk.md): Open gate screen view tests. The Tall frame holds
+ * the 3840x2560 recording at MEM1 256 / 90. Canon's raw buffer 0x10012 (14,585,844 B = 2527 rows of 5772 B at 12 bit)
+ * caps the develop at 3840x2520 at that width: cut 3848x2526 = 14,580,072 B, one row spare (the develop reads 4 rows
+ * more than the cut, i.e. 17,316 B into Viton buffer A, as Canon's own 14-bit 4K does with 26,936 B).
+ * Movie > 4K tall/wide (R) > Open gate view test (plain int: OFF at every power-on; Open gate only; replaces Screen view):
+ *   1 P0 bars  : ONE word, PostDev k_h 0 -> -170 on Canon's sizes. Predicted: picture 85.8 pct wide, centred, a
+ *                274-px bar each side. Asks whether Opti copes with taps left / right of its input (never on camera).
+ *   2 T0 sizes : develop 2 x 1920 by 2 x 1260, PostDev input 3840x2520 with rectangle, origin y 180, sub-output V
+ *                4 / 7, cut 3848x2526 at 252 / 107, Viton row 183; k 0 / 0. Predicted: screen = recorded cols 0..3839,
+ *                rows 200..2359 at 1:1 (the centre view moved 20 px).
+ *   3 Fill     : T0 + k_v -170 (span 2518.6 of 2520 rows): full screen, squeezed 14.2 pct vertically.
+ *   4 Fit      : Fill + k_h -170: undistorted on output cols 274..3565, bars as in P0 (no ML bars drawn yet).
+ * Every word is in t4_wftab, the k record, valid record 0 or output record 0, so the old-value checks and
+ * t4_restore_all cover them. Order (matters only if a rebuild saw half a set): DenV before NumV before the Y
+ * divisions, cut rows before the Viton row; restored in reverse. NOT camera-run. */
+int t4_ogv;                             /* menu (rectest_r.c, RT_RESEARCH): 0 OFF, 1 P0 bars, 2 T0 sizes, 3 Fill, 4 Fit */
+static int t4_ogv_run;                  /* the test the running switch was started for */
+static int t4_og;                       /* stage planned / applied for the running switch, 0 = none */
+static int t4_og_y;                     /* cut y for the stage (valid-area rows) */
+#define T4_OG_K     0xFFFFFF56u         /* -170, Canon's FHD k: 2160 x 1194 / 1024 = 2518.6 rows; 3840 x 1024 / 1194 = 3293 px */
+#define T4_OG_CH    2526                /* cut rows = develop 2520 + 6 */
+#define T4_OG_X     252                 /* cut x: develop col 0 = x + 4 = MEM1 256 = recorded col 0 */
+static const struct { uint8_t i, st; uint32_t v; } t4_ogtab[] = {   /* i = index in t4_wftab, st = first stage writing it; apply order */
+    {  0, 2, 1          },              /* PostDev +0x54 rectangle from the entry */
+    {  1, 2, 0x09D70EFF },              /* +0x60 3839 | 2519 << 16 */
+    {  3, 2, 180        },              /* +0x88 origin y = (2520 - 2160) / 2 */
+    {  5, 2, 2519       },              /* +0xB4 input h - 1 */
+    { 19, 2, 7          },              /* sub-output DenV, then NumV: 1260 x 4 / 7 = 720 rows per division (Canon's FHD ratio) */
+    { 18, 2, 4          },
+    { 14, 4, T4_OG_K    },              /* MvDevelop k_h, k_v: prefilter set only */
+    { 15, 3, T4_OG_K    },
+    { 10, 2, 1260       },              /* develop Ys, Yb, h */
+    { 11, 2, 1260       },
+    { 13, 2, 2520       },
+};
+#define T4_NOG ((int)(sizeof(t4_ogtab) / sizeof(t4_ogtab[0])))
+static const char *t4_og_name(int st) { return st == 1 ? "P0 bars" : st == 2 ? "T0 sizes" : st == 3 ? "Fill" : st == 4 ? "Fit" : "off"; }
 static void t4_wf_log(const char *when)
 {
     t4_log("WF %s: k %d %d, PD entry %x in %d %d, MD entry %x, dev %d %d, 10b %d\n", when, (int)MEM(T4_PK), (int)MEM(T4_PK + 4),
@@ -478,12 +515,40 @@ static void t4_apply_all(void)
         t4s_var[0][5] = t4s_var[0][9] = T4_WF_CW; t4s_var[0][6] = t4s_var[0][10] = T4_WF_CH;
         romremap_flush(t4s_var[0], 44);
     }
+    if (t4_og && t4s_pk && t4s_var[0] && t4s_vout[0])
+    {
+        /* v5.72 Open gate view test: k record, PostDev entry, sub-output, prefilter, develop record ... */
+        if (t4_og == 1 || t4_og == 4) t4s_pk[0] = T4_OG_K;
+        if (t4_og >= 3) t4s_pk[1] = T4_OG_K;
+        romremap_flush(t4s_pk, 8);
+        if (t4_og >= 2)
+        {
+            for (int i = 0; i < T4_NOG; i++)
+            {
+                uint32_t *w = t4s_wf[t4_ogtab[i].i];
+                if (t4_og >= t4_ogtab[i].st && w) { *w = t4_ogtab[i].v; romremap_flush(w, 4); }
+            }
+            /* ... then the cut (its rows size the raw buffer write) and, last, the Viton window row */
+            t4s_var[0][3] = T4_OG_X; t4s_var[0][4] = t4_og_y;
+            t4s_var[0][6] = t4s_var[0][10] = T4_OG_CH;
+            romremap_flush(t4s_var[0], 44);
+            t4s_vout[0][1] = (T4_OG_CH - 2160) / 2; romremap_flush(t4s_vout[0], 68);
+        }
+    }
 }
 
 static void t4_restore_all(void)
 {
+    /* v5.72 Open gate view test: the Viton row goes back before the cut rows (row 183 needs the 2526-row cut) */
+    if (t4_og >= 2 && t4s_vout[0]) { t4s_vout[0][1] = 3; romremap_flush(t4s_vout[0], 68); }
     /* v5.13: the cut size first (it sizes the raw buffer write) */
     if (t4s_var[0]) { t4s_var[0][5] = t4s_var[0][9] = 3848; t4s_var[0][6] = t4s_var[0][10] = 2166; romremap_flush(t4s_var[0], 44); }
+    if (t4_og >= 2)                             /* v5.72: its words in reverse apply order (Y divisions before NumV before DenV) */
+        for (int i = T4_NOG - 1; i >= 0; i--)
+        {
+            uint32_t *w = t4s_wf[t4_ogtab[i].i];
+            if (w) { *w = t4_wftab[t4_ogtab[i].i].old; romremap_flush(w, 4); }
+        }
     t4s_rec_ram[1] = t4s_orec_h; romremap_flush(&t4s_rec_ram[1], 4);
     t4_put(&t4s_full[t4s_i69f], t4s_o69f); t4_put(&t4s_full[t4s_i97f], t4s_o97f); t4_put(&t4s_lvt[t4s_i69t], t4s_o69t);
     if (t4s_i68f >= 0) { t4_put(&t4s_full[t4s_i68f], t4s_o68f); t4_put(&t4s_lvt[t4s_i68t], t4s_o68t); }
@@ -534,6 +599,32 @@ static void t4_restore_all(void)
     for (int i = T4_NWF - 1; i >= 0; i--)      /* v5.13: MvDev entry, develop record, PostDev entry back to Canon's */
         if (t4s_wf[i]) { *t4s_wf[i] = t4_wftab[i].old; romremap_flush(t4s_wf[i], 4); }
     if (t4s_pk) { t4s_pk[0] = 0; t4s_pk[1] = 0; romremap_flush(t4s_pk, 8); }
+}
+
+/* v5.72 Open gate view test: the words as cpu1 sees them, one per touched page plus both k words. A stale first probe
+ * is normal (v5.68): up to 2 more tries 20 ms apart while still in magnify, writing the set again if cpu0's own view
+ * lost a word. 0 = every word as planned on both cores. */
+static int t4_og_c1(void)
+{
+    static const uint32_t a[5] = { T4_PK, T4_PK + 4, 0xE11D41D0, 0xE1239CF0, 0xE12250D0 };
+    const uint32_t want[5] = { (t4_og == 1 || t4_og == 4) ? T4_OG_K : 0, t4_og >= 3 ? T4_OG_K : 0,
+                               t4_og >= 2 ? 2519 : 2159, t4_og >= 2 ? 2520 : 2160, t4_og >= 2 ? T4_OG_CH : 2166 };
+    int bad = 0;
+    for (int i = 0; i < 5; i++)
+    {
+        int c = -1, n = 0, rc = 0, k = 0; uint32_t v = 0;
+        for (k = 0; k < 3; k++)
+        {
+            rc = romremap_cpu1(a[i], &c, &v, &n);
+            if (rc || (v == want[i] && MEM(a[i]) == want[i]) || MEM(T4_STATE + 0xc) != 13) break;
+            if (MEM(a[i]) != want[i]) t4_apply_all();
+            msleep(20);
+        }
+        int b = rc || v != want[i] || MEM(a[i]) != want[i];
+        t4_log("  OG cpu1 %x: cpu0 %x cpu1 %x want %x rc %x tries %d %s\n", (int)a[i], (int)MEM(a[i]), (int)v, (int)want[i], rc, k + 1, b ? "MISMATCH" : "ok");
+        bad |= b;
+    }
+    return bad;
 }
 
 static int t4_nocancel;                 /* v4.75: hold: the ML menu must not end the wait */
@@ -631,6 +722,7 @@ static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
             /* v4.86: decided when the menu closes, so a value cycled through and back (SET pressed on the entry to
              * "confirm") keeps the frame; v4.85 ended it on the first change and the next clip came out normal 4K */
             int ch = t4_pmode != t4_pmode_run || t4_preview != t4_preview_run || t4_wlv != t4_wlv_run || t4_view != t4_view_run || t4_aft != t4_aft_run
+                     || (t4_pmode_run == 5 && t4_ogv != t4_ogv_run)   /* v5.72 */
                      || !rawrec_on();   /* v5.23: RAW video switched OFF ends it too (at menu close) */   /* v4.89: a preview change re-applies too; v5.10: zoom proof */
             if (ch != mchg)
             {
@@ -757,6 +849,14 @@ static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
                        (int)MEM(t4_va[0] + 40), (int)MEM(t4_vo[0]), (int)MEM(t4_vo[0] + 4));
                 t4_wf_log("in magnify");
             }
+            if (t4_og && !r1 && v1 == (uint32_t)(T4_H + T4_DROWS))
+            {
+                wfc1 = t4_og_c1();             /* v5.72 */
+                t4_log("  OG %s valid area x %d y %d cut %d %d win28 %d %d, Viton window %d %d\n", t4_og_name(t4_og), (int)MEM(t4_va[0] + 12),
+                       (int)MEM(t4_va[0] + 16), (int)MEM(t4_va[0] + 20), (int)MEM(t4_va[0] + 24), (int)MEM(t4_va[0] + 36), (int)MEM(t4_va[0] + 40),
+                       (int)MEM(t4_vo[0]), (int)MEM(t4_vo[0] + 4));
+                t4_wf_log("in magnify");
+            }
             if (r1 || v1 != T4_H + T4_DROWS || wfc1)
             {
                 t4_restore_all(); t4_applied = 0; t4_apply_fail = 1;
@@ -798,7 +898,7 @@ static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
                            (int)MEM(T4_STATE + 0xc), (int)MEM(T4_PATH + 0x10), (int)MEM(T4_PATH + 0x14),
                            (int)MEM(T4_PATH + 0x18), (int)MEM(T4_PATH + 0x1c), (int)MEM(T4_PATH + 0x6c),
                            (int)MEM(T4_UNIT), (int)nchg, t4_tap);
-                    if (t4_wf) t4_wf_log("trace");    /* v5.13: a hang then shows which sizes the rebuild took */
+                    if (t4_wf || t4_og) t4_wf_log("trace");    /* v5.13: a hang then shows which sizes the rebuild took */
                 }
                 msleep(5);
             }
@@ -831,8 +931,9 @@ static void t4_task(void *unused)
     rec_ram = 0;
     t4_result[0] = 0;
     if (!t4_persist_run) t4_view_run = 0;   /* the whole-frame view only rides on the 4K frame height mode */
-    t4_wf = 0; t4_wf_why[0] = 0;
-    t4_log("=== taller 4K v5.23 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
+    if (!t4_persist_run) t4_ogv_run = 0;
+    t4_wf = 0; t4_wf_why[0] = 0; t4_og = 0;
+    t4_log("=== taller 4K v5.72 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
     for (int k = 0; k < 100 && gui_menu_shown(); k++) msleep(100);
     if (gui_menu_shown() || !lv) { snprintf(t4_result, sizeof(t4_result), "menu open or no LV: not started"); goto out; }
 
@@ -1020,7 +1121,8 @@ static void t4_task(void *unused)
     t4_preview = 0;                        /* v5.10: in every build. Squeeze overran Canon's raw buffer (desk D2), Fit froze */
     t4s_pk = (uint32_t *)romremap_ram(T4_PK);
     for (int i = 0; i < T4_NWF; i++) t4s_wf[i] = rc ? 0 : (uint32_t *)romremap_ram(t4_wftab[i].a);
-    if (t4_view_run)
+    int ogreq = (t4_persist_run && t4_pmode_run == 5) ? t4_ogv_run : 0;   /* v5.72 Open gate view test: replaces the view */
+    if (t4_view_run || ogreq)
     {
         /* v5.14 whole-frame view: use it only when every word holds Canon's value, the plain 4K entries are the ones
          * in use and the cut fits this height; otherwise the centre view stays and the menu line says why (the reason
@@ -1036,6 +1138,8 @@ static void t4_task(void *unused)
             }
         if (!t4s_pk || t4s_pk[0] || t4s_pk[1] || t4s_pk[2] != 103 || t4s_pk[3] != 103 || t4s_pk[4] != 308 || MEM(T4_PKPTR) != T4_PK) wbad++;
         if (t4s_var[0] && (t4s_var[0][7] || t4s_var[0][8] || t4s_var[0][9] != 3848 || t4s_var[0][10] != 2166)) wbad++;
+        if (ogreq && (!t4s_var[0] || !t4s_vout[0] || t4s_vout[0][0] != 4 || t4s_vout[0][1] != 3)) wbad++;
+        t4_og_y = 47 + 2 * t4_d68 - (T4_OG_CH - 2166) / 2;   /* centred on the recorded picture: 107 in the Tall frame */
         t4_wf_x = (T4_DCOLS ? 252 : 148);   /* v5.17: Wide = picture cols 144..4464 -> 144 + (4320 - 4104) / 2, whatever the window start */
         t4_wf_y = 47 + 2 * t4_d68 - (T4_WF_CH - 2166) / 2;
         t4_wf_log("plan");
@@ -1044,12 +1148,19 @@ static void t4_task(void *unused)
         else if (MEM(T4_PDSTATE + 0x78) != T4_PDE0 || MEM(T4_MDSTATE + 0x24) != T4_MDE1) why = "digital IS on?";
         else if (MEM(T4_10BIT)) why = "Canon 10-bit on";
         else if (slot != 4) why = "23.98p only";
+        else if (ogreq) { if (T4_DCOLS || T4_H + (int)T4_DROWS != 2694 || t4_og_y != 107 || T4_OG_X + 3848 > (int)T4_WN) why = "placement"; }
         else if (T4_DCOLS && t4_wlv_run != 2) why = "Wide screen fix";
         else if (t4_wf_y < 0 || t4_wf_y + T4_WF_CH > T4_H + (int)T4_DROWS) why = "height too small";
         else if ((t4_wf_x & 3) || t4_wf_x + T4_WF_CW > (int)T4_WN || !(t4_wf_y & 1)) why = "placement";
-        t4_log("WF plan: %s; cut %dx%d at %d / %d of %dx%d (raw 14220360 B of 14585844), %d words, %d unexpected, fps slot %d\n",
-               why ? why : "whole frame", T4_WF_CW, T4_WF_CH, t4_wf_x, t4_wf_y, (int)T4_WN, T4_H + (int)T4_DROWS, T4_NWF, wbad, slot);
+        if (!ogreq)
+            t4_log("WF plan: %s; cut %dx%d at %d / %d of %dx%d (raw 14220360 B of 14585844), %d words, %d unexpected, fps slot %d\n",
+                   why ? why : "whole frame", T4_WF_CW, T4_WF_CH, t4_wf_x, t4_wf_y, (int)T4_WN, T4_H + (int)T4_DROWS, T4_NWF, wbad, slot);
+        else
+            t4_log("OG view plan: test %d %s: %s; cut 3848x%d at %d / %d of %dx%d (raw %d B of 14585844), %d unexpected\n", ogreq, t4_og_name(ogreq),
+                   why ? why : "ok", ogreq >= 2 ? T4_OG_CH : 2166, ogreq >= 2 ? T4_OG_X : 272, ogreq >= 2 ? t4_og_y : 47 + 2 * t4_d68,
+                   (int)T4_WN, T4_H + (int)T4_DROWS, 5772 * (ogreq >= 2 ? T4_OG_CH : 2166), wbad);
         if (why) snprintf(t4_wf_why, sizeof(t4_wf_why), "%s", why);
+        else if (ogreq) t4_og = ogreq;
         else t4_wf = 1;
     }
     if (T4_DCOLS) t4_log("wide screen fix %d: valid area in_w %d -> %d, x 272 -> %d\n", t4_wlv, T4_W, t4_wlv ? (int)T4_WN : T4_W,
@@ -1142,6 +1253,19 @@ static void t4_task(void *unused)
         wf_bad = MEM(T4_PDSTATE + 0x78) != T4_PDE0 || MEM(T4_MDSTATE + 0x24) != T4_MDE1
                  || (t4_wf_pdsize_ok && (MEM(T4_PDSTATE + 0xB0) != 4095 || MEM(T4_PDSTATE + 0xB4) != 2303));
         t4_log("WF verdict: %s\n", wf_bad ? "state MISMATCH" : "state as planned");
+    }
+    if (t4_og)
+    {
+        /* v5.72: the sizes Canon's rebuild took (RAM state) and, as the effect, Opti's origin and rectangle registers
+         * (read-only; 0xD0450098..A4 / ..350 / ..5A0 were read on the camera before: v5.59, v5.63). T0 and later want
+         * origin 0x00B40000 and rectangle 0, 0, 0xEFF, 0x9D7. */
+        t4_wf_log("after rebuild");
+        wf_bad = MEM(T4_PDSTATE + 0x78) != T4_PDE0 || MEM(T4_MDSTATE + 0x24) != T4_MDE1
+                 || (t4_og >= 2 && ((t4_wf_pdsize_ok && (MEM(T4_PDSTATE + 0xB0) != 3839 || MEM(T4_PDSTATE + 0xB4) != 2519))
+                                    || MEM(T4_DSSIZE) != 3840 || MEM(T4_DSSIZE + 4) != 2520));
+        t4_log("OG Opti regs: origin %x %x, rectangle %x %x %x %x\n", (int)MEM(0xD0450350), (int)MEM(0xD04505A0),
+               (int)MEM(0xD0450098), (int)MEM(0xD045009C), (int)MEM(0xD04500A0), (int)MEM(0xD04500A4));
+        t4_log("OG view verdict (%s): %s\n", t4_og_name(t4_og), wf_bad ? "state MISMATCH" : "state as planned");
     }
     t4_log("after rebuild: MEM1 %dx%d (+18 %d, +1c %d), f2 %d, unit %x, live lv7 0x68 %x 0x69 %x\n", (int)m1w, (int)m1h,
            (int)MEM(T4_PATH + 0x18), (int)MEM(T4_PATH + 0x1c), (int)MEM(T4_PATH + 0x6c), (int)MEM(T4_UNIT),
@@ -1282,7 +1406,18 @@ revert:
                 t4_log("HOLD: taller 4K %dx%d stays on for recording; magnify x5 + exit ends it\n", (int)T4_WN, T4_H + T4_DROWS);
                 t4_end_req = 0;
                 if (t4_persist_run) t4_marker(0);
-                if (t4_persist_run && t4_view_run)         /* v5.14: say which view came up (<= ~40 chars) */
+                if (t4_persist_run && t4_pmode_run == 5 && t4_ogv_run)   /* v5.72: longest 33 / 32 chars */
+                {
+                    if (!t4_og) NotifyBox(8000, "OG test refused: %s", t4_wf_why);
+                    else NotifyBox(8000, "Open gate test %s: %s", t4_og_name(t4_og), wf_bad ? "BAD, off" : "on");
+                    if (t4_og && wf_bad)
+                    {   /* sizes did not come up as planned: leave the test through the normal switch (the watcher in
+                         * t4_cycle sees the change and returns to the centre view) */
+                        t4_log("OG view test: state mismatch, test set OFF (switching back to the centre view)\n");
+                        t4_ogv = 0;
+                    }
+                }
+                else if (t4_persist_run && t4_view_run)    /* v5.14: say which view came up (<= ~40 chars) */
                     NotifyBox(5000, "%s, %s", t4_picname(), !t4_wf ? "centre view" : wf_bad ? "view BAD" : "whole view");
                 else if (t4_persist_run) NotifyBox(4000, "%s", t4_picname());   /* v5.18: recorded size, as in the menu */
                 else NotifyBox(10000, "Taller 4K %dx%d ON: record now (LL 10-bit). End: Debug > End taller 4K", T4_W, T4_H + T4_DROWS);
@@ -1623,6 +1758,7 @@ void tall4k_tick(void)
     t4_preview_run = t4_preview;
     t4_wlv_run = t4_wlv;
     t4_view_run = t4_view;
+    t4_ogv_run = t4_ogv;                    /* v5.72 */
     t4_drows = t4_pmode == 4 ? 264 : t4_pmode == 3 ? 0 : (t4_pmode == 2 || t4_pmode == 5) ? 480 : 200;   /* v5.05: 4 = wide 16:9; v5.70: 5 = Tall */
     if (t4_pmode == 3 || t4_pmode == 4)
     {   /* v5.03: 4K frame height "Wide 4480x2214" = the camera-verified v5.02 set (desk W4c): sensor window 351..1430
@@ -1680,6 +1816,9 @@ void tall4k_guide_tick(void)
     }
     if (t4_wf) { sx = t4_wf_x + 4 - 144; sy += (sh - 2304) / 2; sw = 4096; sh = 2304; }   /* v5.14 whole-frame view: develop = cut x + 4 (v5.17: from the cut, not the centre view) */
     if (t4_persist_run && t4_pmode_run == 5) { sx -= 112; sy -= 44; pw = 3840; ph = 2560; }   /* v5.70 open gate: picture = Tall active area from (112, 44), rectest_r.c */
+    /* v5.72 Open gate view tests: T0 = recorded cols 0..3839, rows 200..2359; Fill / Fit = rows 20..2539 (P0: centre view) */
+    if (t4_og >= 2) { sx = 0; sy = t4_og == 2 ? 200 : 20; sh = t4_og == 2 ? 2160 : 2520; }
+    const int big = t4_wf || t4_og >= 3;    /* the white frame sits on the yellow one */
     int l = MAX(sx, 0), r = MAX(pw - sw - sx, 0), t = MAX(sy, 0), b = MAX(ph - sh - sy, 0);
     get_yuv422_vram();                  /* refreshes os (panel / EVF image area) */
     int w = T4G_W, h = (T4G_W * ph / pw + 1) & ~1;
@@ -1706,14 +1845,14 @@ void tall4k_guide_tick(void)
     const int f = FONT(FONT_MONO_20, COLOR_WHITE, COLOR_BLACK), fh = fontspec_height(f);
     /* whole-frame view: the white frame sits on the yellow one (16:9), so the text is fitted to the yellow box and
      * the white frame drawn again over it */
-    int tx0 = t4_wf ? x + 4 : ix, tx1 = t4_wf ? x + w - 4 : ix1, ty0 = t4_wf ? y + 4 : iy, ty1 = t4_wf ? y + h - 4 : iy1;
+    int tx0 = big ? x + 4 : ix, tx1 = big ? x + w - 4 : ix1, ty0 = big ? y + 4 : iy, ty1 = big ? y + h - 4 : iy1;
     for (int k = 0; k < 3; k++)
     {
         int tw = bmp_string_width(f, ln[k]);
         if (tw > tx1 - tx0 - 4 || 3 * fh > ty1 - ty0 - 4) continue;     /* never draw over the yellow frame */
         bmp_printf(f, (tx0 + tx1 - tw) / 2, (ty0 + ty1 - 3 * fh) / 2 + k * fh, "%s", ln[k]);
     }
-    if (t4_wf) bmp_draw_rect(COLOR_WHITE, ix, iy, ix1 - ix, iy1 - iy);
+    if (big) bmp_draw_rect(COLOR_WHITE, ix, iy, ix1 - ix, iy1 - iy);
     gx = x; gy = y; gw = w; gh = h; sig = s; drawn = 1;
 }
 
@@ -1738,11 +1877,22 @@ MENU_UPDATE_FUNC(tall4k_height_update)
 MENU_UPDATE_FUNC(tall4k_view_update)
 {
     /* v5.14: Movie > RAW video (R) > Screen view */
+    if (t4_ogv && t4_pmode == 5) { MENU_SET_WARNING(MENU_WARN_INFO, "Open gate view test is set: it replaces this setting."); return; }
     if (!t4_view) return;
     if (!t4_pmode) MENU_SET_WARNING(MENU_WARN_INFO, "Used when 4K tall/wide (R) is 16:9, Tall, Wide 16:9 or Open gate (23.98p).");
     else if (t4_holding && t4_persist_run && t4_wf) MENU_SET_RINFO("ON");
     else if (t4_holding && t4_persist_run && t4_wf_why[0]) MENU_SET_WARNING(MENU_WARN_ADVICE, "Centre view now: %s.", t4_wf_why);
     else if (t4_pmode == 3) MENU_SET_WARNING(MENU_WARN_ADVICE, "Wide 4320x2168 keeps the centre view (too few rows). Use Wide 16:9.");
+}
+
+MENU_UPDATE_FUNC(tall4k_ogv_update)
+{
+    /* v5.72 research: Movie > 4K tall/wide (R) > Open gate view test */
+    if (!t4_ogv) return;
+    if (t4_pmode != 5) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Only with 4K tall/wide (R) set to Open gate.");
+    else if (t4_holding && t4_persist_run && t4_og == t4_ogv) MENU_SET_RINFO("ON");
+    else if (t4_holding && t4_persist_run && t4_ogv_run == t4_ogv && t4_wf_why[0]) MENU_SET_WARNING(MENU_WARN_ADVICE, "Refused, centre view now: %s.", t4_wf_why);
+    else MENU_SET_WARNING(MENU_WARN_INFO, "Switches ~2 s after the menu closes. OFF again at power-on.");
 }
 
 #ifdef R_TESTS   /* v5.18 release cleanup: Debug > Taller 4K tests only in research builds */

@@ -203,7 +203,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.71"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.72"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -4498,6 +4498,10 @@ extern int t4_guide;                     /* v5.09 tall4k_r.c: frame guide positi
 extern MENU_UPDATE_FUNC(tall4k_height_update);
 extern int t4_view;                      /* v5.14 tall4k_r.c: screen view (CONFIG_INT t4.view) */
 extern MENU_UPDATE_FUNC(tall4k_view_update);
+#ifdef RT_RESEARCH
+extern int t4_ogv;                       /* v5.72 tall4k_r.c: Open gate view test (plain int, research) */
+extern MENU_UPDATE_FUNC(tall4k_ogv_update);
+#endif
 /* v5.29: Canon's HFR movie mode is set (menu lines): the Mem1Path alt-size words of the HFR path build. Not m_SensorMode:
  * Canon may change live engine state while the ML menu is open (skill rule), the path's config words stay. */
 static int rr_hfr_menu_mode(void)
@@ -4962,6 +4966,15 @@ static struct menu_entry rr_menu[] = {
                 .help2   = "REC a 3rd time stops. Trash (ML menu) cancels while PRE-REC. No audio in these clips.",
             },
 #ifdef RT_RESEARCH  /* v5.68 research A/B (tall4k_r.c doesn't see R_TESTS, so it lives here) */
+            {
+                .name    = "Open gate view test",   /* v5.72, desk ogview-desk.md; not camera-run */
+                .priv    = &t4_ogv,              /* plain int: OFF at every power-on */
+                .max     = 4,
+                .choices = CHOICES("OFF", "P0 bars", "T0 sizes", "Fill", "Fit"),
+                .update  = tall4k_ogv_update,
+                .help    = "Research, Open gate only: screen view from a 3840x2520 develop. One test per power-on.",
+                .help2   = "P0 side bars proof, T0 sizes only, Fill squeezed, Fit bars. Stop on the choice, close the menu.",
+            },
             {
                 .name    = "cpu1 probe cache op",
                 .priv    = &romremap_probe_op,   /* plain int: Clean+inval again at every power-on */
