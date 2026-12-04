@@ -541,9 +541,11 @@ static int t4_auto = 1;                 /* v4.77: 1 ML requests magnify in/out i
 static volatile int t4_end_req;         /* v4.77: menu "End taller 4K" while holding */
 /* v4.79 persistent mode (Debug > Taller 4K mode, kept in magic.cfg): a watcher switches 4K 23.98p movie LV to the
  * taller frame by itself and back before anything that could rebuild 4K at another size or rate. */
-CONFIG_INT("t4.mode", t4_pmode, 0);       /* 0 OFF, 1 +200 (4256x2414, 16:9 in post), 2 +480 (4256x2694), 3 wide 4480x2214 (v5.03), 4 wide +264 rows 4480x2478 (v5.05) */
+CONFIG_INT("t4.mode", t4_pmode, 0);       /* 0 OFF, 1 +200 (4256x2414, 16:9 in post), 2 +480 (4256x2694), 3 wide 4480x2214 (v5.03), 4 wide +264 rows 4480x2478 (v5.05),
+                                           * 5 open gate 3:2 = mode 2's frame, recorder crops 3840x2560 (v5.70, riz) */
 static int t4_persist_run;              /* the running t4_task was started by the watcher */
 static int t4_pmode_run;
+int tall4k_open_gate(void) { return t4_holding && t4_pmode_run == 5; }   /* v5.70: rectest_r.c records the 3840x2560 crop */
 static int t4_wlv_run;                  /* v5.06 */                /* the mode value the running switch was started for */
 /* v5.18: the recorded picture (MLV active area) of the running 4K frame height, for messages: same names as the menu */
 static const char *t4_picname(void)
@@ -554,6 +556,7 @@ static const char *t4_picname(void)
         case 2: return "4K Tall 4104x2648";
         case 3: return "4K Wide 4320x2168";
         case 4: return "4K Wide 16:9 4320x2430";
+        case 5: return "4K Open gate 3840x2560";   /* v5.70: Tall frame, recorder crop */
     }
     return "4K height";
 }
@@ -1601,7 +1604,7 @@ void tall4k_tick(void)
     if (!t4_pmode || t4_suspend || t4_zt_running) { idle_since = 0; return; }
     if (get_ms_clock() - t_end < 1000) { idle_since = 0; t4_soon = !t4_holding; return; }
     int slot = (int)MEM(T4_SDRV + 0x70);
-    int why = !lv ? 1 : MEM(T4_STATE + 0xc) != 12 ? 2 : (slot != 4 && (slot != 9 || t4_pmode >= 3)) ? 3 : CURRENT_GUI_MODE ? 100 + CURRENT_GUI_MODE
+    int why = !lv ? 1 : MEM(T4_STATE + 0xc) != 12 ? 2 : (slot != 4 && (slot != 9 || t4_pmode == 3 || t4_pmode == 4)) ? 3 : CURRENT_GUI_MODE ? 100 + CURRENT_GUI_MODE
               : gui_menu_shown() ? 4 : rawrec_running() ? 5 : lv_dispsize != 1 ? 6 : get_global_draw() ? 7 : !rawrec_on() ? 8 : 0;   /* v5.23: 8 = RAW video OFF */
     if (why)
     {
@@ -1620,8 +1623,8 @@ void tall4k_tick(void)
     t4_preview_run = t4_preview;
     t4_wlv_run = t4_wlv;
     t4_view_run = t4_view;
-    t4_drows = t4_pmode == 4 ? 264 : t4_pmode == 3 ? 0 : t4_pmode == 2 ? 480 : 200;   /* v5.05: 4 = wide 16:9 */
-    if (t4_pmode >= 3)
+    t4_drows = t4_pmode == 4 ? 264 : t4_pmode == 3 ? 0 : (t4_pmode == 2 || t4_pmode == 5) ? 480 : 200;   /* v5.05: 4 = wide 16:9; v5.70: 5 = Tall */
+    if (t4_pmode == 3 || t4_pmode == 4)
     {   /* v5.03: 4K frame height "Wide 4480x2214" = the camera-verified v5.02 set (desk W4c): sensor window 351..1430
          * (+216 px), MEM1 / receiver 4480, line HD 1500, VD 1390 (23.98p), blank 167, sensor 0x76 0 (whole row) */
         t4_dcols = 224; t4_dhd = 56; t4_lunits = 0; t4_runits = 54; t4_r76 = 0;
@@ -1676,6 +1679,7 @@ void tall4k_guide_tick(void)
         sx = vx + 4 - 144;
     }
     if (t4_wf) { sx = t4_wf_x + 4 - 144; sy += (sh - 2304) / 2; sw = 4096; sh = 2304; }   /* v5.14 whole-frame view: develop = cut x + 4 (v5.17: from the cut, not the centre view) */
+    if (t4_persist_run && t4_pmode_run == 5) { sx -= 112; sy -= 44; pw = 3840; ph = 2560; }   /* v5.70 open gate: picture = Tall active area from (112, 44), rectest_r.c */
     int l = MAX(sx, 0), r = MAX(pw - sw - sx, 0), t = MAX(sy, 0), b = MAX(ph - sh - sy, 0);
     get_yuv422_vram();                  /* refreshes os (panel / EVF image area) */
     int w = T4G_W, h = (T4G_W * ph / pw + 1) & ~1;
@@ -1726,6 +1730,7 @@ MENU_UPDATE_FUNC(tall4k_height_update)
     else if (t4_suspend && t4_nomag[0]) MENU_SET_WARNING(MENU_WARN_ADVICE, "Paused: %s. AF method 1-point AF? Then Normal and back.", t4_nomag);
     else if (t4_suspend) MENU_SET_WARNING(MENU_WARN_ADVICE, "Paused (%s): set Normal and back to retry.", t4_result[0] ? t4_result : "failed switch");
     else if (is_continuous_af()) MENU_SET_WARNING(MENU_WARN_ADVICE, "Movie Servo AF is on: Canon may refuse the zoom the switch needs. Set Disable.");
+    else if (t4_pmode == 5) MENU_SET_WARNING(MENU_WARN_INFO, "Open gate: Tall readout, records the centre 3840x2560 (3:2). 23.98p only.");
     else if (t4_pmode >= 3) MENU_SET_WARNING(MENU_WARN_INFO, "Wide: 23.98p only. The extra width is recorded right of the screen (Frame guide).");
     else MENU_SET_WARNING(MENU_WARN_INFO, "Switches by itself ~2 s after idle 4K 23.98p movie LV (zooms in/out once).");
 }
@@ -1734,7 +1739,7 @@ MENU_UPDATE_FUNC(tall4k_view_update)
 {
     /* v5.14: Movie > RAW video (R) > Screen view */
     if (!t4_view) return;
-    if (!t4_pmode) MENU_SET_WARNING(MENU_WARN_INFO, "Used when 4K tall/wide (R) is 16:9, Tall or Wide 16:9 (23.98p).");
+    if (!t4_pmode) MENU_SET_WARNING(MENU_WARN_INFO, "Used when 4K tall/wide (R) is 16:9, Tall, Wide 16:9 or Open gate (23.98p).");
     else if (t4_holding && t4_persist_run && t4_wf) MENU_SET_RINFO("ON");
     else if (t4_holding && t4_persist_run && t4_wf_why[0]) MENU_SET_WARNING(MENU_WARN_ADVICE, "Centre view now: %s.", t4_wf_why);
     else if (t4_pmode == 3) MENU_SET_WARNING(MENU_WARN_ADVICE, "Wide 4320x2168 keeps the centre view (too few rows). Use Wide 16:9.");

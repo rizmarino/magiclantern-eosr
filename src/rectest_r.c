@@ -203,7 +203,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.69"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.70"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -922,6 +922,7 @@ static int rt_copy_selftest(uint32_t xoff, uint32_t chunk_bytes, uint32_t db)   
 extern int tall4k_active(void);          /* v4.75 tall4k_r.c: taller 4K frame held (10-bit ML order, tap owned there) */
 extern int tall4k_width(void);           /* v5.03 tall4k_r.c: held frame width (4256, or 4480 when Wide is held) */
 extern int tall4k_wfield(void);          /* v5.03: its 10-bit width field (3040 / 3200) */
+extern int tall4k_open_gate(void);       /* v5.70: 4K tall/wide Open gate 3:2 held (Tall frame, record 3840x2560) */
 static int rt_m1_4k(uint32_t w, uint32_t h) { return (w == 4256 || (w == 4480 && (h == 2214 || h == 2478))) && h >= 2214 && h <= 3098; }   /* v4.75: 4K incl. taller; v5.03 wide */
 
 static int rt_pack_apply(int bpp, int ml_order)
@@ -3140,12 +3141,14 @@ static void rt_task(void *unused)
 
     if (rt_crop_sel < 0 || rt_crop_sel >= COUNT(rt_crop_wh)) rt_crop_sel = 0;
     int full = rt_crop_sel == RT_CROP_FULL || sp_active || c_hfr;   /* v20: silent pictures take the whole MEM1 frame; v5.29 HFR too */
-    if (tall4k_active() && !full)
+    const int og = tall4k_active() && tall4k_open_gate() && !sp_active;   /* v5.70 (riz): 4K Open gate 3:2 */
+    if (og) { rt_printf("v5.70 open gate: Tall frame, recording the 3840x2560 crop (Resolution %d ignored)\n", rt_crop_sel); full = 0; }
+    else if (tall4k_active() && !full)
     {   /* v4.85: a taller 4K frame is always recorded whole (crops of it untested) */
         rt_printf("taller 4K held: Resolution %d ignored, full frame\n", rt_crop_sel);
         full = 1;
     }
-    uint32_t crop_w = rt_crop_wh[rt_crop_sel][0], crop_h = rt_crop_wh[rt_crop_sel][1];   /* full: set from MEM1 below */
+    uint32_t crop_w = og ? 3840 : rt_crop_wh[rt_crop_sel][0], crop_h = og ? 2560 : rt_crop_wh[rt_crop_sel][1];   /* full: set from MEM1 below */
     int dur_s = (rr_active || sp_active) ? 0 : rt_dur_s[rt_dur_sel];   /* 0 = until stopped (REC button) */
     for (rt_run_id = 0; rt_run_id < 99; rt_run_id++)
     {
@@ -3341,6 +3344,12 @@ static void rt_task(void *unused)
     if (full) { crop_w = m1_w; crop_h = m1_h & ~1; }   /* v17: the whole width (v16.6 capped it at 4096: 4K mode is 4256) */
     else { crop_w = MIN(crop_w, m1_w) & ~63; crop_h = MIN(crop_h, m1_h) & ~1; }
     uint32_t x0 = ((m1_w - crop_w) / 2) & ~63, y0 = ((m1_h - crop_h) / 2) & ~1;
+    if (og && m1_w == 4256 && m1_h == 2694 && crop_w == 3840 && crop_h == 2560)
+    {   /* v5.70: centre on the Tall active area (MEM1 144..4247 x 46..2693 = 4104x2648), not on MEM1 (that centre is
+         * 84 px left, in the OB columns' favour): MEM1 (256, 90) = active (112, 44); x on 64 px, y even (Bayer RGGB) */
+        x0 = 256; y0 = 90;
+    }
+    else if (og) rt_printf("v5.70 open gate: MEM1 %dx%d is not the 4256x2694 Tall frame: %dx%d centred on MEM1\n", m1_w, m1_h, crop_w, crop_h);
     c_rb = crop_w * c_bpp / 8;
     c_ch = crop_h; c_cw = crop_w; c_x0 = x0; c_y0 = y0;
     c_src = ubuf + y0 * pitch + x0 * c_bpp / 8;
@@ -4522,7 +4531,7 @@ static MENU_SELECT_FUNC(rr_t4_select)
     const char *o = rr_other_on(&t4_pmode);
     if (!t4_pmode && o) { rr_blocked_box(o); return; }
     int v = t4_pmode + (delta < 0 ? -1 : 1);   /* wraps like ML's menu_numeric_toggle (not in the host stubs) */
-    t4_pmode = v < 0 ? 4 : v > 4 ? 0 : v;
+    t4_pmode = v < 0 ? 5 : v > 5 ? 0 : v;   /* v5.70: 5 = Open gate 3:2 */
 }
 static MENU_UPDATE_FUNC(rr_t4_update)
 {
@@ -4532,7 +4541,7 @@ static MENU_UPDATE_FUNC(rr_t4_update)
         if (o) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "%s is ON: turn it off first.", o);
         return;
     }
-    if (tall4k_active()) MENU_SET_VALUE(t4_pmode == 1 ? "16:9 4104x2312, 10-bit" : t4_pmode == 3 ? "Wide 4320x2168, 10-bit" : t4_pmode == 4 ? "Wide 16:9 4320x2430, 10-bit" : "Tall 4104x2648, 10-bit");
+    if (tall4k_active()) MENU_SET_VALUE(t4_pmode == 1 ? "16:9 4104x2312, 10-bit" : t4_pmode == 3 ? "Wide 4320x2168, 10-bit" : t4_pmode == 4 ? "Wide 16:9 4320x2430, 10-bit" : t4_pmode == 5 ? "Open gate 3840x2560, 10-bit" : "Tall 4104x2648, 10-bit");
     if (rr_active) MENU_SET_RINFO("REC");
     else tall4k_height_update(entry, info);
 }
@@ -4906,11 +4915,11 @@ static struct menu_entry rr_menu[] = {
     {
         .name     = "4K tall/wide (R)",     /* v5.67 (riz): was RAW video (R) > 4K frame height / Frame guide / Screen view */
         .priv     = &t4_pmode,
-        .max      = 4,
-        .choices  = CHOICES("OFF", "16:9 4104x2312", "Tall 4104x2648", "Wide 4320x2168", "Wide 16:9 4320x2430"),
+        .max      = 5,
+        .choices  = CHOICES("OFF", "16:9 4104x2312", "Tall 4104x2648", "Wide 4320x2168", "Wide 16:9 4320x2430", "Open gate 3840x2560"),
         .select   = rr_t4_select,           /* blocked while RAW video (R) or HFR raw (R) is ON */
         .update   = rr_t4_update,
-        .help     = "4K raw with more of the sensor (same 1.7x crop): 16:9, Tall (about 3:2) or Wide (+5 pct width).",
+        .help     = "4K raw, more of the sensor (1.7x crop): 16:9, Tall (~3:2), Wide (+5 pct) or Open gate (3:2).",
         .help2    = "4K 23.98p, Global Draw OFF, AF 1-point. Always 10-bit lossless. Switches ~2 s after the menu closes.",
         .children = (struct menu_entry[]) {
             {
