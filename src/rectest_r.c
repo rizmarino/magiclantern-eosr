@@ -4950,8 +4950,8 @@ static struct menu_entry rr_menu[] = {
                 .max     = 1,
                 .choices = CHOICES("Centre 1:1", "Whole frame"),
                 .update  = tall4k_view_update,
-                .help    = "16:9 / Tall / Wide 16:9, 23.98p. Whole frame: 4096x2304 of the picture, scaled to the screen.",
-                .help2   = "16:9: all. Tall: 87 pct of height. Wide 16:9: 95 pct, colour band at right edge (screen only).",
+                .help    = "16:9 / Wide 16:9, 23.98p. Whole frame: 4096x2304 of the picture, scaled to the screen.",
+                .help2   = "16:9: all. Wide 16:9: 95 pct, colour band at right edge. Tall / Open gate: always 3:2 instead.",
             },
             {
                 .name    = "Audio",
