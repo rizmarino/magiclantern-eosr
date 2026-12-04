@@ -203,7 +203,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.70"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.71"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -4562,19 +4562,26 @@ static MENU_UPDATE_FUNC(rr_hfr_update)
 /* v5.69 (riz): RAW video Resolution offers 1920x1080 / 1920x960 / 1920x800 / Full frame / 3840x2160 only; the 2560 and
  * 2880 crops (rt_crop_wh 4-6) stay for the research LV record test. Same config key, stepped over here. */
 static const int8_t rr_res_list[] = { 0, 1, 2, RT_CROP_FULL, 7 };
+/* v5.71: the menu entry edits its own index 0-4 (camera v5.70: editing rt_crop_sel directly with no .choices made ML's
+ * pickbox list the raw numbers 0-7); the select keeps rt_crop_sel (saved, read by the recorder) in step at once */
+static int rr_res_ui = 3;
+static int rr_res_index(void)
+{
+    for (int k = 0; k < COUNT(rr_res_list); k++) if (rr_res_list[k] == rt_crop_sel) return k;
+    return COUNT(rr_res_list) - 2;                     /* not in the list (a research 2560/2880 crop): Full frame's slot */
+}
 static MENU_SELECT_FUNC(rr_res_select)
 {
-    int i = COUNT(rr_res_list) - 2;                    /* not in the list (a 2560/2880 crop): from Full frame */
-    for (int k = 0; k < COUNT(rr_res_list); k++) if (rr_res_list[k] == rt_crop_sel) i = k;
-    i += delta < 0 ? -1 : 1;
-    rt_crop_sel = rr_res_list[(i + COUNT(rr_res_list)) % COUNT(rr_res_list)];
+    int i = rr_res_index() + (delta < 0 ? -1 : 1);
+    rr_res_ui = (i + COUNT(rr_res_list)) % COUNT(rr_res_list);
+    rt_crop_sel = rr_res_list[rr_res_ui];
 }
 /* v5.60: Resolution: say what a choice needs instead of leaving it to the data rate line / the clip result */
 static MENU_UPDATE_FUNC(rr_res_update)
 {
     if (rt_crop_sel < 0 || rt_crop_sel >= COUNT(rt_crop_wh)) rt_crop_sel = 0;
-    if (rt_crop_sel == RT_CROP_FULL) MENU_SET_VALUE("Full frame");
-    else MENU_SET_VALUE("%dx%d", rt_crop_wh[rt_crop_sel][0], rt_crop_wh[rt_crop_sel][1]);
+    rr_res_ui = rr_res_index();                        /* follows a change made elsewhere (research LV record test) */
+    if (rr_res_list[rr_res_ui] != rt_crop_sel) MENU_SET_VALUE("%dx%d", rt_crop_wh[rt_crop_sel][0], rt_crop_wh[rt_crop_sel][1]);
     if (rt_crop_sel == 7 && !rr_crx)
         MENU_SET_WARNING(MENU_WARN_ADVICE, "3840x2160 uncompressed is faster than any card: set Compression Lossless.");
     else if (rt_crop_sel == 7)
@@ -4748,10 +4755,10 @@ static struct menu_entry rr_menu[] = {
         .children = (struct menu_entry[]) {
             {
                 .name    = "Resolution",
-                .priv    = &rt_crop_sel,
-                .max     = 7,
+                .priv    = &rr_res_ui,          /* v5.71: index into rr_res_list; rt_crop_sel set by the select */
+                .max     = 4,
+                .choices = CHOICES("1920x1080", "1920x960", "1920x800", "Full frame", "3840x2160"),
                 .select  = rr_res_select,       /* v5.69: 1920x1080/960/800, Full frame, 3840x2160 (no 2560/2880) */
-                .icon_type = IT_DICE,           /* no .choices: else IT_PERCENT_OFF draws 1920x1080 (0) as OFF */
                 .update  = rr_res_update,       /* v5.60 */
                 .help    = "1920 crops: centre of the frame. Full frame: FHD 2256x1268, 4K 4104x2168.",
                 .help2   = "3840x2160 needs Canon movie size 4K. 4K Full frame and 3840x2160 need Lossless.",
@@ -5358,6 +5365,7 @@ static void rt_init(void *unused)
                                                        * 4K height that only acted in 4K 23.98p: RAW video ON wins, height OFF */
     if ((rr_on || t4_pmode) && rr_hfr_on) rr_hfr_on = 0;
     if (rt_crop_sel >= 4 && rt_crop_sel <= 6) rt_crop_sel = RT_CROP_FULL;   /* v5.69: 2560/2880 left the RAW video menu */
+    rr_res_ui = rr_res_index();                       /* v5.71 */
     menu_add("Movie", rr_menu, COUNT(rr_menu));       /* v18: user front end; v5.67: RAW video (R), HFR raw (R), 4K tall/wide (R) */
 #ifdef R_TESTS
     menu_add("Debug", rt_menu, COUNT(rt_menu));
