@@ -165,6 +165,7 @@ extern int clear_RPC_request(void);
 static volatile int rr1_cpu, rr1_calls;
 static volatile uint32_t rr1_val, rr1_probe_addr, rr1_seq, rr1_ans;
 static volatile int rmp_on1;
+int romremap_probe_op;                   /* v5.68: cpu1 probe cache op on the probed line: 0 clean+invalidate, 1 invalidate, 2 none */
 static void rr1_func(void *unused)
 {
     rr1_calls++;
@@ -186,7 +187,17 @@ static void rr1_func(void *unused)
         /* v5.48: drop cpu1's own (possibly stale) copy of the probed line first. cpu0's romremap_flush only cleans to
          * RAM; cpu1's L1 may still hold the line from an earlier read (v5.45/v5.47: record 7 read back old on cpu1
          * while record 3, another line, was new). Invalidate only: cpu1 never writes the remapped ROM pages. */
-        if (a) { __asm__ volatile("mcr p15, 0, %0, c7, c6, 1" :: "r"(a & ~0x1Fu) : "memory"); __asm__ volatile("dsb" ::: "memory"); }
+        /* v5.68: clean+invalidate (DCCIMVAC) instead. camera v5.67 4K tall/wide: 7 of 12 switches read the old record
+         * on cpu1 AND cpu0's own RAM copy of that word flipped back to the old value around the probe (only tall4k
+         * writes it): the invalidate, broadcast to cpu0's L1 on the coherent A9 pair, can drop cpu0's freshly written
+         * line. Clean+invalidate writes such a line back instead of discarding it. romremap_probe_op 1 = v5.48-v5.67
+         * invalidate, 2 = none (v5.47 and older): research A/B (Debug > Taller 4K tests). */
+        if (a && romremap_probe_op != 2)
+        {
+            if (romremap_probe_op == 1) __asm__ volatile("mcr p15, 0, %0, c7, c6, 1" :: "r"(a & ~0x1Fu) : "memory");
+            else __asm__ volatile("mcr p15, 0, %0, c7, c14, 1" :: "r"(a & ~0x1Fu) : "memory");
+            __asm__ volatile("dsb" ::: "memory");
+        }
         /* v5.49: code pages are patched too: drop cpu1's I-cache and branch predictor every call (cheap) */
         __asm__ volatile("mcr p15, 0, %0, c7, c5, 0\n\tmcr p15, 0, %0, c7, c5, 6\n\tdsb\n\tisb" :: "r"(0) : "memory");
         rr1_val = a ? *(volatile uint32_t *)a : 0;

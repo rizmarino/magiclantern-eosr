@@ -4484,6 +4484,7 @@ static uint32_t rr_rate10(int sel, int bpp, int fps30)
     return (uint32_t)(b * 10 * (fps30 ? 30000 : 24000) / 1001 / (1024 * 1024));
 }
 
+extern int romremap_probe_op;            /* v5.68 romremap_r.c: cpu1 probe cache op (research A/B) */
 extern int t4_guide;                     /* v5.09 tall4k_r.c: frame guide position (CONFIG_INT t4.guide) */
 extern MENU_UPDATE_FUNC(tall4k_height_update);
 extern int t4_view;                      /* v5.14 tall4k_r.c: screen view (CONFIG_INT t4.view) */
@@ -4930,6 +4931,16 @@ static struct menu_entry rr_menu[] = {
                 .help    = "Same setting as RAW video (R) > Pre-record. Fewer frames fit at these sizes (~0.5 s).",
                 .help2   = "REC a 3rd time stops. Trash (ML menu) cancels while PRE-REC. No audio in these clips.",
             },
+#ifdef RT_RESEARCH  /* v5.68 research A/B (tall4k_r.c doesn't see R_TESTS, so it lives here) */
+            {
+                .name    = "cpu1 probe cache op",
+                .priv    = &romremap_probe_op,   /* plain int: Clean+inval again at every power-on */
+                .max     = 2,
+                .choices = CHOICES("Clean+inval (v5.68)", "Inval (v5.48-5.67)", "None (v5.47)"),
+                .help    = "cpu1 check (4K tall/wide, taller HFR): cache op on the probed line before cpu1 reads it.",
+                .help2   = "A/B for v5.67's 'cpu1 check failed'. Research. Back to Clean+inval at power-on.",
+            },
+#endif
             MENU_EOL,
         },
     },

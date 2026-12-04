@@ -711,8 +711,21 @@ static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
             int r1 = romremap_cpu1(T4_REC + 4, &c1, &v1, &calls);
             /* v5.08: the probe result gets its own line (the long line below is cut at 200 chars, so the v5.06/v5.07
              * refusals had no rc / cpu / h in the log) */
-            t4_log("  cpu1 probe: rc %x cpu %d calls %d h %d (want %d); record after apply RAM %d / ROM view %d, now RAM %d / ROM %d\n",
-                   r1, c1, calls, (int)v1, T4_H + T4_DROWS, (int)h0, (int)hrom0, (int)t4s_rec_ram[1], (int)MEM(T4_REC + 4));
+            t4_log("  cpu1 probe (op %d): rc %x cpu %d calls %d h %d (want %d); record after apply RAM %d / ROM view %d, now RAM %d / ROM %d\n",
+                   romremap_probe_op, r1, c1, calls, (int)v1, T4_H + T4_DROWS, (int)h0, (int)hrom0, (int)t4s_rec_ram[1], (int)MEM(T4_REC + 4));
+            /* v5.68: camera v5.67: cpu0's RAM record word itself was back at Canon's value around a failed probe (write
+             * lost, see romremap_r.c). Up to 2 more tries while still in magnify: write everything again if the word was
+             * lost (all writes are plain stores of fixed values), then probe again. Logged per try. */
+            for (int k = 1; k <= 2 && !r1 && v1 != (uint32_t)(T4_H + T4_DROWS) && MEM(T4_STATE + 0xc) == 13; k++)
+            {
+                uint32_t hr = t4s_rec_ram[1];
+                int lost = hr != (uint32_t)(T4_H + T4_DROWS);
+                if (lost) t4_apply_all();
+                msleep(20);
+                r1 = romremap_cpu1(T4_REC + 4, &c1, &v1, &calls);
+                t4_log("  cpu1 re-probe %d: RAM was %d (%s), cpu1 h %d (rc %x), now RAM %d\n", k, (int)hr,
+                       lost ? "write lost: applied again" : "kept", (int)v1, r1, (int)t4s_rec_ram[1]);
+            }
             if (T4_DCOLS || T4_DHD)
                 t4_log("  D0510: B30 %d B34 %d 800 %d 820 %d; D0411158 %x D0411188 %x; 0x60 %x 0x51 %x; TG %x\n",
                        (int)MEM(t4s_base + (0xE1C684B4 - T4_FROM)), (int)MEM(t4s_base + (0xE1C684BC - T4_FROM)),
