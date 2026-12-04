@@ -218,6 +218,7 @@ static char t4_os_why[24];              /* why the stage was refused, "" = not r
 static uint32_t t4_os_blob[0x320 / 4];  /* v5.75: ML's copy of property 0x30050 (bss, never freed: safe if a restore is missed) */
 static uint32_t t4_os_p0;               /* v5.75: Canon's pointer at plan time */
 #define T4_OS_OURS  ((uint32_t)UNCACHEABLE(t4_os_blob))
+static int t4_os_filled;                /* v5.76: t4_os_blob holds this switch's patched copy */
 static int t4_os_ptr_ok(uint32_t p) { return !(p & 3) && ((p >= 0x1000 && p < 0x7f000000) || (p >= 0xE0000000 && p < 0xE2000000)); }
 #define T4_OS_PTR   0x8464u             /* DeliverStage: pointer to property 0x30050 (movie display rectangles) */
 #define T4_OS_PROP  0xE1DB2360u
@@ -634,9 +635,24 @@ static void t4_apply_all(void)
         t4_os_blob[0x3C / 4] = t4_os_val(5, t4_os);   /* screen y */
         t4_os_blob[0x2C / 4] = t4_os_val(6, t4_os);   /* picture H */
         romremap_flush(t4_os_blob, 0x308);
+        t4_os_filled = 1;
         MEM(T4_OS_PTR) = T4_OS_OURS;
         romremap_flush((void *)T4_OS_PTR, 4);
     }
+}
+
+/* v5.76: camera v5.75: delivInit fetches the four display blobs again at every LV start, so the pointer set in magnify
+ * was replaced by Canon's on the way out (magnify itself reads 0x845C, not 0x8464). Point it at our copy again after
+ * the rebuild and whenever Canon re-fetches it while held. One aligned word; our copy differs from Canon's only in
+ * y / H, both inside the 1024x682 VRAM (DISP checks only the source rectangle). A missed restore heals itself at the
+ * next LV start (Canon's fetch). Returns 1 when it re-pointed. */
+static int t4_os_repoint(void)
+{
+    if (!(t4_os == 2 || t4_os == 4) || !t4_os_p0 || !t4_os_filled) return 0;
+    if (MEM(T4_OS_PTR) != t4_os_p0) return 0;
+    MEM(T4_OS_PTR) = T4_OS_OURS;
+    romremap_flush((void *)T4_OS_PTR, 4);
+    return 1;
 }
 
 static void t4_restore_all(void)
@@ -820,7 +836,7 @@ static void t4_nomag_why(void)
 extern int rawrec_on(void);             /* v5.23: the frame height only applies while Movie > RAW video (R) is ON */
 static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
 {
-    int seen13 = 0, rq5 = 0, rq1 = 0, ending = 0, dlg_warned = 0, mchg = 0, afn = 0, oslog = 0;
+    int seen13 = 0, rq5 = 0, rq1 = 0, ending = 0, dlg_warned = 0, mchg = 0, afn = 0, oslog = 0, osrp = 0;
     uint32_t afsig = 0, aft = 0;            /* v5.16 AF log while held */
     uint32_t t0 = get_ms_clock(), t13 = 0, trq = 0, tstop = 0;
     while (get_ms_clock() - t0 < (uint32_t)timeout_ms)
@@ -849,6 +865,8 @@ static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
             }
         }
         if (t4_end_req) ending = 1;                 /* kept after t4_end_req is cleared at magnify */
+        if (t4_holding && !seen13 && t4_os_repoint() && osrp++ < 20)   /* v5.76: Canon re-fetched the display blob while held */
+            t4_log("  OGS: Canon's display pointer back at +%d ms: ours set again (%d)\n", (int)(get_ms_clock() - t0), osrp);
         if (t4_holding && t4_os && !seen13 && !oslog && get_ms_clock() - t0 > 2000) { oslog = 1; t4_os_log("held 2 s"); }   /* v5.74 */
         if (t4_holding && !seen13)
         {   /* v5.16: AF readout words on change while held (AF-ON moves cmosStart), at most every 100 ms, 60 lines */
@@ -1046,13 +1064,13 @@ static void t4_task(void *unused)
     if (!t4_persist_run) t4_view_run = 0;   /* the whole-frame view only rides on the 4K frame height mode */
     if (!t4_persist_run) t4_ogv_run = 0;
     if (!t4_persist_run) t4_ogs_run = 0;
-    t4_log("=== taller 4K v5.75 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
+    t4_log("=== taller 4K v5.76 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
     if (t4_os_p0 && MEM(T4_OS_PTR) == T4_OS_OURS)
     {   /* v5.75: a previous switch ended without its restore: Canon's display record back first (live, safe any time) */
         MEM(T4_OS_PTR) = t4_os_p0; romremap_flush((void *)T4_OS_PTR, 4);
         t4_log("OGS: display pointer was still ours: Canon's %x restored\n", (int)t4_os_p0);
     }
-    t4_wf = 0; t4_wf_why[0] = 0; t4_og = 0; t4_os = 0; t4_os_why[0] = 0; t4_os_p0 = 0;
+    t4_wf = 0; t4_wf_why[0] = 0; t4_og = 0; t4_os = 0; t4_os_why[0] = 0; t4_os_p0 = 0; t4_os_filled = 0;
     for (int k = 0; k < 100 && gui_menu_shown(); k++) msleep(100);
     if (gui_menu_shown() || !lv) { snprintf(t4_result, sizeof(t4_result), "menu open or no LV: not started"); goto out; }
 
@@ -1428,6 +1446,10 @@ static void t4_task(void *unused)
     {
         /* v5.74 3:2 screen test, read-only: did the resizer take the new rows (registers per desk 6.1) and does Canon's
          * pointer show the patched record? L0 has no verdict. */
+        uint32_t p0 = MEM(T4_OS_PTR);
+        int rp = t4_os_repoint();               /* v5.76 */
+        if (t4_os == 2 || t4_os == 4) t4_log("OGS pointer after rebuild %x: %s\n", (int)p0, rp ? "Canon's again, ours set" : p0 == T4_OS_OURS ? "still ours" : "neither: left alone");
+        if (rp) msleep(300);                    /* a few frames with our record before the read-back */
         t4_os_log("after rebuild");
         uint32_t p = MEM(T4_OS_PTR);
         int s1 = t4_os == 3 || t4_os == 4;
