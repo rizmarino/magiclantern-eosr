@@ -205,13 +205,20 @@ static const char *t4_og_name(int st) { return st == 1 ? "P0 bars" : st == 2 ? "
  *   2 P1     : ONE word, screen y 53 -> 0 (Canon's photo 3:2 value). Predicted: picture at the top edge, bar below.
  *   3 S1     : the 5 resizer words. Predicted: undistorted, bottom 14 pct of the frame cut off at the lower bar.
  *   4 S2     : S1 + picture H 576 -> 672, screen y 53 -> 5. Predicted: whole 3:2 frame, 5-row bars.
- * The display words are only written when MEM(0x8464) points at the ROM property (0xE1DB2360): a RAM copy might be
- * saved back to flash. Written in magnify (both records are idle there), apply order Den, Num, 2^21 / Num, rows 1,
- * rows 2, screen y, H; restored in reverse. NOT camera-run. */
+ * Written in magnify (both records are idle there), resizer order Den, Num, 2^21 / Num, rows 1, rows 2; restored in
+ * reverse. Camera v5.74: S1 registers exactly as planned, picture 1.167x taller, no freeze; MEM(0x8464) = 0x41651B60,
+ * a RAM copy of the property, so the ROM display words never reach the screen (P1 / S2 refused).
+ * v5.75: P1 / S2 copy Canon's property blob (0x308 bytes, first 0x300 checked equal to ROM) into ML's own buffer,
+ * patch the copy, and point MEM(0x8464) at it (uncached alias, like Canon's). Canon's RAM package is never written,
+ * so nothing can be saved back to flash. The pointer goes back to Canon's at the end (only if it is still ours). */
 int t4_ogs;                             /* menu (rectest_r.c, RT_RESEARCH): 0 OFF, 1 L0 log, 2 P1, 3 S1, 4 S2 */
 static int t4_ogs_run;                  /* the stage the running switch was started for */
 static int t4_os;                       /* stage planned / applied for the running switch, 0 = none */
 static char t4_os_why[24];              /* why the stage was refused, "" = not refused */
+static uint32_t t4_os_blob[0x320 / 4];  /* v5.75: ML's copy of property 0x30050 (bss, never freed: safe if a restore is missed) */
+static uint32_t t4_os_p0;               /* v5.75: Canon's pointer at plan time */
+#define T4_OS_OURS  ((uint32_t)UNCACHEABLE(t4_os_blob))
+static int t4_os_ptr_ok(uint32_t p) { return !(p & 3) && ((p >= 0x1000 && p < 0x7f000000) || (p >= 0xE0000000 && p < 0xE2000000)); }
 #define T4_OS_PTR   0x8464u             /* DeliverStage: pointer to property 0x30050 (movie display rectangles) */
 #define T4_OS_PROP  0xE1DB2360u
 #define T4_OS_DREC  0xE1DB2380u         /* movie LCD record {VRAM W, H, picture W, H, src x, y, screen x, y} */
@@ -244,7 +251,7 @@ static void t4_os_log(const char *when)
 {
     /* read-only: Canon's pointer and record, Orca modes, display type, Pary vertical registers, panel rows */
     uint32_t p = MEM(T4_OS_PTR);
-    int pok = !(p & 3) && ((p >= 0x1000 && p < 0x40000000) || (p >= 0xE0000000 && p < 0xE2000000));
+    int pok = t4_os_ptr_ok(p);          /* v5.75: 0x4xxxxxxx (uncached RAM) too; v5.74 skipped it */
     t4_log("OGS %s: ptr 0x8464 %x, rec %d %d %d %d %d %d %d %d, 3C054 %x, FA28 %d FA30 %d, disp %x\n", when, (int)p,
            pok ? (int)MEM(p + 0x20) : -1, pok ? (int)MEM(p + 0x24) : -1, pok ? (int)MEM(p + 0x28) : -1, pok ? (int)MEM(p + 0x2C) : -1,
            pok ? (int)MEM(p + 0x30) : -1, pok ? (int)MEM(p + 0x34) : -1, pok ? (int)MEM(p + 0x38) : -1, pok ? (int)MEM(p + 0x3C) : -1,
@@ -620,13 +627,23 @@ static void t4_apply_all(void)
     }
     if (t4_os >= 2 && t4_og == 3)               /* v5.74 3:2 screen test, in t4_ostab order */
         for (int i = 0; i < T4_NOS; i++)
-            if (t4s_os[i] && t4_os_writes(i, t4_os)) { *t4s_os[i] = t4_os_val(i, t4_os); romremap_flush(t4s_os[i], 4); }
+            if (i < 5 && t4s_os[i] && t4_os_writes(i, t4_os)) { *t4s_os[i] = t4_os_val(i, t4_os); romremap_flush(t4s_os[i], 4); }
+    if ((t4_os == 2 || t4_os == 4) && t4_og == 3 && t4_os_p0 && MEM(T4_OS_PTR) == t4_os_p0)
+    {   /* v5.75: our copy of Canon's blob, patched, then the pointer (the record is idle in magnify) */
+        for (int i = 0; i < 0x308 / 4; i++) t4_os_blob[i] = MEM(t4_os_p0 + 4 * i);
+        t4_os_blob[0x3C / 4] = t4_os_val(5, t4_os);   /* screen y */
+        t4_os_blob[0x2C / 4] = t4_os_val(6, t4_os);   /* picture H */
+        romremap_flush(t4_os_blob, 0x308);
+        MEM(T4_OS_PTR) = T4_OS_OURS;
+        romremap_flush((void *)T4_OS_PTR, 4);
+    }
 }
 
 static void t4_restore_all(void)
 {
     /* v5.74 3:2 screen test: display H, screen y, then the resizer rows before its ratio (reverse apply order). Old
      * values only, so this is safe whatever stage ran. The display record is live: it goes back first. */
+    if (t4_os_p0 && MEM(T4_OS_PTR) == T4_OS_OURS) { MEM(T4_OS_PTR) = t4_os_p0; romremap_flush((void *)T4_OS_PTR, 4); }   /* v5.75 */
     for (int i = T4_NOS - 1; i >= 0; i--)
         if (t4s_os[i] && *t4s_os[i] != t4_ostab[i].old) { *t4s_os[i] = t4_ostab[i].old; romremap_flush(t4s_os[i], 4); }
     /* v5.72 Open gate view test: the Viton row goes back before the cut rows (row 183 needs the 2526-row cut) */
@@ -696,14 +713,15 @@ static void t4_restore_all(void)
  * lost a word. 0 = every word as planned on both cores. */
 static int t4_og_c1(void)
 {
-    /* v5.74: + the 3:2 screen test words, one per new page plus the display H (Den, screen y, H) */
-    static const uint32_t a[8] = { T4_PK, T4_PK + 4, 0xE11D41D0, 0xE1239CF0, 0xE12250D0, 0xE0F65BAC, 0xE1DB239C, 0xE1DB238C };
+    /* v5.74: + the resizer Den; v5.75: + Canon's display pointer and our copy's screen y (P1 / S2) */
     const int os = (t4_os >= 2 && t4_og == 3) ? t4_os : 0;
+    const int dp = (os == 2 || os == 4) && t4_os_p0;
+    const uint32_t a[8] = { T4_PK, T4_PK + 4, 0xE11D41D0, 0xE1239CF0, 0xE12250D0, 0xE0F65BAC, T4_OS_PTR, T4_OS_OURS + 0x3C };
     const uint32_t want[8] = { (t4_og == 1 || t4_og == 4) ? T4_OG_K : 0, t4_og >= 3 ? T4_OG_K : 0,
                                t4_og >= 2 ? 2519 : 2159, t4_og >= 2 ? 2520 : 2160, t4_og >= 2 ? T4_OG_CH : 2166,
-                               t4_os_val(0, os), t4_os_val(5, os), t4_os_val(6, os) };
+                               t4_os_val(0, os), dp ? T4_OS_OURS : t4_os_p0, t4_os_val(5, os) };
     int bad = 0;
-    for (int i = 0; i < (os ? 8 : 5); i++)
+    for (int i = 0; i < (dp ? 8 : os ? 6 : 5); i++)
     {
         int c = -1, n = 0, rc = 0, k = 0; uint32_t v = 0;
         for (k = 0; k < 3; k++)
@@ -1028,8 +1046,13 @@ static void t4_task(void *unused)
     if (!t4_persist_run) t4_view_run = 0;   /* the whole-frame view only rides on the 4K frame height mode */
     if (!t4_persist_run) t4_ogv_run = 0;
     if (!t4_persist_run) t4_ogs_run = 0;
-    t4_wf = 0; t4_wf_why[0] = 0; t4_og = 0; t4_os = 0; t4_os_why[0] = 0;
-    t4_log("=== taller 4K v5.74 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
+    t4_log("=== taller 4K v5.75 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
+    if (t4_os_p0 && MEM(T4_OS_PTR) == T4_OS_OURS)
+    {   /* v5.75: a previous switch ended without its restore: Canon's display record back first (live, safe any time) */
+        MEM(T4_OS_PTR) = t4_os_p0; romremap_flush((void *)T4_OS_PTR, 4);
+        t4_log("OGS: display pointer was still ours: Canon's %x restored\n", (int)t4_os_p0);
+    }
+    t4_wf = 0; t4_wf_why[0] = 0; t4_og = 0; t4_os = 0; t4_os_why[0] = 0; t4_os_p0 = 0;
     for (int k = 0; k < 100 && gui_menu_shown(); k++) msleep(100);
     if (gui_menu_shown() || !lv) { snprintf(t4_result, sizeof(t4_result), "menu open or no LV: not started"); goto out; }
 
@@ -1282,7 +1305,15 @@ static void t4_task(void *unused)
         for (int i = 0; i < 15; i++) if (MEM(T4_OS_ROW + 4 * i) != t4_os_row_old[i]) obad++;
         if (MEM(0xE067B1F8) != 0xE0F6DA38 || MEM(0xE067B258) != 0xE0F6577C) obad++;   /* Orca Panel table / Pary V table pointers */
         if (obad) why = "table differs";
-        else if (t4_ogs_run >= 2 && t4_ogs_run != 3 && MEM(T4_OS_PTR) != T4_OS_PROP) why = "display rec in RAM";
+        else if (t4_ogs_run == 2 || t4_ogs_run == 4)
+        {   /* v5.75: Canon's blob (RAM copy or ROM) must equal ROM's 24 records; we patch our own copy of it */
+            uint32_t p = MEM(T4_OS_PTR); int d = 0;
+            if (!t4_os_ptr_ok(p) || p == T4_OS_OURS) d = -1;
+            else for (int i = 0; i < 0x300 / 4; i++) if (MEM(p + 4 * i) != MEM(T4_OS_PROP + 4 * i)) d++;
+            t4_log("OGS blob at %x: %d words differ from ROM %x\n", (int)p, d, (int)T4_OS_PROP);
+            if (d) why = "display rec differs";
+            else t4_os_p0 = p;
+        }
         else if ((DV_DISP_TYPE & 0x11) != 0x01) why = "not on the LCD";
         else if (MEM(0xFA28) != 1 || MEM(0xFA30) != 6) why = "Orca modes differ";
         t4_log("OGS plan: stage %s: %s; %d unexpected, ptr %x\n", t4_os_name(t4_ogs_run), why ? why : "ok", obad, (int)MEM(T4_OS_PTR));
@@ -1403,10 +1434,11 @@ static void t4_task(void *unused)
         int regs_new = MEM(0xD0455504) == 0x000E002D && MEM(0xD045551C) == 0x014F0000 && MEM(0xD045553C) == 0x014F0000
                        && MEM(0xD0455604) == 0x014F01FF && MEM(0xD045560C) == 0x014F01FF;
         int regs_old = MEM(0xD0455504) == 0x0004000F && MEM(0xD045551C) == 0x011F0000 && MEM(0xD045553C) == 0x011F0000;
-        int drec_ok = p == T4_OS_PROP && MEM(p + 0x3C) == t4_os_val(5, t4_os) && MEM(p + 0x2C) == t4_os_val(6, t4_os);
-        os_bad = (t4_os >= 2 && !drec_ok) || (s1 && !regs_new) || MEM(0xFA28) != 1 || MEM(0xFA30) != 6;
+        const int dw = t4_os == 2 || t4_os == 4;   /* v5.75: only P1 / S2 move the picture (v5.74 also asked it of S1) */
+        int drec_ok = dw && p == T4_OS_OURS && MEM(p + 0x3C) == t4_os_val(5, t4_os) && MEM(p + 0x2C) == t4_os_val(6, t4_os);
+        os_bad = (dw && !drec_ok) || (s1 && !regs_new) || MEM(0xFA28) != 1 || MEM(0xFA30) != 6;
         t4_log("OGS verdict (%s): Pary regs %s, display record %s, Orca %d / %d: %s\n", t4_os_name(t4_os),
-               regs_new ? "NEW" : regs_old ? "old" : "other", drec_ok ? "as planned" : p == T4_OS_PROP ? "old" : "not via ROM",
+               regs_new ? "NEW" : regs_old ? "old" : "other", !dw ? "Canon's (not used)" : drec_ok ? "ours, as planned" : p == T4_OS_OURS ? "ours, WRONG" : "NOT ours",
                (int)MEM(0xFA28), (int)MEM(0xFA30), t4_os == 1 ? "log only" : os_bad ? "state MISMATCH" : "state as planned");
     }
     t4_log("after rebuild: MEM1 %dx%d (+18 %d, +1c %d), f2 %d, unit %x, live lv7 0x68 %x 0x69 %x\n", (int)m1w, (int)m1h,
