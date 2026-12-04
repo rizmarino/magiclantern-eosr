@@ -187,11 +187,10 @@ static void rr1_func(void *unused)
         /* v5.48: drop cpu1's own (possibly stale) copy of the probed line first. cpu0's romremap_flush only cleans to
          * RAM; cpu1's L1 may still hold the line from an earlier read (v5.45/v5.47: record 7 read back old on cpu1
          * while record 3, another line, was new). Invalidate only: cpu1 never writes the remapped ROM pages. */
-        /* v5.68: clean+invalidate (DCCIMVAC) instead. camera v5.67 4K tall/wide: 7 of 12 switches read the old record
-         * on cpu1 AND cpu0's own RAM copy of that word flipped back to the old value around the probe (only tall4k
-         * writes it): the invalidate, broadcast to cpu0's L1 on the coherent A9 pair, can drop cpu0's freshly written
-         * line. Clean+invalidate writes such a line back instead of discarding it. romremap_probe_op 1 = v5.48-v5.67
-         * invalidate, 2 = none (v5.47 and older): research A/B (Debug > Taller 4K tests). */
+        /* v5.68: clean+invalidate (DCCIMVAC) instead (harmless: cpu1 never writes these pages). It was meant to stop
+         * v5.67's stale 4K tall/wide probes, but camera v5.68 still saw the first probe stale in 2 of 4 with it (1 of 4
+         * with the old invalidate): NOT the cause. What fixed the switches is tall4k's re-probe. romremap_probe_op
+         * 1 = v5.48-v5.67 invalidate, 2 = none (v5.47 and older): research A/B (Movie > 4K tall/wide (R)). */
         if (a && romremap_probe_op != 2)
         {
             if (romremap_probe_op == 1) __asm__ volatile("mcr p15, 0, %0, c7, c6, 1" :: "r"(a & ~0x1Fu) : "memory");
