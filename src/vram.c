@@ -295,6 +295,7 @@ PROP_HANDLER(PROP_LOGICAL_CONNECT)
 }
 
 #ifdef CONFIG_R
+extern int t4_lcd32_on(void);          /* v5.77 tall4k_r.c: Open gate 3:2 LCD picture is on */
 volatile int vram_params_gen = 0;      /* riz: bumped on every geometry recompute; zebra.c wipes stale overlays */
 #endif
 
@@ -419,6 +420,20 @@ void _update_vram_params()
         os.y0 = MAX(r_img_y0, BMP_H_MINUS);
         os.x_ex = MIN(r_img_x0 + r_img_w, BMP_W_PLUS) - os.x0;
         os.y_ex = MIN(r_img_y0 + r_img_h, BMP_H_PLUS) - os.y0;
+    }
+    else if (R_MOVIE_LV() && t4_lcd32_on())
+    {
+        /* v5.77: Open gate 3:2 screen (tall4k_r.c): the LV buffer holds a 1024x672 picture in rows 0-671, shown on panel
+         * rows 5-676 of 682 (overlay rows 4..476 of 480) */
+        vram_lv.width = 1024;
+        vram_lv.height = 672;
+        r_img_x0 = 0; r_img_w = 720;
+        r_img_h = 473;                  /* 672 * 480 / 682 */
+        r_img_y0 = 4;                   /* 5 * 480 / 682 */
+        os.x0 = 0;
+        os.y0 = r_img_y0;
+        os.x_ex = 720;
+        os.y_ex = r_img_h;
     }
     else if (R_MOVIE_LV())
     {
