@@ -37,3 +37,5 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 ## Memory
 ML leaves Canon ~512 KB of its malloc heap free (measured on v5.18). Canon needs about 490 KB for a RAW burst that
 fills the buffer: builds that add tens of KB to ML need that test again. Disabling unused modules frees memory.
+v5.87 is built ~29 KB smaller than v5.86, which had grown ~57 KB since that measurement (v5.87 not yet measured on the
+camera). ML loads at most 16 modules from `ML/modules` (the kit ships 6).

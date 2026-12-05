@@ -15,7 +15,12 @@ MAIN_FIRMWARE_ADDR = 0xE0040000
 RESTARTSTART = 0xb0080 # 0xb0078 in ROM
 
 # Cortex A9, binaries loaded as Thumb
-CFLAGS_PLATFORM = -mthumb -mlong-calls
+# v5.87 (Canon heap: every KB of ML is a KB less of Canon's malloc heap, see docs/eos-r/building.md):
+#  - no -mlong-calls: ML is one ~0.5 MB block, a plain BL reaches all of it; calls into Canon's ROM go through
+#    the linker's veneers (one per ROM function called) instead of a 10-byte sequence at every call site
+#  - one section per function / variable, so the link below can drop the ones nothing uses (ML_GC_SECTIONS
+#    switches the section patterns in src/magiclantern.lds.S)
+CFLAGS_PLATFORM = -mthumb -ffunction-sections -fdata-sections -DML_GC_SECTIONS
 ifdef R_TESTS
 CFLAGS_PLATFORM += -DRR_P2   # v5.36: romremap gets the FUN_e06c2842 page (FHD fast fps test)
 CFLAGS_PLATFORM += -DRT_RESEARCH   # v5.60: research menu entries / probes inside product files (rectest_r, hfrtall_r)
@@ -55,6 +60,14 @@ ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/tall4k_r.o     # v4.61 taller 4K: Movie > RAW 
 
 include ../Makefile
 .DEFAULT_GOAL := $(BUILD_DIR)/cam_complete
+
+# v5.87: drop unused functions and data at link time. Modules link against the core at load time (R_180.sym), so
+# every symbol a built module imports is kept with -u: the list is read from modules/build/*.mo when the core is
+# linked, which is why the modules are built first. A symbol no object defines stays undefined and is left out of
+# the .sym file as before. A module built later that needs something else: rebuild the core after it.
+ML_MODULE_IMPORTS = $(sort $(shell $(CROSS_COMPILE)nm -u $(MODULES_DIR)/$(BUILD_DIR)/*.mo 2>/dev/null | $(AWK) '$$1 == "U" {print $$2}'))
+LFLAGS_LINK = --gc-sections $(addprefix -u ,$(ML_MODULE_IMPORTS))
+$(BUILD_DIR)/magiclantern: | $(MODULES_DIR)/$(BUILD_DIR)/default_modules_complete
 
 # v4.11: Lua scripts not suited to the R: api_test.lua (photos, 10 s bulb, LV pause), recdelay.lua (movie.start,
 # no route on the R), copy2m.lua (writes raw property values; R byte-1 encodings unchecked). Runs after the copies.

@@ -1981,7 +1981,7 @@ static struct menu_entry module_menu[] = {
     MODULE_ENTRY(13)
     MODULE_ENTRY(14)
     MODULE_ENTRY(15)
-#ifndef CONFIG_LOW_MEM_CAM
+#ifndef MODULE_COUNT_SMALL
     MODULE_ENTRY(16)
     MODULE_ENTRY(17)
     MODULE_ENTRY(18)

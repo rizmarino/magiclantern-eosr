@@ -20,7 +20,10 @@
 #define STR(x)                        STR_(x)
 #define STR_(x)                       #x
 
-#ifdef CONFIG_LOW_MEM_CAM
+/* riz v5.87: the R takes the 16-module table too (module_list + its menu entries are ~13 KB of Canon's heap at 64;
+ * the R kit ships 6 modules). MODULE_COUNT_SMALL also trims module_menu[] in module.c: the two must match. */
+#if defined(CONFIG_LOW_MEM_CAM) || defined(CONFIG_R)
+    #define MODULE_COUNT_SMALL
     #define MODULE_COUNT_MAX              16
 #else
     #define MODULE_COUNT_MAX              64

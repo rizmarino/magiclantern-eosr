@@ -10,6 +10,10 @@
    ```
    Result: `platform/R.180/build/magiclantern.zip`. Modules are built by `make -C modules` (the platform build
    packages what is there; rebuild modules after changing their sources).
+   The R core is linked with `--gc-sections` and without `-mlong-calls` (about 29 KB smaller; every KB of ML comes
+   out of Canon's own heap). The link keeps each core function that a module in `modules/build/` imports, so
+   modules are built before the core; after adding a module that needs other core functions, rebuild the core too
+   (a module whose functions are missing shows "Seems linking failed" in the Modules tab and does not load).
 4. Optional checks: the [qemu-eos](https://github.com/reticulatedpines/qemu-eos) emulator boots the R build to the
    point where ML starts (needs your own ROM dump; ROMs are Canon's and are never distributed).
 
