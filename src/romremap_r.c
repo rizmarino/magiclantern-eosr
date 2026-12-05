@@ -149,6 +149,40 @@ int romremap_init(void)
 int romremap_on(void) { return rmp_on; }
 const char *romremap_stage(void) { return rmp_stage; }
 
+/* v5.83 research diagnostics (F1 write not visible through 0xE00D0AE8 on camera v5.82): the live translation of va
+ * against ours. o[0] TTBR0, o[1] TTBR1, o[2] TTBCR, o[3] our L1, o[4] live L1 descriptor of va (TTBR1 table), o[5] its
+ * L2 descriptor (coarse only), o[6] our L1 descriptor, o[7] our L2 descriptor, o[8] runtime probe (1: a value written
+ * through the RAM page is read back through va's page), o[9] RAM alias address. cpu0 only, read-only but the probe. */
+int romremap_diag(uint32_t va, uint32_t *o)
+{
+    uint32_t t0, t1, tc;
+    asm volatile("mrc p15, 0, %0, c2, c0, 0" : "=r"(t0));
+    asm volatile("mrc p15, 0, %0, c2, c0, 1" : "=r"(t1));
+    asm volatile("mrc p15, 0, %0, c2, c0, 2" : "=r"(tc));
+    o[0] = t0; o[1] = t1; o[2] = tc; o[3] = (uint32_t)rmp_l1;
+    uint32_t *live = (uint32_t *)(t1 & ~0x3FFFu);
+    uint32_t d1 = live[va >> 20];
+    o[4] = d1; o[5] = (d1 & 3) == 1 ? ((uint32_t *)(d1 & ~0x3FFu))[(va >> 12) & 0xFF] : 0;
+    if (!rmp_on) { o[6] = o[7] = o[8] = o[9] = 0; return -1; }
+    uint32_t e1 = ((uint32_t *)rmp_l1)[va >> 20];
+    o[6] = e1; o[7] = (e1 & 3) == 1 ? ((uint32_t *)(e1 & ~0x3FFu))[(va >> 12) & 0xFF] : 0;
+    uint8_t *ram = romremap_ram(va);
+    o[9] = (uint32_t)ram;
+    o[8] = 0;
+    if (ram)
+    {
+        volatile uint32_t *r = (volatile uint32_t *)(((uint32_t)ram & ~0xFFFu) + 0xFFC);
+        volatile uint32_t *v = (volatile uint32_t *)((va & ~0xFFFu) + 0xFFC);
+        uint32_t irq = cli();
+        uint32_t keep = *r;
+        *r = keep ^ 0x5A5A5A5A;
+        o[8] = *v == (keep ^ 0x5A5A5A5A);
+        *r = keep;
+        sei(irq);
+    }
+    return 0;
+}
+
 uint8_t *romremap_ram(uint32_t rom_addr)
 {
     if (!rmp_on) return NULL;
@@ -250,4 +284,5 @@ uint8_t *romremap_ram(uint32_t rom_addr) { return NULL; }
 void romremap_flush(void *ram, size_t n) { }
 int romremap_cpu1(uint32_t probe_addr, int *cpu, uint32_t *val, int *calls) { return -1; }
 int romremap_on_cpu1(void) { return 0; }
+int romremap_diag(uint32_t va, uint32_t *o) { return -1; }
 #endif

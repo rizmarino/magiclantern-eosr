@@ -19,6 +19,7 @@ void romremap_flush(void *ram, size_t n);   /* after writing through romremap_ra
 /* v4.64: also switch cpu1 (Canon RPC); reads probe_addr on cpu1 afterwards. 0 = cpu1 switched */
 int romremap_cpu1(uint32_t probe_addr, int *cpu, uint32_t *val, int *calls);
 int romremap_on_cpu1(void);
+int romremap_diag(uint32_t va, uint32_t *o);  /* v5.83: 10 words, see romremap_r.c */
 extern int romremap_probe_op;           /* v5.68: 0 clean+invalidate (default), 1 invalidate (v5.48-v5.67), 2 none */
 
 #endif
