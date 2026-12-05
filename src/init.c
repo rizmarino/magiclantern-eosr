@@ -159,6 +159,21 @@ my_task_dispatch_hook(
     }
 }
 
+/* riz v5.88 (diagnostic, `make BOOT_CRUMBS=y`): v5.87 gave a blank screen on the camera and left nothing on the card.
+ * One line per init stage in ML/LOGS/BOOT.TXT, opened, appended and closed per line so the last line survives a hang. */
+#ifdef ML_BOOT_CRUMBS
+static void boot_crumb(const char *s)
+{
+    FILE *f = FIO_CreateFileOrAppend("ML/LOGS/BOOT.TXT");
+    if (!f) return;
+    FIO_WriteFile(f, s, strlen(s));
+    FIO_WriteFile(f, "\n", 1);
+    FIO_CloseFile(f);
+}
+#else
+#define boot_crumb(s) do {} while (0)
+#endif
+
 /** Call all of the init functions  */
 static void
 call_init_funcs()
@@ -178,6 +193,7 @@ call_init_funcs()
             init_func->name,
             (uint32_t) init_func->entry
         );
+        boot_crumb(init_func->name);
         thunk entry = (thunk) init_func->entry;
         entry();
     }
@@ -412,6 +428,8 @@ static void my_big_init_task()
 {
     _mem_init();
     _find_ml_card();
+    boot_crumb("=== boot: mem_init + card ok");
+    boot_crumb(build_version);
 
     /* should we require SET for loading ML, or not? */
     extern int _set_at_startup;
@@ -450,7 +468,9 @@ static void my_big_init_task()
         qprintf("Error from apply_normal_patches: %d\n", err);
 #endif
 
+    boot_crumb("ML on (no SET at startup); fonts next");
     _load_fonts();
+    boot_crumb("fonts ok");
 
     // SJE not sure on best place to do this.  Before HELLO_WORLD is nice
     // if possible, needs to be after DryOS inits task scheduler.  I assume
@@ -475,12 +495,19 @@ static void my_big_init_task()
     uart_printf("hello from ML, before early tasks");
 #endif
 
+    boot_crumb("first_task ok; DisablePowerSave next");
     call("DisablePowerSave");
+    boot_crumb("ml_cbr_init next");
     _ml_cbr_init();
+    boot_crumb("menu_init next");
     menu_init();
+    boot_crumb("debug_init next");
     debug_init();
+    boot_crumb("init funcs:");
     call_init_funcs(); // among other things, this initialises modules
+    boot_crumb("init funcs done");
     msleep(200); // leave some time for property handlers to run
+    boot_crumb("config_load next");
 
 #ifdef CONFIG_XF605
     uart_printf("hello from ML, after early tasks");
@@ -494,8 +521,10 @@ static void my_big_init_task()
 
     /* Read ML config. if feature disabled, nothing happens */
     config_load();
+    boot_crumb("debug_init_stuff next");
     
     debug_init_stuff();
+    boot_crumb("tasks:");
 
     #ifdef FEATURE_GPS_TWEAKS
     gps_tweaks_startup_hook();
@@ -516,6 +545,7 @@ static void my_big_init_task()
         task->entry = PIC_RESOLVE(task->entry);
         task->arg = PIC_RESOLVE(task->arg);
 #endif
+        boot_crumb(task->name);
         task_create(
             task->name,
             task->priority,
@@ -525,6 +555,7 @@ static void my_big_init_task()
         );
         ml_tasks++;
     }
+    boot_crumb("tasks created");
     
     msleep(500);
 #ifdef CONFIG_XF605
@@ -532,6 +563,13 @@ static void my_big_init_task()
 #endif
 
     ml_started = 1;
+#ifdef ML_BOOT_CRUMBS
+    boot_crumb("ml_started");
+    msleep(2000);  boot_crumb("alive +2 s");
+    msleep(3000);  boot_crumb("alive +5 s");
+    msleep(5000);  boot_crumb("alive +10 s");
+    msleep(10000); boot_crumb("alive +20 s");
+#endif
 }
 
 /** Blocks execution until config is read */

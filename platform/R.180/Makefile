@@ -25,6 +25,9 @@ ifdef R_TESTS
 CFLAGS_PLATFORM += -DRR_P2   # v5.36: romremap gets the FUN_e06c2842 page (FHD fast fps test)
 CFLAGS_PLATFORM += -DRT_RESEARCH   # v5.60: research menu entries / probes inside product files (rectest_r, hfrtall_r)
 endif
+ifdef BOOT_CRUMBS
+CFLAGS_PLATFORM += -DML_BOOT_CRUMBS   # v5.88 diagnostic: init stages to ML/LOGS/BOOT.TXT (src/init.c)
+endif
 PLATFORM_ARCH = armv7-a
 
 ML_BOOT_OBJ = boot-d678.o
