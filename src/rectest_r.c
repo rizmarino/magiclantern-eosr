@@ -5000,11 +5000,11 @@ static struct menu_entry rr_menu[] = {
             {
                 .name    = "Wide view test",         /* v5.79, desk widelb-desk.md; not camera-run */
                 .priv    = &t4_wlt,              /* plain int: OFF at every power-on */
-                .max     = 4,
-                .choices = CHOICES("OFF", "L0 log (Wide)", "P x 380 (Wide)", "P16 x 380 (16:9)", "PV1 0x76 (16:9)"),
+                .max     = 7,
+                .choices = CHOICES("OFF", "L0 log (Wide)", "P x 380 (Wide)", "P16 x 380 (16:9)", "PV1 0x76 (16:9)", "S1 sizes (Wide)", "S2 squeeze (Wide)", "S3 letterbox (Wide)"),
                 .update  = tall4k_wlt_update,
-                .help    = "Research: where Wide's right-edge colour strip comes from. Centre view. ML/LOGS/WL*.BIN.",
-                .help2   = "L0 log, P view 108 px right, P16 / PV1 16:9 controls. Wait for 'dump saved' before REC.",
+                .help    = "Research: Wide 4320x2168 whole width on the LCD (S1-S3), strip tests (P). ML/LOGS/WL*.BIN.",
+                .help2   = "S1 sizes only, S2 squeezed 16:9, S3 1024x512 letterbox. Wait for 'dump saved' before REC.",
             },
             {
                 .name    = "cpu1 probe cache op",

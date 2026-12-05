@@ -265,14 +265,59 @@ static const char *t4_os_name(int st) { return st == 1 ? "L0 log" : st == 2 ? "P
  *   4 PV1 : P16 + sensor 0x76 0xff -> 0 (Wide's whole-row region code, the v5.16 V1 word). Strip = candidate 2.
  * Dump ML/LOGS/WL<test>_<n>.BIN (~4 MB, once per switch 3 s into the hold, never while recording, read-only): 64 MEM1
  * rows (ML's tap, 10-bit), 64 rows of the 12-bit cut in MEMNAVI 0x10012, 2 MB of YUV slot 0x10000, the LCD panel. */
-int t4_wlt;                             /* menu (rectest_r.c, RT_RESEARCH): 0 OFF, 1 L0, 2 P, 3 P16, 4 PV1 */
+/* v5.80 (camera v5.79: P clean to MEM1 4223, no ~4120 limit on the V2 Wide line) letterbox stages, Wide only, the
+ * desk WL word set (widelb-desk.md 6 / 7, every old value replayed against ROM0):
+ *   5 S1 sizes : develop 2 x 2160 by 2 x 1080 from a 4328x2166 cut at x 140 (MEM1 144..4463 = the whole recorded
+ *                width), PostDev input 4320x2160 with rectangle, origin x 240, chaser 4320, sub-output H 16 / 27,
+ *                Viton x0 244. k 0: predicted screen = MEM1 384..4223 at 1:1 (as P). Sheared = a pitch word missing.
+ *   6 S2 squeeze: + k_h -128 (PostDev k record and the MvDevelop prefilter): the whole 4320 width squeezed 8 / 9 into
+ *                the 16:9 area. Light-blue side bands = k ahead of the input words (not expected).
+ *   7 S3 letterbox: + OrcaPary index 19 at 32 / 135 (256 + 256 rows, shrink) and ML's display blob copy with picture
+ *                H 512 at screen y 85: 1024x512 undistorted, Canon's black above / below. LCD only.
+ * Apply in magnify: PostDev words, DenH, NumH, prefilter k, develop Xs / Xb / W, valid x 140 before cut w (x 272 +
+ * 4328 > 4480 asserts), Win28 w, Viton x0, k record, then (S3) Pary rows, phases, floor / 2mod, Den, Num, 2^21 / Num.
+ * Restore exactly reversed (t4_wl_restore). Any verdict mismatch after the rebuild sets the test OFF (normal Wide). */
+int t4_wlt;                             /* menu (rectest_r.c, RT_RESEARCH): 0 OFF, 1 L0, 2 P, 3 P16, 4 PV1, 5 S1, 6 S2, 7 S3 */
 static int t4_wlt_run;                  /* the test the running switch was started for (0: none or wrong mode) */
 static int t4_wl;                       /* test planned / applied for the running switch, 0 = none */
 static char t4_wl_why[24];              /* why it was refused */
 static int t4_wl_n;                     /* dumps saved this power-on */
 #define T4_WL_X     380
-static int t4_wlt_eff(void) { return (t4_wlt >= 1 && t4_wlt <= 2 && t4_pmode == 3) || (t4_wlt >= 3 && t4_pmode == 1) ? t4_wlt : 0; }
-static const char *t4_wl_name(int t) { return t == 1 ? "L0" : t == 2 ? "P" : t == 3 ? "P16" : t == 4 ? "PV1" : "off"; }
+#define T4_WL_SX    140                 /* S stages: cut x, develop col 0 = MEM1 144 = recorded col 0 */
+#define T4_WL_CW    4328                /* cut / Win28 w = develop 4320 + 8 */
+#define T4_WL_K     0xFFFFFF80u         /* -128: span 3840 x 1152 / 1024 = 4320.0 */
+static int t4_wlt_eff(void) { return ((t4_wlt == 1 || t4_wlt == 2 || t4_wlt >= 5) && t4_pmode == 3) || ((t4_wlt == 3 || t4_wlt == 4) && t4_pmode == 1) ? t4_wlt : 0; }
+static const char *t4_wl_name(int t) { return t == 1 ? "L0" : t == 2 ? "P" : t == 3 ? "P16" : t == 4 ? "PV1" : t == 5 ? "S1" : t == 6 ? "S2" : t == 7 ? "S3" : "off"; }
+static const struct { uint8_t i, st; uint32_t v; } t4_wltab[] = {   /* i = index in t4_wftab, st = first stage; apply order */
+    {  0, 5, 1          },              /* PostDev +0x54 rectangle on */
+    {  1, 5, 0x086F10DF },              /* +0x60 4319 | 2159 << 16 */
+    {  2, 5, 0x00F00402 },              /* +0x84 RectSkip kept | origin x 240 = (4320 - 3840) / 2 */
+    {  4, 5, 4319       },              /* +0xB0 input w - 1 */
+    {  6, 5, 4320       },              /* chaser halves */
+    {  7, 5, 4320       },
+    { 17, 5, 27         },              /* sub-output DenH before NumH: 2160 x 16 / 27 = 1280 = 2 x 640 */
+    { 16, 5, 16         },
+    { 14, 6, T4_WL_K    },              /* MvDevelop k_h (prefilter) */
+    {  8, 5, 2160       },              /* develop Xs, Xb, W */
+    {  9, 5, 2160       },
+    { 12, 5, 4320       },
+};
+#define T4_NWL ((int)(sizeof(t4_wltab) / sizeof(t4_wltab[0])))
+static const struct { uint32_t a, old, v; } t4_wlpy[] = {   /* S3 OrcaPary index 19, apply order (shrink: rows first) */
+    { 0xE0F65BBC, 288,    256    },     /* rows, Y division 1 / 2 */
+    { 0xE0F65BCC, 288,    256    },
+    { 0xE0F65BC4, 3,      39     },     /* division 1 / 2 phase */
+    { 0xE0F65BD4, 3,      39     },
+    { 0xE0F65BB4, 3,      4      },     /* floor(Den / Num) */
+    { 0xE0F65BB8, 6,      14     },     /* 2 x (Den - floor x Num) */
+    { 0xE0F65BAC, 15,     135    },     /* Den before Num (4 / 135 is a plain reduce) */
+    { 0xE0F65BA8, 4,      32     },     /* Num */
+    { 0xE0F65BB0, 524288, 65536  },     /* round(2^21 / Num) */
+};
+#define T4_NWLPY ((int)(sizeof(t4_wlpy) / sizeof(t4_wlpy[0])))
+static uint32_t *t4s_wlpy[T4_NWLPY];
+static int t4_os_wl;                    /* v5.80: ML's display blob copy belongs to Wide S3 (y 85, H 512) */
+static int t4_wl_pdsize_ok;
 static uint32_t t4_os_val(int i, int st)   /* the value word i should hold in stage st */
 {
     static const uint32_t s1[5] = { 45, 14, 149797, 336, 336 };
@@ -623,7 +668,7 @@ static void t4_apply_all(void)
                 if (t4_wlv == 2) t4s_var[k][3] = 272 + 4 * T4_LU;
                 if (t4_wlv == 3) t4s_var[k][3] = (272 + 4 * T4_LU + 15) & ~15u;   /* v5.07 test: x on 16 px (Canon's 4K 272 = 17 * 16) */
             }
-            if (t4_wl >= 2) t4s_var[k][3] = T4_WL_X;   /* v5.79 Wide view test P / P16 / PV1 */
+            if (t4_wl >= 2 && t4_wl <= 4) t4s_var[k][3] = T4_WL_X;   /* v5.79 Wide view test P / P16 / PV1 */
             romremap_flush(t4s_var[k], 44);
             if (t4_preview == 2 && t4s_vout[k]) { t4s_vout[k][2] = t4_fit_w(); t4s_vout[k][12] = t4_fit_w() / t4s_vout[k][5]; romremap_flush(t4s_vout[k], 68); }
         }
@@ -660,6 +705,31 @@ static void t4_apply_all(void)
             t4s_vout[0][1] = (T4_OG_CH - 2160) / 2; romremap_flush(t4s_vout[0], 68);
         }
     }
+    if (t4_wl >= 5 && t4s_pk && t4s_var[0] && t4s_vout[0])
+    {   /* v5.80 Wide letterbox stages, desk order (see t4_wlt) */
+        for (int i = 0; i < T4_NWL; i++)
+        {
+            uint32_t *w = t4s_wf[t4_wltab[i].i];
+            if (t4_wl >= t4_wltab[i].st && w) { *w = t4_wltab[i].v; romremap_flush(w, 4); }
+        }
+        t4s_var[0][3] = T4_WL_SX; romremap_flush(t4s_var[0], 44);           /* x first: 272 + 4328 > 4480 */
+        t4s_var[0][5] = t4s_var[0][9] = T4_WL_CW; romremap_flush(t4s_var[0], 44);
+        t4s_vout[0][0] = (T4_WL_CW - 3840) / 2; romremap_flush(t4s_vout[0], 68);
+        if (t4_wl >= 6) { t4s_pk[0] = T4_WL_K; romremap_flush(t4s_pk, 8); }
+        if (t4_wl == 7)
+            for (int i = 0; i < T4_NWLPY; i++)
+                if (t4s_wlpy[i]) { *t4s_wlpy[i] = t4_wlpy[i].v; romremap_flush(t4s_wlpy[i], 4); }
+        if (t4_wl == 7 && t4_os_wl && t4_os_p0 && MEM(T4_OS_PTR) == t4_os_p0)
+        {
+            for (int i = 0; i < 0x308 / 4; i++) t4_os_blob[i] = MEM(t4_os_p0 + 4 * i);
+            t4_os_blob[0x3C / 4] = 85;      /* screen y = (682 - 512) / 2 */
+            t4_os_blob[0x2C / 4] = 512;     /* picture H = 2160 x 1024 / 4320 */
+            romremap_flush(t4_os_blob, 0x308);
+            t4_os_filled = 1;
+            MEM(T4_OS_PTR) = T4_OS_OURS;
+            romremap_flush((void *)T4_OS_PTR, 4);
+        }
+    }
     if (t4_os >= 2 && t4_og == 3)               /* v5.74 3:2 screen test, in t4_ostab order */
         for (int i = 0; i < T4_NOS; i++)
             if (i < 5 && t4s_os[i] && t4_os_writes(i, t4_os)) { *t4s_os[i] = t4_os_val(i, t4_os); romremap_flush(t4s_os[i], 4); }
@@ -682,7 +752,7 @@ static void t4_apply_all(void)
  * next LV start (Canon's fetch). Returns 1 when it re-pointed. */
 static int t4_os_repoint(void)
 {
-    if (!(t4_os == 2 || t4_os == 4) || !t4_os_p0 || !t4_os_filled) return 0;
+    if (!(t4_os == 2 || t4_os == 4 || t4_os_wl) || !t4_os_p0 || !t4_os_filled) return 0;   /* v5.80: + Wide S3 */
     if (MEM(T4_OS_PTR) != t4_os_p0) return 0;
     MEM(T4_OS_PTR) = T4_OS_OURS;
     romremap_flush((void *)T4_OS_PTR, 4);
@@ -695,12 +765,34 @@ int t4_lcd32_on(void)
 {
     return t4_os == 4 && t4_os_filled && MEM(T4_OS_PTR) == T4_OS_OURS;
 }
+/* v5.80: vram.c: the LCD shows our 1024x512 Wide letterbox at y 85 (S3, pointer ours) */
+int t4_lcdwl_on(void)
+{
+    return t4_os_wl && t4_os_filled && MEM(T4_OS_PTR) == T4_OS_OURS;
+}
+/* v5.80: Wide letterbox words back to Canon's, exactly the reverse of the apply order (values only: safe in any state;
+ * called first in t4_restore_all, which then restores everything else as before) */
+static void t4_wl_restore(void)
+{
+    for (int i = T4_NWLPY - 1; i >= 0; i--)
+        if (t4s_wlpy[i] && *t4s_wlpy[i] != t4_wlpy[i].old) { *t4s_wlpy[i] = t4_wlpy[i].old; romremap_flush(t4s_wlpy[i], 4); }
+    if (t4_wl < 5) return;
+    if (t4s_pk && t4s_pk[0] == T4_WL_K) { t4s_pk[0] = 0; romremap_flush(t4s_pk, 8); }
+    if (t4s_vout[0]) { t4s_vout[0][0] = 4; romremap_flush(t4s_vout[0], 68); }
+    if (t4s_var[0]) { t4s_var[0][5] = t4s_var[0][9] = 3848; romremap_flush(t4s_var[0], 44); t4s_var[0][3] = 272; romremap_flush(t4s_var[0], 44); }
+    for (int i = T4_NWL - 1; i >= 0; i--)
+    {
+        uint32_t *w = t4s_wf[t4_wltab[i].i];
+        if (w) { *w = t4_wftab[t4_wltab[i].i].old; romremap_flush(w, 4); }
+    }
+}
 
 static void t4_restore_all(void)
 {
     /* v5.74 3:2 screen test: display H, screen y, then the resizer rows before its ratio (reverse apply order). Old
      * values only, so this is safe whatever stage ran. The display record is live: it goes back first. */
     if (t4_os_p0 && MEM(T4_OS_PTR) == T4_OS_OURS) { MEM(T4_OS_PTR) = t4_os_p0; romremap_flush((void *)T4_OS_PTR, 4); vram_params_set_dirty(); }   /* v5.75 */
+    t4_wl_restore();                            /* v5.80 */
     for (int i = T4_NOS - 1; i >= 0; i--)
         if (t4s_os[i] && *t4s_os[i] != t4_ostab[i].old) { *t4s_os[i] = t4_ostab[i].old; romremap_flush(t4s_os[i], 4); }
     /* v5.72 Open gate view test: the Viton row goes back before the cut rows (row 183 needs the 2526-row cut) */
@@ -790,6 +882,30 @@ static int t4_og_c1(void)
         }
         int b = rc || v != want[i] || MEM(a[i]) != want[i];
         t4_log("  OG cpu1 %x: cpu0 %x cpu1 %x want %x rc %x tries %d %s\n", (int)a[i], (int)MEM(a[i]), (int)v, (int)want[i], rc, k + 1, b ? "MISMATCH" : "ok");
+        bad |= b;
+    }
+    return bad;
+}
+
+/* v5.80 Wide letterbox: one word per touched page (+ both display words in S3) as cpu1 sees them, as t4_og_c1 */
+static int t4_wl_c1(void)
+{
+    const int s3 = t4_wl == 7 && t4_os_wl && t4_os_p0;
+    const uint32_t a[8] = { T4_PK, 0xE11D41CC, 0xE1239CEC, t4_va[0] + 20, t4_va[0] + 12, 0xE0F65BAC, T4_OS_PTR, T4_OS_OURS + 0x3C };
+    const uint32_t want[8] = { t4_wl >= 6 ? T4_WL_K : 0, 4319, 4320, T4_WL_CW, T4_WL_SX, t4_wl == 7 ? 135 : 15, T4_OS_OURS, 85 };
+    int bad = 0;
+    for (int i = 0; i < (s3 ? 8 : 6); i++)
+    {
+        int c = -1, n = 0, rc = 0, k = 0; uint32_t v = 0;
+        for (k = 0; k < 3; k++)
+        {
+            rc = romremap_cpu1(a[i], &c, &v, &n);
+            if (rc || (v == want[i] && MEM(a[i]) == want[i]) || MEM(T4_STATE + 0xc) != 13) break;
+            if (MEM(a[i]) != want[i]) t4_apply_all();
+            msleep(20);
+        }
+        int b = rc || v != want[i] || MEM(a[i]) != want[i];
+        t4_log("  WL cpu1 %x: cpu0 %x cpu1 %x want %x rc %x tries %d %s\n", (int)a[i], (int)MEM(a[i]), (int)v, (int)want[i], rc, k + 1, b ? "MISMATCH" : "ok");
         bad |= b;
     }
     return bad;
@@ -920,7 +1036,12 @@ static void t4_wl_dump(void)
     };
     if (cw < 3000 || cw > 4400 || (rawp & 3)) { t4_log("WL dump: cut w %d unexpected, not saved\n", cw); return; }
     uint8_t *buf = fio_malloc(0x10000);
-    char fn[32]; snprintf(fn, sizeof(fn), "ML/LOGS/WL%d_%02d.BIN", t4_wl, ++t4_wl_n % 100);
+    char fn[32]; uint32_t fsz = 0;
+    for (int k = 0; k < 100; k++)       /* v5.80: next free name (v5.79's per-boot counter overwrote a dry run's dumps) */
+    {
+        snprintf(fn, sizeof(fn), "ML/LOGS/WL%d_%02d.BIN", t4_wl, (t4_wl_n + k) % 100);
+        if (FIO_GetFileSize(fn, &fsz) != 0) { t4_wl_n += k + 1; break; }
+    }
     FILE *f = buf ? FIO_CreateFile(fn) : 0;
     if (!f) { t4_log("WL dump: no buffer or file\n"); if (buf) fio_free(buf); return; }
     uint32_t h[64] = { 0x31444C57 /* "WLD1" */, 1, t4_wl, t4_pmode_run, T4_WN, T4_H + T4_DROWS, MEM(t4_va[0] + 12),
@@ -1102,7 +1223,14 @@ static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
                        (int)MEM(t4_vo[0]), (int)MEM(t4_vo[0] + 4));
                 t4_wf_log("in magnify");
             }
-            if (t4_wl >= 2 && !r1 && v1 == (uint32_t)(T4_H + T4_DROWS))
+            if (t4_wl >= 5 && !r1 && v1 == (uint32_t)(T4_H + T4_DROWS))
+            {
+                wfc1 |= t4_wl_c1();         /* v5.80 */
+                t4_log("  WL %s valid x %d cut %d %d win28 %d, Viton x0 %d\n", t4_wl_name(t4_wl), (int)MEM(t4_va[0] + 12),
+                       (int)MEM(t4_va[0] + 20), (int)MEM(t4_va[0] + 24), (int)MEM(t4_va[0] + 36), (int)MEM(t4_vo[0]));
+                t4_wf_log("in magnify");
+            }
+            if (t4_wl >= 2 && t4_wl <= 4 && !r1 && v1 == (uint32_t)(T4_H + T4_DROWS))
             {   /* v5.79 Wide view test: x as cpu1 sees it (valid-record page), up to 3 tries as t4_og_c1 */
                 int c = -1, n = 0, rc5 = 0, k = 0; uint32_t v = 0;
                 for (k = 0; k < 3; k++)
@@ -1179,7 +1307,7 @@ static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
 
 static void t4_task(void *unused)
 {
-    int raw = 0, packed = 0, patched = 0, narrowed = 0, reflex14 = 0, rc = 0, rebuilt = 0, held = 0, wf_bad = 0, os_bad = 0;
+    int raw = 0, packed = 0, patched = 0, narrowed = 0, reflex14 = 0, rc = 0, rebuilt = 0, held = 0, wf_bad = 0, os_bad = 0, wl_bad = 0;
     static uint32_t base; uint32_t orig_pack[5] = {0}, w0 = 0;
     base = 0;
     static volatile uint32_t *full, *lvt;
@@ -1195,13 +1323,13 @@ static void t4_task(void *unused)
     if (!t4_persist_run) t4_ogv_run = 0;
     if (!t4_persist_run) t4_ogs_run = 0;
     if (!t4_persist_run) t4_wlt_run = 0;
-    t4_log("=== taller 4K v5.79 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
+    t4_log("=== taller 4K v5.80 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
     if (t4_os_p0 && MEM(T4_OS_PTR) == T4_OS_OURS)
     {   /* v5.75: a previous switch ended without its restore: Canon's display record back first (live, safe any time) */
         MEM(T4_OS_PTR) = t4_os_p0; romremap_flush((void *)T4_OS_PTR, 4);
         t4_log("OGS: display pointer was still ours: Canon's %x restored\n", (int)t4_os_p0);
     }
-    t4_wf = 0; t4_wf_why[0] = 0; t4_og = 0; t4_os = 0; t4_os_why[0] = 0; t4_os_p0 = 0; t4_os_filled = 0; t4_wl = 0; t4_wl_why[0] = 0;
+    t4_wf = 0; t4_wf_why[0] = 0; t4_og = 0; t4_os = 0; t4_os_why[0] = 0; t4_os_p0 = 0; t4_os_filled = 0; t4_wl = 0; t4_wl_why[0] = 0; t4_os_wl = 0;
     for (int k = 0; k < 100 && gui_menu_shown(); k++) msleep(100);
     if (gui_menu_shown() || !lv) { snprintf(t4_result, sizeof(t4_result), "menu open or no LV: not started"); goto out; }
 
@@ -1476,11 +1604,57 @@ static void t4_task(void *unused)
         int inw = (T4_DCOLS && t4_wlv) ? (int)T4_WN : T4_W;
         if (t4_wf || t4_og) why = "view test on";
         else if (!t4s_var[0] || !t4s_var[1]) why = "records";
-        else if (t4_wlt_run >= 2 && T4_WL_X + 3848 > inw) why = "placement";
+        else if (t4_wlt_run >= 2 && t4_wlt_run <= 4 && T4_WL_X + 3848 > inw) why = "placement";
+        else if (t4_wlt_run >= 5)
+        {   /* v5.80 letterbox stages: every word Canon's, the plain 4K entries, 23.98p, no 10-bit, V2 Wide layout */
+            int wbad = 0;
+            for (int i = 0; i < T4_NWF; i++)
+                if (!t4s_wf[i] || *t4s_wf[i] != t4_wftab[i].old || MEM(t4_wftab[i].a) != t4_wftab[i].old)
+                {
+                    wbad++;
+                    t4_log("WL word %x: %s %x (want %x)\n", (int)t4_wftab[i].a, t4s_wf[i] ? "is" : "not mapped", t4s_wf[i] ? (int)*t4s_wf[i] : 0, (int)t4_wftab[i].old);
+                }
+            if (!t4s_pk || t4s_pk[0] || t4s_pk[1] || t4s_pk[2] != 103 || t4s_pk[3] != 103 || t4s_pk[4] != 308 || MEM(T4_PKPTR) != T4_PK) wbad++;
+            if (t4s_var[0][7] || t4s_var[0][8] || t4s_var[0][9] != 3848 || t4s_var[0][10] != 2166 || t4s_var[0][11] != 2304) wbad++;
+            if (!t4s_vout[0] || t4s_vout[0][0] != 4 || t4s_vout[0][1] != 3 || t4s_vout[0][2] != 3840) wbad++;
+            if (MEM(0xE11D4178) || MEM(0xE11D414C) != 1920 || MEM(0xE11D4154) != 1920) wbad++;   /* +0x5C 0, output divisions */
+            t4_wl_pdsize_ok = MEM(T4_PDSTATE + 0xB0) == 3839 && MEM(T4_PDSTATE + 0xB4) == 2159;
+            if (wbad) why = "table differs";
+            else if (MEM(T4_PDSTATE + 0x78) != T4_PDE0 || MEM(T4_MDSTATE + 0x24) != T4_MDE1) why = "digital IS on?";
+            else if (MEM(T4_10BIT)) why = "Canon 10-bit on";
+            else if (slot != 4) why = "23.98p only";
+            else if (T4_DCOLS != 224 || t4_wlv_run != 2 || T4_WN != 4480 || T4_H + T4_DROWS != 2214 || T4_LU != 0) why = "placement";
+            else if (T4_WL_SX + T4_WL_CW > inw) why = "placement";
+            t4_log("WL S plan: %s; cut %dx2166 at %d / 47 of %d (raw %d B of 14585844), develop 4320x2160, %d unexpected\n",
+                   why ? why : "ok", T4_WL_CW, T4_WL_SX, inw, T4_WL_CW * 12 / 8 * 2166, wbad);
+            if (!why && t4_wlt_run == 7)
+            {   /* S3: the 3:2 screen test's gates, with the shrink words (old through the RAM alias and the ROM view) */
+                int obad = 0;
+                for (int i = 0; i < T4_NWLPY; i++)
+                {
+                    t4s_wlpy[i] = rc ? 0 : (uint32_t *)romremap_ram(t4_wlpy[i].a);
+                    if (!t4s_wlpy[i] || *t4s_wlpy[i] != t4_wlpy[i].old || MEM(t4_wlpy[i].a) != t4_wlpy[i].old) obad++;
+                }
+                for (int i = 0; i < 14; i++) if (MEM(T4_OS_PARY + 4 * i) != t4_os_pary_old[i]) obad++;
+                for (int i = 0; i < 8; i++) if (MEM(T4_OS_DREC + 4 * i) != t4_os_drec_old[i]) obad++;
+                for (int i = 0; i < 15; i++) if (MEM(T4_OS_ROW + 4 * i) != t4_os_row_old[i]) obad++;
+                if (MEM(0xE067B1F8) != 0xE0F6DA38 || MEM(0xE067B258) != 0xE0F6577C) obad++;
+                uint32_t bp = MEM(T4_OS_PTR); int d = 0;
+                if (!t4_os_ptr_ok(bp) || bp == T4_OS_OURS) d = -1;
+                else for (int i = 0; i < 0x300 / 4; i++) if (MEM(bp + 4 * i) != MEM(T4_OS_PROP + 4 * i)) d++;
+                t4_log("WL S3 plan: %d unexpected, blob at %x: %d words differ from ROM, disp %x, Orca %d / %d\n", obad, (int)bp, d,
+                       (int)DV_DISP_TYPE, (int)MEM(0xFA28), (int)MEM(0xFA30));
+                if (obad) why = "Pary table differs";
+                else if (d) why = "display rec differs";
+                else if ((DV_DISP_TYPE & 0x11) != 0x01) why = "not on the LCD";
+                else if (MEM(0xFA28) != 1 || MEM(0xFA30) != 6) why = "Orca modes differ";
+                else { t4_os_p0 = bp; t4_os_wl = 1; }
+            }
+        }
         else if (t4_wlt_run == 4 && t4_r76 != 0) why = "0x76 plan";
-        t4_log("WL plan: test %s: %s; valid x 272 -> %d (both records), cut ends at %d of in_w %d, 0x76 %d, fps slot %d\n",
-               t4_wl_name(t4_wlt_run), why ? why : "ok", t4_wlt_run >= 2 ? T4_WL_X : 272, (t4_wlt_run >= 2 ? T4_WL_X : 272) + 3848,
-               inw, t4_r76, slot);
+        int wx = t4_wlt_run >= 5 ? T4_WL_SX : t4_wlt_run >= 2 ? T4_WL_X : 272, ww = t4_wlt_run >= 5 ? T4_WL_CW : 3848;
+        t4_log("WL plan: test %s: %s; valid x 272 -> %d (%s), cut ends at %d of in_w %d, 0x76 %d, fps slot %d\n",
+               t4_wl_name(t4_wlt_run), why ? why : "ok", wx, t4_wlt_run >= 5 ? "record 0" : "both records", wx + ww, inw, t4_r76, slot);
         t4_wl_log("plan");
         if (why) snprintf(t4_wl_why, sizeof(t4_wl_why), "%s", why);
         else t4_wl = t4_wlt_run;
@@ -1609,6 +1783,25 @@ static void t4_task(void *unused)
         t4_log("OGS verdict (%s): Pary regs %s, display record %s, Orca %d / %d: %s\n", t4_os_name(t4_os),
                regs_new ? "NEW" : regs_old ? "old" : "other", !dw ? "Canon's (not used)" : drec_ok ? "ours, as planned" : p == T4_OS_OURS ? "ours, WRONG" : "NOT ours",
                (int)MEM(0xFA28), (int)MEM(0xFA30), t4_os == 1 ? "log only" : os_bad ? "state MISMATCH" : "state as planned");
+    }
+    if (t4_wl >= 5)
+    {   /* v5.80 letterbox verdict (read-only; desk 7 gates). S3: our display copy first, as the 3:2 stage */
+        int rp = t4_os_repoint();
+        if (rp) msleep(300);
+        t4_wf_log("after rebuild");
+        uint32_t p = MEM(T4_OS_PTR);
+        int sz_ok = MEM(T4_PDSTATE + 0x78) == T4_PDE0 && MEM(T4_MDSTATE + 0x24) == T4_MDE1 && MEM(T4_DSSIZE) == 4320 && MEM(T4_DSSIZE + 4) == 2160
+                    && (!t4_wl_pdsize_ok || (MEM(T4_PDSTATE + 0xB0) == 4319 && MEM(T4_PDSTATE + 0xB4) == 2159));
+        int k_ok = MEM(T4_PK) == (t4_wl >= 6 ? T4_WL_K : 0);
+        int py_ok = t4_wl < 7 || (MEM(0xD0455504) == 0x00200087 && MEM(0xD045551C) == 0x00FF0000 && MEM(0xD045553C) == 0x00FF0000
+                                  && MEM(0xD0455604) == 0x00FF01FF && MEM(0xD045560C) == 0x00FF01FF);
+        int dr_ok = t4_wl < 7 || (t4_os_wl && p == T4_OS_OURS && MEM(p + 0x3C) == 85 && MEM(p + 0x2C) == 512);
+        wl_bad = !sz_ok || !k_ok || !py_ok || !dr_ok;
+        t4_log("WL Opti regs: in %x k %x origin %x %x, rectangle %x %x %x %x\n", (int)MEM(0xD0450348), (int)MEM(0xD045034C),
+               (int)MEM(0xD0450350), (int)MEM(0xD04505A0), (int)MEM(0xD0450098), (int)MEM(0xD045009C), (int)MEM(0xD04500A0), (int)MEM(0xD04500A4));
+        t4_log("WL verdict (%s): sizes %s, k %s, Pary %s, display %s (ptr %x, repointed %d): %s\n", t4_wl_name(t4_wl), sz_ok ? "ok" : "BAD",
+               k_ok ? "ok" : "BAD", t4_wl < 7 ? "-" : py_ok ? "NEW" : "BAD", t4_wl < 7 ? "-" : dr_ok ? "ours" : "BAD", (int)p, rp,
+               wl_bad ? "state MISMATCH" : "state as planned");
     }
     if (t4_wl) t4_wl_log("after rebuild");   /* v5.79 */
     t4_log("after rebuild: MEM1 %dx%d (+18 %d, +1c %d), f2 %d, unit %x, live lv7 0x68 %x 0x69 %x\n", (int)m1w, (int)m1h,
@@ -1781,7 +1974,13 @@ revert:
                 }
                 else if (t4_persist_run && t4_wlt_run)     /* v5.79: longest "Wide test PV1 refused: view test on" */
                 {
-                    if (t4_wl) NotifyBox(6000, "Wide test %s on: wait for 'dump saved'", t4_wl_name(t4_wl));
+                    if (t4_wl && wl_bad)
+                    {   /* v5.80: leave through the normal switch (the watcher sees the change: plain Wide again) */
+                        NotifyBox(8000, "Wide test %s: state MISMATCH, off", t4_wl_name(t4_wl));
+                        t4_log("WL test: state mismatch, test set OFF (switching back to plain Wide)\n");
+                        t4_wlt = 0;
+                    }
+                    else if (t4_wl) NotifyBox(6000, "Wide test %s on: wait for 'dump saved'", t4_wl_name(t4_wl));
                     else NotifyBox(8000, "Wide test %s refused: %s", t4_wl_name(t4_wlt_run), t4_wl_why);
                 }
                 else if (t4_persist_run && t4_view_run)    /* v5.14: say which view came up (<= ~40 chars) */
@@ -2223,7 +2422,9 @@ void tall4k_guide_tick(void)
     /* v5.72 Open gate view tests: T0 = recorded cols 0..3839, rows 200..2359; Fill / Fit = rows 20..2539 (P0: centre view) */
     if (t4_og >= 2) { sx = 0; sy = t4_og == 2 ? 200 : 20; sh = t4_og == 2 ? 2160 : 2520; }
     if (t4_og >= 3 && t4_pmode_run == 2) { sx = t4_og_x + 4 - 144; sy = (ph - 2520) / 2; }   /* v5.78 Tall: 132 / 64 */
-    const int big = t4_wf || t4_og >= 3;    /* the white frame sits on the yellow one */
+    if (t4_wl >= 2 && t4_wl <= 5) sx = T4_WL_X + 4 - 144;                       /* v5.79 P / P16 / PV1, v5.80 S1: 240 */
+    if (t4_wl >= 6) { sx = 0; sw = 4320; sy = 4; sh = 2160; }                     /* v5.80 S2 / S3: whole width, rows 50..2209 */
+    const int big = t4_wf || t4_og >= 3 || t4_wl >= 6;    /* the white frame sits on the yellow one */
     int l = MAX(sx, 0), r = MAX(pw - sw - sx, 0), t = MAX(sy, 0), b = MAX(ph - sh - sy, 0);
     get_yuv422_vram();                  /* refreshes os (panel / EVF image area) */
     int w = T4G_W, h = (T4G_W * ph / pw + 1) & ~1;
@@ -2317,7 +2518,7 @@ MENU_UPDATE_FUNC(tall4k_wlt_update)
 {
     /* v5.79 research: Movie > 4K tall/wide (R) > Wide view test */
     if (!t4_wlt) return;
-    if (!t4_wlt_eff()) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, t4_wlt <= 2 ? "Needs 4K tall/wide (R) = Wide 4320x2168." : "Needs 4K tall/wide (R) = 16:9 4104x2312.");
+    if (!t4_wlt_eff()) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, (t4_wlt == 3 || t4_wlt == 4) ? "Needs 4K tall/wide (R) = 16:9 4104x2312." : "Needs 4K tall/wide (R) = Wide 4320x2168.");
     else if (t4_holding && t4_persist_run && t4_wl == t4_wlt) MENU_SET_RINFO("ON");
     else if (t4_holding && t4_persist_run && t4_wlt_run == t4_wlt && t4_wl_why[0]) MENU_SET_WARNING(MENU_WARN_ADVICE, "Refused: %s.", t4_wl_why);
     else MENU_SET_WARNING(MENU_WARN_INFO, "Switches ~2 s after the menu closes. OFF again at power-on.");
