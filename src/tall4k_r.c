@@ -291,7 +291,8 @@ static int t4_wlt_run;                  /* the test the running switch was start
                                          * stage number (v5.82: F1 tests 10 / 11 run as 1 / 7 with t4_f1_run) */
 static int t4_wlt_sel;                  /* v5.82: t4_wlt_eff() at the start of the running switch (the watcher compares it) */
 static int t4_wl_dflt_run;              /* v5.82: the running switch is Wide's default letterbox (N centre), not a test */
-static int t4_wl_dbad;                  /* v5.82: Wide's default letterbox came up wrong: centre view until the mode changes */
+static int t4_wl_dbad;                  /* v5.82: Wide's default letterbox came up wrong (v5.84: 1 = 4320 failed, 4096
+                                         * next; 2 = 4096 failed too, centre view) until the mode changes */
 static int t4_f1_run, t4_f1_on;         /* v5.82 research: F1 (YUV memif window 0x2800) requested / written */
 static int t4_f2_run, t4_f2_on, t4_f2_n, t4_f2_ms;   /* v5.83 research: F2 (ML calls Memif_SetWindow) requested / active / calls */
 static int t4_wl;                       /* test planned / applied for the running switch, 0 = none */
@@ -305,9 +306,12 @@ static int t4_wl_n;                     /* dumps saved this power-on */
  * 4320x2168's default LCD view in every build (t4_wlt OFF): 4096 of the 4320 recorded px, undistorted letterbox.
  * Refused (e.g. EVF in use at the switch): centre view, retried at the next switch. Applied but not as planned:
  * t4_wl_dbad, centre view until 4K tall/wide changes. Research tests 10 / 11: F1 (wl2-desk.md 4). */
+/* v5.84: camera v5.83: F1 + S3 gave a clean whole-width 4320 letterbox (F1 = Canon's own 10-bit LV memif width
+ * 0x2800 for the 8-bit 4K LV, so the 4320-px develop no longer aliases). It is now the default; a mismatch steps
+ * down to the 4096 N centre letterbox, then to the centre view. */
 static int t4_wlt_eff(void)
 {
-    if (!t4_wlt) return t4_pmode == 3 && !t4_wl_dbad ? 8 : 0;
+    if (!t4_wlt) return t4_pmode != 3 ? 0 : t4_wl_dbad == 0 ? 11 : t4_wl_dbad == 1 ? 8 : 0;
     return ((t4_wlt == 1 || t4_wlt == 2 || t4_wlt >= 5) && t4_pmode == 3) || ((t4_wlt == 3 || t4_wlt == 4) && t4_pmode == 1) ? t4_wlt : 0;
 }
 static const char *t4_wl_name(int t) { return t == 1 ? (t4_f1_run ? "F1" : t4_f2_run ? "F2" : "L0") : t == 2 ? "P" : t == 3 ? "P16" : t == 4 ? "PV1" : t == 5 ? "S1" : t == 6 ? "S2" : t == 7 ? (t4_f1_run ? "F1+S3" : t4_f2_run ? "F2+S3" : "S3") : t == 8 ? "N centre" : t == 9 ? "N left" : "off"; }
@@ -867,7 +871,6 @@ int t4_lcdwl_on(void)               /* v5.81: returns the picture height (512 / 
 #define T4_F1_MW(ch) (0x742A8u + 12u * (ch) + 4u)
 static int t4_f1_set(int on)
 {
-#ifdef RR_P2
     uint16_t *h = (uint16_t *)romremap_ram(T4_F1_W + 2);
     if (!h) return -1;
     *h = on ? 0xBF00 : 0xB110; romremap_flush(h, 2);
@@ -875,8 +878,8 @@ static int t4_f1_set(int on)
     int c = -1, n = 0; uint32_t v = 0;
     romremap_cpu1(0, &c, &v, &n);       /* cpu1 runs ICIALLU in the probe */
     t4_f1_on = on;
-    if (on)
-    {   /* v5.83: camera v5.82: neither core saw the new word through 0xE00D0AE8. Where does the translation go? */
+    if (on && !t4_wl_dflt_run)
+    {   /* v5.83 research diagnostics (v5.82's failure was a build fault; kept for the research tests) */
         uint32_t o[10], q[10];
         romremap_diag(T4_F1_W, o);
         romremap_diag(0xE08F3A44, q);   /* control: an HFR code page that works on camera (section 0xE0800000) */
@@ -886,9 +889,6 @@ static int t4_f1_set(int on)
                (int)o[4], (int)o[5], (int)o[6], (int)o[7], (int)o[8], (int)q[4], (int)q[5], (int)q[6], (int)q[7], (int)q[8]);
     }
     return 0;
-#else
-    (void)on; return -1;
-#endif
 }
 /* v5.83 research F2 (desk WL2 route 2): no ROM page. Once the 4K LV runs again after the magnify exit (and every 5 ms
  * while held), any YUV window (ch 4..7) Canon (re)registered at 0x2000 B is re-registered by ML at 0x2800 through
@@ -1505,7 +1505,7 @@ static void t4_task(void *unused)
     if (!t4_persist_run) t4_ogs_run = 0;
     if (!t4_persist_run) { t4_wlt_run = 0; t4_wlt_sel = 0; t4_wl_dflt_run = 0; t4_f1_run = 0; t4_f2_run = 0; }
     t4_f2_on = 0;
-    t4_log("=== taller 4K v5.83 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
+    t4_log("=== taller 4K v5.84 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
     if (t4_os_p0 && MEM(T4_OS_PTR) == T4_OS_OURS)
     {   /* v5.75: a previous switch ended without its restore: Canon's display record back first (live, safe any time) */
         MEM(T4_OS_PTR) = t4_os_p0; romremap_flush((void *)T4_OS_PTR, 4);
@@ -2007,7 +2007,9 @@ static void t4_task(void *unused)
         int py_ok = !T4_WLLB(t4_wl) || (MEM(0xD0455504) == nd && MEM(0xD045551C) == (uint32_t)pr << 16 && MEM(0xD045553C) == (uint32_t)pr << 16
                                   && MEM(0xD0455604) == ((uint32_t)pr << 16 | 0x1FF) && MEM(0xD045560C) == ((uint32_t)pr << 16 | 0x1FF));
         int dr_ok = !T4_WLLB(t4_wl) || (t4_os_wl && p == T4_OS_OURS && MEM(p + 0x3C) == (uint32_t)(682 - ph) / 2 && MEM(p + 0x2C) == (uint32_t)ph);
-        wl_bad = !sz_ok || !k_ok || !py_ok || !dr_ok;
+        int mw_ok = !t4_f1_run || (MEM(T4_F1_MW(4)) == 0x2800 && MEM(T4_F1_MW(5)) == 0x2800 && MEM(T4_F1_MW(6)) == 0x2800 && MEM(T4_F1_MW(7)) == 0x2800);
+        if (!mw_ok) t4_log("WL verdict: F1 memif widths %x %x %x %x (want 2800)\n", (int)MEM(T4_F1_MW(4)), (int)MEM(T4_F1_MW(5)), (int)MEM(T4_F1_MW(6)), (int)MEM(T4_F1_MW(7)));
+        wl_bad = !sz_ok || !k_ok || !py_ok || !dr_ok || !mw_ok;   /* v5.84: + the F1 window widths */
         t4_log("WL Opti regs: in %x k %x origin %x %x, rectangle %x %x %x %x\n", (int)MEM(0xD0450348), (int)MEM(0xD045034C),
                (int)MEM(0xD0450350), (int)MEM(0xD04505A0), (int)MEM(0xD0450098), (int)MEM(0xD045009C), (int)MEM(0xD04500A0), (int)MEM(0xD04500A4));
         t4_log("WL verdict (%s): sizes %s, k %s, Pary %s, display %s (ptr %x, repointed %d): %s\n", t4_wl_name(t4_wl), sz_ok ? "ok" : "BAD",
@@ -2186,16 +2188,23 @@ revert:
                 else if (t4_persist_run && t4_wl_dflt_run)   /* v5.82: Wide's default letterbox */
                 {
                     if (t4_wl && !wl_bad) NotifyBox(4000, "%s, letterbox", t4_picname());
+                    else if (!t4_wl && t4_wlt_sel == 11 && !strncmp(t4_wl_why, "F1", 2))
+                    {   /* v5.84: F1 itself refused (code word / page): the 4096 letterbox needs no F1 */
+                        t4_wl_dbad = 1;
+                        NotifyBox(6000, "%s: 4096 letterbox next", t4_wl_why);
+                        t4_log("WL default refused (%s): 4096 letterbox until 4K tall/wide changes\n", t4_wl_why);
+                    }
                     else if (!t4_wl)
                     {   /* nothing applied: centre view now, retried at the next switch (no re-switch) */
                         NotifyBox(6000, "Letterbox off: %s", t4_wl_why);
                         t4_log("WL default refused (%s): centre view\n", t4_wl_why);
                     }
                     else
-                    {
-                        NotifyBox(8000, "Letterbox off: state differs");
-                        t4_log("WL default: not as planned: centre view until 4K tall/wide changes\n");
-                        t4_wl_dbad = 1;             /* the watcher sees the change and switches to the centre view */
+                    {   /* v5.84: 4320 -> 4096 letterbox -> centre view, until 4K tall/wide changes */
+                        t4_wl_dbad = t4_wlt_sel == 11 ? 1 : 2;   /* the watcher sees the change and switches again */
+                        NotifyBox(8000, "Letterbox differs: %s next", t4_wl_dbad == 1 ? "4096 px" : "centre view");
+                        t4_log("WL default %s: not as planned: %s until 4K tall/wide changes\n", t4_wl_name(t4_wl),
+                               t4_wl_dbad == 1 ? "4096 letterbox" : "centre view");
                     }
                 }
                 else if (t4_persist_run && t4_wlt_run)     /* v5.79: longest "Wide test PV1 refused: view test on" */
@@ -2571,7 +2580,7 @@ void tall4k_tick(void)
     t4_f1_run = t4_wlt_sel == 10 || t4_wlt_sel == 11;
     t4_f2_run = t4_wlt_sel == 12 || t4_wlt_sel == 13;   /* v5.83 */
     t4_wlt_run = (t4_wlt_sel == 10 || t4_wlt_sel == 12) ? 1 : (t4_wlt_sel == 11 || t4_wlt_sel == 13) ? 7 : t4_wlt_sel;
-    t4_wl_dflt_run = !t4_wlt && t4_wlt_sel == 8;
+    t4_wl_dflt_run = !t4_wlt && (t4_wlt_sel == 11 || t4_wlt_sel == 8);   /* v5.84: 4320 (F1 + S3), or 4096 after a failure */
     if (t4_wlt_run == 4) t4_r76 = 0;        /* PV1: 16:9 + sensor 0x76 = 0 (the v5.16 V1 word, existing apply / restore) */
     t4_d68 = 0; t4_d69 = t4_drows / 2;
     t4_running = 1;
@@ -2709,7 +2718,7 @@ MENU_UPDATE_FUNC(tall4k_height_update)
     else if (is_continuous_af()) MENU_SET_WARNING(MENU_WARN_ADVICE, "Movie Servo AF is on: Canon may refuse the zoom the switch needs. Set Disable.");
     else if (t4_pmode == 5) MENU_SET_WARNING(MENU_WARN_INFO, "Open gate: Tall readout, records the centre 3840x2560 (3:2). 23.98p only.");
     else if (t4_pmode == 2) MENU_SET_WARNING(MENU_WARN_INFO, "Tall: LCD shows 3840x2520 of 4104x2648 in 3:2 (Frame guide: the rest).");
-    else if (t4_pmode == 3) MENU_SET_WARNING(MENU_WARN_INFO, "Wide: 23.98p only. LCD: letterbox, 4096 of the 4320 px (Frame guide).");
+    else if (t4_pmode == 3) MENU_SET_WARNING(MENU_WARN_INFO, "Wide: 23.98p only. LCD: letterbox of the whole 4320 px (Frame guide).");
     else if (t4_pmode >= 3) MENU_SET_WARNING(MENU_WARN_INFO, "Wide: 23.98p only. The extra width is recorded right of the screen (Frame guide).");
     else MENU_SET_WARNING(MENU_WARN_INFO, "Switches by itself ~2 s after idle 4K 23.98p movie LV (zooms in/out once).");
 }
@@ -2733,7 +2742,7 @@ MENU_UPDATE_FUNC(tall4k_view_update)
     if (t4_pmode == 3 && !t4_wlt)
     {   /* v5.82 */
         if (t4_holding && t4_persist_run && t4_lcdwl_on()) MENU_SET_RINFO("Letterbox");
-        MENU_SET_WARNING(MENU_WARN_INFO, t4_wl_dbad ? "Wide: letterbox failed this time, centre view (see TALL4K.TXT)." : "Wide: LCD letterbox, 4096 of the 4320 px (not this setting).");
+        MENU_SET_WARNING(MENU_WARN_INFO, t4_wl_dbad == 1 ? "Wide: 4320 letterbox failed this time, 4096 px (see TALL4K.TXT)." : t4_wl_dbad ? "Wide: letterbox failed this time, centre view (see TALL4K.TXT)." : "Wide: LCD letterbox of the whole 4320 px (not this setting).");
         return;
     }
     if (!t4_view) return;

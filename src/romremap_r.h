@@ -6,9 +6,9 @@
 #include <stddef.h>
 
 #ifdef RR_P2
-#define RR_NPAGES 17            /* v5.82 research: + 0xE00D0000 (F1 memif width code); v5.74: + 0xE0F65000, 0xE1DB2000 (3:2 screen test); v5.53 + 0xE0F29000; v5.36 research (R_TESTS): + page 0xE06C2000 (FUN_e06c2842, ImageSequence DAF flag); v5.49 + 3 code pages */
+#define RR_NPAGES 17            /* v5.84: + 0xE00D0000 (F1 memif width code) in every build; v5.74: + 0xE0F65000, 0xE1DB2000 (3:2 screen test); v5.53 + 0xE0F29000; v5.36 research (R_TESTS): + page 0xE06C2000 (FUN_e06c2842, ImageSequence DAF flag); v5.49 + 3 code pages */
 #else
-#define RR_NPAGES 15            /* v5.74: + 0xE0F65000, 0xE1DB2000 (3:2 screen test); v5.53: + 0xE0F29000 (defect geometry record); v5.49: + 0xE08F3000, 0xE08F4000, 0xE06E2000 (taller HFR code immediates) */
+#define RR_NPAGES 16            /* v5.84: + 0xE00D0000 (F1 memif width code); v5.74: + 0xE0F65000, 0xE1DB2000 (3:2 screen test); v5.53: + 0xE0F29000 (defect geometry record); v5.49: + 0xE08F3000, 0xE08F4000, 0xE06E2000 (taller HFR code immediates) */
 #endif
 
 int romremap_init(void);                    /* 0, or a negative step number (sticky for this power-on) */
