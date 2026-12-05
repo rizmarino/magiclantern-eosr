@@ -4504,6 +4504,8 @@ extern MENU_UPDATE_FUNC(tall4k_ogv_update);
 extern int t4_ogbar;                     /* v5.73 tall4k_r.c: Fit side bar width choice (plain int, research) */
 extern int t4_ogs;                       /* v5.74 tall4k_r.c: 3:2 screen test stage (plain int, research) */
 extern MENU_UPDATE_FUNC(tall4k_ogs_update);
+extern int t4_wlt;                       /* v5.79 tall4k_r.c: Wide view test (plain int, research) */
+extern MENU_UPDATE_FUNC(tall4k_wlt_update);
 #endif
 /* v5.29: Canon's HFR movie mode is set (menu lines): the Mem1Path alt-size words of the HFR path build. Not m_SensorMode:
  * Canon may change live engine state while the ML menu is open (skill rule), the path's config words stay. */
@@ -4994,6 +4996,15 @@ static struct menu_entry rr_menu[] = {
                 .update  = tall4k_ogs_update,
                 .help    = "Research, with Open gate view test = Fill: 3:2 picture on the LCD (1024x672).",
                 .help2   = "L0 logs only, P1 1 word, S1 5 resizer words, S2 all 7. Stop on it, close the menu.",
+            },
+            {
+                .name    = "Wide view test",         /* v5.79, desk widelb-desk.md; not camera-run */
+                .priv    = &t4_wlt,              /* plain int: OFF at every power-on */
+                .max     = 4,
+                .choices = CHOICES("OFF", "L0 log (Wide)", "P x 380 (Wide)", "P16 x 380 (16:9)", "PV1 0x76 (16:9)"),
+                .update  = tall4k_wlt_update,
+                .help    = "Research: where Wide's right-edge colour strip comes from. Centre view. ML/LOGS/WL*.BIN.",
+                .help2   = "L0 log, P view 108 px right, P16 / PV1 16:9 controls. Wait for 'dump saved' before REC.",
             },
             {
                 .name    = "cpu1 probe cache op",
