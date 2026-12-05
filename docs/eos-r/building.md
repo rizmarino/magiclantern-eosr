@@ -24,7 +24,7 @@ if you know what they do. Doom's audio bring-up tests: `-DDOOM_TESTS` in the mod
 | Path | What |
 |---|---|
 | `src/rectest_r.c` | raw / lossless video recorder, LV silent pictures |
-| `src/tall4k_r.c` | 4K frame heights, whole-frame view, Frame guide |
+| `src/tall4k_r.c` | 4K tall/wide (R): readouts, 3:2 screen, Wide letterbox, whole-frame view, Frame guide |
 | `src/romremap_r.c` | shared ROM-page remap (MMU) used by the 4K heights and silent burst |
 | `src/silenttest_r.c` | silent burst |
 | `src/rackfocus_r.c` | rack focus |

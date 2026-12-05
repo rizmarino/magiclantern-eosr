@@ -4935,7 +4935,7 @@ static struct menu_entry rr_menu[] = {
         .choices  = CHOICES("OFF", "16:9 4104x2312", "Tall 4104x2648", "Wide 4320x2168", "Wide 16:9 4320x2430", "Open gate 3840x2560"),
         .select   = rr_t4_select,           /* blocked while RAW video (R) or HFR raw (R) is ON */
         .update   = rr_t4_update,
-        .help     = "4K raw, more of the sensor (1.7x crop): 16:9, Tall (~3:2), Wide (+5 pct) or Open gate (3:2).",
+        .help     = "4K raw from more of the sensor: 16:9, Tall, Wide or Open gate.",
         .help2    = "4K 23.98p, Global Draw OFF, AF 1-point. Always 10-bit lossless. Switches ~2 s after the menu closes.",
         .children = (struct menu_entry[]) {
             {
@@ -4943,7 +4943,7 @@ static struct menu_entry rr_menu[] = {
                 .priv    = &t4_guide,
                 .max     = 4,
                 .choices = CHOICES("OFF", "Bottom left", "Bottom right", "Top left", "Top right"),
-                .help    = "4K tall/wide (R) ON: the screen shows only the middle 3840x2160 of the picture.",
+                .help    = "Map: how much of the recorded picture the screen shows.",
                 .help2   = "Map: yellow = recorded picture, white = screen. +N = pixels recorded beyond each screen edge.",
             },
             {
@@ -4952,8 +4952,8 @@ static struct menu_entry rr_menu[] = {
                 .max     = 1,
                 .choices = CHOICES("Centre 1:1", "Whole frame"),
                 .update  = tall4k_view_update,
-                .help    = "16:9 / Wide 16:9, 23.98p. Whole frame: 4096x2304 of the picture, scaled to the screen.",
-                .help2   = "16:9: all. Wide 16:9: 95 pct, colour band at right edge. Tall / Open gate: always 3:2 instead.",
+                .help    = "16:9 / Wide 16:9: Whole frame scales 4096x2304 to the screen.",
+                .help2   = "Tall / Open gate: always 3:2. Wide: always a letterbox.",
             },
             {
                 .name    = "Audio",

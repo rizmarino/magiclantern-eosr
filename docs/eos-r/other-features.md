@@ -14,7 +14,19 @@ Magic Lantern documentation (https://wiki.magiclantern.fm); R-specific notes bel
 | Modules | adv_int (advanced intervalometer), arkanoid, bench (card benchmark), file_man, lua, doom |
 | Debug | Free memory, battery report, temperatures, image buffers, screenshot, task list |
 
-R-specific notes:
+## Menu style
+Prefs > **Menu style**: **Sidebar** (default) or Classic. Sidebar puts the tabs as names down the left and each value
+under its setting; keys and settings are the same in both. Prefs > **Menu colours**: Teal, **Amber** (default), Blue,
+Night red, High contrast (Display > Color scheme leaves them as they are).
+
+![Prefs tab in the Sidebar style, Amber](img/menu-prefs-amber.png)
+
+![The five Sidebar colour schemes: Teal, Amber, Blue / Night red, High contrast](img/menu-colour-schemes.png)
+
+The images are PC renders of ML's own Sidebar drawing code with ML's fonts. If the Sidebar menu ever stops while it is
+drawing, the next start goes back to Classic by itself and says so.
+
+## R-specific notes
 - **Trash** opens/closes the ML menu (the R has no dedicated ML button). PLAY opens an entry's submenu.
 - The ML menu can't be made transparent over live view on the R, so features that rely on "PLAY hides the menu, then
   arrows adjust" in stock ML work differently: set values in the menu, then close it.

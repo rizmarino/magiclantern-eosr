@@ -54,4 +54,4 @@ delete leftover `ML/modules/*.hid` files you didn't create.
 ## After a freeze or crash
 Switch off (take the battery out if the camera doesn't respond), then put the card in a PC **before** the next start.
 `CRASHnn.LOG` on the card root and `ML/LOGS/` say what happened; please include them in bug reports.
-If a 4K frame height switch froze the camera, the next start switches that mode off by itself.
+If a 4K tall/wide switch froze the camera, the next start switches that mode off by itself.

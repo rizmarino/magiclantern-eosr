@@ -5,10 +5,13 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 
 ## Limitations (by design or not solvable so far)
 - **Lossless 12-bit 4K 29.97p** drops ~1 frame in 3. Use 10-bit at 29.97p, or 12-bit at 23.98p.
-- **4K frame heights** (16:9, Tall, Wide): 23.98p only, lossless 10-bit, Global Draw OFF, an AF method with magnify
-  (1-point AF), RAW video ON.
-- **Wide 16:9 + Screen view Whole frame**: coloured band at the right edge of the live view (recordings are clean).
-- **Wide** heights: the picture is not centred on the lens axis (extra columns on the right; needed for AF).
+- **4K tall/wide (R)** (16:9, Tall, Open gate, Wide, Wide 16:9): 23.98p only, lossless 10-bit, Global Draw OFF, an
+  AF method with magnify (1-point AF).
+- **4K tall/wide, Wide**: faint green tint on the rightmost ~3 % of the live view; **Wide 16:9 + Screen view Whole
+  frame**: coloured band at the right edge of the live view. Recordings are clean in both.
+- **4K tall/wide, 3:2 screen and Wide letterbox**: Canon's grid and AF frame keep their 16:9 positions; EVF / HDMI are
+  not adapted.
+- **Wide** modes: the picture is not centred on the lens axis (extra columns on the right; needed for AF).
 - Taller/wider frames stay at the 4K crop (~1.7x): no full-sensor-width 4K raw.
 - Lossless in photo-mode live view drops ~20 % of frames: use movie mode.
 - Pre-record clips have no audio. Many clips drop 1-3 frames in the first ~0.1 s (marked in the clip).
@@ -18,7 +21,8 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
   119.88 fps 75-96 % depending on clip length and scene noise; the raw clip starts ~3 s after Canon's; no audio, no AF.
 - No dual ISO (no per-line ISO control found), no FPS override (other than recording Canon's own HFR), no follow focus / focus end point, no ML beeps in
   movie mode. Motion detect and trap focus use the frame centre only.
-- With RAW video ON, REC always records raw (except in Canon HFR mode, where Canon records too); ML can't see Canon's own recording otherwise.
+- With RAW video (R) or 4K tall/wide (R) ON, REC always records raw (with HFR raw (R), Canon records too); ML can't see
+  Canon's own recording otherwise. Only one of the three can be ON.
 - Doom: one game per power-on; disable the module when not playing.
 - Lossless clips need the PC converter (`tools/eosr/lossless/crx2mlv.py`) before MLV App / mlv_dump can read them.
 
@@ -26,8 +30,8 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 - Photo -> movie switch crashed once in ~26 tries (Global Draw, vectorscope and RAW zebras on): Canon assert
   `EvfState.c:1790`. Cause not found.
 - The ML menu froze once for ~26 s after a SET in movie mode, then recovered (Canon `ImageController.c:981`).
-- A 4K frame height switch occasionally refuses with "cpu1 check failed" and retries once by itself; after a refusal,
-  set the height to Normal and back.
+- A 4K tall/wide switch occasionally refuses with "cpu1 check failed" and retries once by itself; after a refusal,
+  set it to OFF and back.
 - Wide 16:9 stalled once after a Canon dialog had ended the taller frame; a power cycle cleared it.
 
 ## Memory
