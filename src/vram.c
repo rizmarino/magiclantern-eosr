@@ -296,7 +296,7 @@ PROP_HANDLER(PROP_LOGICAL_CONNECT)
 
 #ifdef CONFIG_R
 extern int t4_lcd32_on(void);          /* v5.77 tall4k_r.c: Open gate 3:2 LCD picture is on */
-extern int t4_lcdwl_on(void);          /* v5.80 tall4k_r.c: Wide letterbox 1024x512 at y 85 is on */
+extern int t4_lcdwl_on(void);          /* v5.80 tall4k_r.c: Wide letterbox on: picture rows (512 / 540), else 0 */
 volatile int vram_params_gen = 0;      /* riz: bumped on every geometry recompute; zebra.c wipes stale overlays */
 #endif
 
@@ -424,13 +424,14 @@ void _update_vram_params()
     }
     else if (R_MOVIE_LV() && t4_lcdwl_on())
     {
-        /* v5.80: Wide letterbox (tall4k_r.c research S3): 1024x512 in LV buffer rows 0-511, shown on panel rows 85-596
-         * (overlay rows 60..419 of 480) */
+        /* v5.80: Wide letterbox (tall4k_r.c research S3 / N): 1024xH in LV buffer rows 0..H-1 (H 512 / 540), shown on
+         * panel rows (682 - H) / 2 .. (overlay rows 60..419 / 50..429 of 480) */
+        const int lh = t4_lcdwl_on();
         vram_lv.width = 1024;
-        vram_lv.height = 512;
+        vram_lv.height = lh;
         r_img_x0 = 0; r_img_w = 720;
-        r_img_h = 360;                  /* 512 * 480 / 682 */
-        r_img_y0 = 60;                  /* 85 * 480 / 682 */
+        r_img_h = lh * 480 / 682;
+        r_img_y0 = (682 - lh) / 2 * 480 / 682;
         os.x0 = 0;
         os.y0 = r_img_y0;
         os.x_ex = 720;

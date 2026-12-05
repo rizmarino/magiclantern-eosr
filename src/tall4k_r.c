@@ -277,7 +277,16 @@ static const char *t4_os_name(int st) { return st == 1 ? "L0 log" : st == 2 ? "P
  * Apply in magnify: PostDev words, DenH, NumH, prefilter k, develop Xs / Xb / W, valid x 140 before cut w (x 272 +
  * 4328 > 4480 asserts), Win28 w, Viton x0, k record, then (S3) Pary rows, phases, floor / 2mod, Den, Num, 2^21 / Num.
  * Restore exactly reversed (t4_wl_restore). Any verdict mismatch after the rebuild sets the test OFF (normal Wide). */
-int t4_wlt;                             /* menu (rectest_r.c, RT_RESEARCH): 0 OFF, 1 L0, 2 P, 3 P16, 4 PV1, 5 S1, 6 S2, 7 S3 */
+/* v5.81 (camera v5.80: S1-S3 as planned, S3 letterbox geometry right, but develop cols ~4110..4325 also appear at
+ * ~262..477 = -3848: a yellow strip at the left) 4096 fallback, full letterbox in one step, two placements:
+ *   8 N centre: cut 4104x2166 at x 252 (MEM1 256..4351 = recorded cols 112..4207), develop 2 x 2048 by 2 x 1080,
+ *               PostDev 4096x2160 rectangle, origin 128, chaser 4096, sub-output H 5 / 8, Viton x0 132, k_h -68,
+ *               OrcaPary index 19 at 1 / 4 (270 + 270 rows; Canon ships 1 / 6 and 1 / 15 on the same input), display
+ *               H 540 at y 71: 1024x540, 112 recorded px hidden each side.
+ *   9 N left:   the same at cut x 140 (MEM1 144..4239 = recorded cols 0..4095, 224 hidden at the right).
+ * Rule A (MEM1 cols >= 4256 duplicated 3848 left) predicts: centre = ~96-px copy at develop ~152..247, left clean.
+ * Rule B (develop cols >= ~4104) predicts both clean. v5.17 ran centre's cut with a 2304-row develop: right strip. */
+int t4_wlt;                             /* menu (rectest_r.c, RT_RESEARCH): 0 OFF, 1 L0, 2 P, 3 P16, 4 PV1, 5 S1, 6 S2, 7 S3, 8 N centre, 9 N left */
 static int t4_wlt_run;                  /* the test the running switch was started for (0: none or wrong mode) */
 static int t4_wl;                       /* test planned / applied for the running switch, 0 = none */
 static char t4_wl_why[24];              /* why it was refused */
@@ -287,7 +296,14 @@ static int t4_wl_n;                     /* dumps saved this power-on */
 #define T4_WL_CW    4328                /* cut / Win28 w = develop 4320 + 8 */
 #define T4_WL_K     0xFFFFFF80u         /* -128: span 3840 x 1152 / 1024 = 4320.0 */
 static int t4_wlt_eff(void) { return ((t4_wlt == 1 || t4_wlt == 2 || t4_wlt >= 5) && t4_pmode == 3) || ((t4_wlt == 3 || t4_wlt == 4) && t4_pmode == 1) ? t4_wlt : 0; }
-static const char *t4_wl_name(int t) { return t == 1 ? "L0" : t == 2 ? "P" : t == 3 ? "P16" : t == 4 ? "PV1" : t == 5 ? "S1" : t == 6 ? "S2" : t == 7 ? "S3" : "off"; }
+static const char *t4_wl_name(int t) { return t == 1 ? "L0" : t == 2 ? "P" : t == 3 ? "P16" : t == 4 ? "PV1" : t == 5 ? "S1" : t == 6 ? "S2" : t == 7 ? "S3" : t == 8 ? "N centre" : t == 9 ? "N left" : "off"; }
+#define T4_WLN(t)   ((t) >= 8)          /* v5.81 4096 variants */
+#define T4_WLLB(t)  ((t) == 7 || (t) >= 8)   /* letterbox on (Pary + display) */
+static int t4_wl_sx(int t) { return t == 8 ? 252 : 140; }
+static int t4_wl_cw(int t) { return T4_WLN(t) ? 4104 : T4_WL_CW; }
+static int t4_wl_dw(int t) { return T4_WLN(t) ? 4096 : 4320; }
+static uint32_t t4_wl_k(int t) { return T4_WLN(t) ? T4_WF_K : T4_WL_K; }
+static int t4_wl_ph(int t) { return T4_WLN(t) ? 540 : 512; }      /* panel picture rows; y = (682 - H) / 2 */
 static const struct { uint8_t i, st; uint32_t v; } t4_wltab[] = {   /* i = index in t4_wftab, st = first stage; apply order */
     {  0, 5, 1          },              /* PostDev +0x54 rectangle on */
     {  1, 5, 0x086F10DF },              /* +0x60 4319 | 2159 << 16 */
@@ -315,6 +331,34 @@ static const struct { uint32_t a, old, v; } t4_wlpy[] = {   /* S3 OrcaPary index
     { 0xE0F65BB0, 524288, 65536  },     /* round(2^21 / Num) */
 };
 #define T4_NWLPY ((int)(sizeof(t4_wlpy) / sizeof(t4_wlpy[0])))
+static const struct { uint8_t i; uint32_t v; } t4_wntab[] = {   /* v5.81 N: index in t4_wftab, apply order */
+    {  0, 1          },                 /* PostDev +0x54 rectangle on */
+    {  1, 0x086F0FFF },                 /* +0x60 4095 | 2159 << 16 */
+    {  2, 0x00800402 },                 /* +0x84 origin x 128 = (4096 - 3840) / 2 (set A's word) */
+    {  4, 4095       },                 /* +0xB0 */
+    {  6, 4096       },                 /* chasers */
+    {  7, 4096       },
+    { 17, 8          },                 /* sub-output DenH before NumH: 4096 x 5 / 8 = 2560 = Canon 3840 x 2 / 3 */
+    { 16, 5          },
+    { 14, T4_WF_K    },                 /* MvDevelop k_h prefilter */
+    {  8, 2048       },                 /* develop Xs, Xb, W (set A widths, Canon heights) */
+    {  9, 2048       },
+    { 12, 4096       },
+};
+#define T4_NWN ((int)(sizeof(t4_wntab) / sizeof(t4_wntab[0])))
+static const struct { uint32_t a, old, v; } t4_wnpy[] = {   /* N: OrcaPary index 19 = lery2(2160, 540, 1, 4), shrink order */
+    { 0xE0F65BBC, 288,    270     },    /* rows first */
+    { 0xE0F65BCC, 288,    270     },
+    { 0xE0F65BC4, 3,      1       },    /* phases */
+    { 0xE0F65BD4, 3,      1       },
+    { 0xE0F65BA8, 4,      1       },    /* Num before Den: 1 / 15 between (Canon's index 39), never 4 / 4 */
+    { 0xE0F65BAC, 15,     4       },
+    { 0xE0F65BB4, 3,      4       },    /* floor(Den / Num) */
+    { 0xE0F65BB8, 6,      0       },    /* 2 x (Den - floor x Num) */
+    { 0xE0F65BB0, 524288, 2097152 },    /* round(2^21 / Num) */
+};
+static uint32_t *t4s_wnpy[sizeof(t4_wnpy) / sizeof(t4_wnpy[0])];
+#define T4_NWNPY ((int)(sizeof(t4_wnpy) / sizeof(t4_wnpy[0])))
 static uint32_t *t4s_wlpy[T4_NWLPY];
 static int t4_os_wl;                    /* v5.80: ML's display blob copy belongs to Wide S3 (y 85, H 512) */
 static int t4_wl_pdsize_ok;
@@ -706,24 +750,36 @@ static void t4_apply_all(void)
         }
     }
     if (t4_wl >= 5 && t4s_pk && t4s_var[0] && t4s_vout[0])
-    {   /* v5.80 Wide letterbox stages, desk order (see t4_wlt) */
-        for (int i = 0; i < T4_NWL; i++)
+    {   /* v5.80 Wide letterbox stages, desk order (see t4_wlt); v5.81 N variants with their own tables */
+        if (T4_WLN(t4_wl))
         {
-            uint32_t *w = t4s_wf[t4_wltab[i].i];
-            if (t4_wl >= t4_wltab[i].st && w) { *w = t4_wltab[i].v; romremap_flush(w, 4); }
+            for (int i = 0; i < T4_NWN; i++)
+            {
+                uint32_t *w = t4s_wf[t4_wntab[i].i];
+                if (w) { *w = t4_wntab[i].v; romremap_flush(w, 4); }
+            }
         }
-        t4s_var[0][3] = T4_WL_SX; romremap_flush(t4s_var[0], 44);           /* x first: 272 + 4328 > 4480 */
-        t4s_var[0][5] = t4s_var[0][9] = T4_WL_CW; romremap_flush(t4s_var[0], 44);
-        t4s_vout[0][0] = (T4_WL_CW - 3840) / 2; romremap_flush(t4s_vout[0], 68);
-        if (t4_wl >= 6) { t4s_pk[0] = T4_WL_K; romremap_flush(t4s_pk, 8); }
+        else
+            for (int i = 0; i < T4_NWL; i++)
+            {
+                uint32_t *w = t4s_wf[t4_wltab[i].i];
+                if (t4_wl >= t4_wltab[i].st && w) { *w = t4_wltab[i].v; romremap_flush(w, 4); }
+            }
+        t4s_var[0][3] = t4_wl_sx(t4_wl); romremap_flush(t4s_var[0], 44);   /* x first: 272 + 4328 > 4480 */
+        t4s_var[0][5] = t4s_var[0][9] = t4_wl_cw(t4_wl); romremap_flush(t4s_var[0], 44);
+        t4s_vout[0][0] = (t4_wl_cw(t4_wl) - 3840) / 2; romremap_flush(t4s_vout[0], 68);
+        if (t4_wl >= 6) { t4s_pk[0] = t4_wl_k(t4_wl); romremap_flush(t4s_pk, 8); }
         if (t4_wl == 7)
             for (int i = 0; i < T4_NWLPY; i++)
                 if (t4s_wlpy[i]) { *t4s_wlpy[i] = t4_wlpy[i].v; romremap_flush(t4s_wlpy[i], 4); }
-        if (t4_wl == 7 && t4_os_wl && t4_os_p0 && MEM(T4_OS_PTR) == t4_os_p0)
+        if (T4_WLN(t4_wl))
+            for (int i = 0; i < T4_NWNPY; i++)
+                if (t4s_wnpy[i]) { *t4s_wnpy[i] = t4_wnpy[i].v; romremap_flush(t4s_wnpy[i], 4); }
+        if (T4_WLLB(t4_wl) && t4_os_wl && t4_os_p0 && MEM(T4_OS_PTR) == t4_os_p0)
         {
             for (int i = 0; i < 0x308 / 4; i++) t4_os_blob[i] = MEM(t4_os_p0 + 4 * i);
-            t4_os_blob[0x3C / 4] = 85;      /* screen y = (682 - 512) / 2 */
-            t4_os_blob[0x2C / 4] = 512;     /* picture H = 2160 x 1024 / 4320 */
+            t4_os_blob[0x3C / 4] = (682 - t4_wl_ph(t4_wl)) / 2;   /* screen y 85 / 71 */
+            t4_os_blob[0x2C / 4] = t4_wl_ph(t4_wl);                /* picture H = 2160 x 1024 / develop w */
             romremap_flush(t4_os_blob, 0x308);
             t4_os_filled = 1;
             MEM(T4_OS_PTR) = T4_OS_OURS;
@@ -766,9 +822,9 @@ int t4_lcd32_on(void)
     return t4_os == 4 && t4_os_filled && MEM(T4_OS_PTR) == T4_OS_OURS;
 }
 /* v5.80: vram.c: the LCD shows our 1024x512 Wide letterbox at y 85 (S3, pointer ours) */
-int t4_lcdwl_on(void)
+int t4_lcdwl_on(void)               /* v5.81: returns the picture height (512 / 540) or 0 */
 {
-    return t4_os_wl && t4_os_filled && MEM(T4_OS_PTR) == T4_OS_OURS;
+    return t4_os_wl && t4_os_filled && MEM(T4_OS_PTR) == T4_OS_OURS ? t4_wl_ph(t4_wl) : 0;
 }
 /* v5.80: Wide letterbox words back to Canon's, exactly the reverse of the apply order (values only: safe in any state;
  * called first in t4_restore_all, which then restores everything else as before) */
@@ -776,15 +832,24 @@ static void t4_wl_restore(void)
 {
     for (int i = T4_NWLPY - 1; i >= 0; i--)
         if (t4s_wlpy[i] && *t4s_wlpy[i] != t4_wlpy[i].old) { *t4s_wlpy[i] = t4_wlpy[i].old; romremap_flush(t4s_wlpy[i], 4); }
+    for (int i = T4_NWNPY - 1; i >= 0; i--)
+        if (t4s_wnpy[i] && *t4s_wnpy[i] != t4_wnpy[i].old) { *t4s_wnpy[i] = t4_wnpy[i].old; romremap_flush(t4s_wnpy[i], 4); }
     if (t4_wl < 5) return;
-    if (t4s_pk && t4s_pk[0] == T4_WL_K) { t4s_pk[0] = 0; romremap_flush(t4s_pk, 8); }
+    if (t4s_pk && (t4s_pk[0] == T4_WL_K || (T4_WLN(t4_wl) && t4s_pk[0] == T4_WF_K))) { t4s_pk[0] = 0; romremap_flush(t4s_pk, 8); }
     if (t4s_vout[0]) { t4s_vout[0][0] = 4; romremap_flush(t4s_vout[0], 68); }
     if (t4s_var[0]) { t4s_var[0][5] = t4s_var[0][9] = 3848; romremap_flush(t4s_var[0], 44); t4s_var[0][3] = 272; romremap_flush(t4s_var[0], 44); }
-    for (int i = T4_NWL - 1; i >= 0; i--)
-    {
-        uint32_t *w = t4s_wf[t4_wltab[i].i];
-        if (w) { *w = t4_wftab[t4_wltab[i].i].old; romremap_flush(w, 4); }
-    }
+    if (T4_WLN(t4_wl))
+        for (int i = T4_NWN - 1; i >= 0; i--)
+        {
+            uint32_t *w = t4s_wf[t4_wntab[i].i];
+            if (w) { *w = t4_wftab[t4_wntab[i].i].old; romremap_flush(w, 4); }
+        }
+    else
+        for (int i = T4_NWL - 1; i >= 0; i--)
+        {
+            uint32_t *w = t4s_wf[t4_wltab[i].i];
+            if (w) { *w = t4_wftab[t4_wltab[i].i].old; romremap_flush(w, 4); }
+        }
 }
 
 static void t4_restore_all(void)
@@ -890,9 +955,10 @@ static int t4_og_c1(void)
 /* v5.80 Wide letterbox: one word per touched page (+ both display words in S3) as cpu1 sees them, as t4_og_c1 */
 static int t4_wl_c1(void)
 {
-    const int s3 = t4_wl == 7 && t4_os_wl && t4_os_p0;
+    const int s3 = T4_WLLB(t4_wl) && t4_os_wl && t4_os_p0, dw = t4_wl_dw(t4_wl);
     const uint32_t a[8] = { T4_PK, 0xE11D41CC, 0xE1239CEC, t4_va[0] + 20, t4_va[0] + 12, 0xE0F65BAC, T4_OS_PTR, T4_OS_OURS + 0x3C };
-    const uint32_t want[8] = { t4_wl >= 6 ? T4_WL_K : 0, 4319, 4320, T4_WL_CW, T4_WL_SX, t4_wl == 7 ? 135 : 15, T4_OS_OURS, 85 };
+    const uint32_t want[8] = { t4_wl >= 6 ? t4_wl_k(t4_wl) : 0, dw - 1, dw, t4_wl_cw(t4_wl), t4_wl_sx(t4_wl),
+                               t4_wl == 7 ? 135 : T4_WLN(t4_wl) ? 4 : 15, T4_OS_OURS, (682 - t4_wl_ph(t4_wl)) / 2 };
     int bad = 0;
     for (int i = 0; i < (s3 ? 8 : 6); i++)
     {
@@ -1323,7 +1389,7 @@ static void t4_task(void *unused)
     if (!t4_persist_run) t4_ogv_run = 0;
     if (!t4_persist_run) t4_ogs_run = 0;
     if (!t4_persist_run) t4_wlt_run = 0;
-    t4_log("=== taller 4K v5.80 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
+    t4_log("=== taller 4K v5.81 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
     if (t4_os_p0 && MEM(T4_OS_PTR) == T4_OS_OURS)
     {   /* v5.75: a previous switch ended without its restore: Canon's display record back first (live, safe any time) */
         MEM(T4_OS_PTR) = t4_os_p0; romremap_flush((void *)T4_OS_PTR, 4);
@@ -1624,10 +1690,10 @@ static void t4_task(void *unused)
             else if (MEM(T4_10BIT)) why = "Canon 10-bit on";
             else if (slot != 4) why = "23.98p only";
             else if (T4_DCOLS != 224 || t4_wlv_run != 2 || T4_WN != 4480 || T4_H + T4_DROWS != 2214 || T4_LU != 0) why = "placement";
-            else if (T4_WL_SX + T4_WL_CW > inw) why = "placement";
-            t4_log("WL S plan: %s; cut %dx2166 at %d / 47 of %d (raw %d B of 14585844), develop 4320x2160, %d unexpected\n",
-                   why ? why : "ok", T4_WL_CW, T4_WL_SX, inw, T4_WL_CW * 12 / 8 * 2166, wbad);
-            if (!why && t4_wlt_run == 7)
+            else if (t4_wl_sx(t4_wlt_run) + t4_wl_cw(t4_wlt_run) > inw) why = "placement";
+            t4_log("WL S plan: %s; cut %dx2166 at %d / 47 of %d (raw %d B of 14585844), develop %dx2160, %d unexpected\n",
+                   why ? why : "ok", t4_wl_cw(t4_wlt_run), t4_wl_sx(t4_wlt_run), inw, t4_wl_cw(t4_wlt_run) * 12 / 8 * 2166, t4_wl_dw(t4_wlt_run), wbad);
+            if (!why && T4_WLLB(t4_wlt_run))
             {   /* S3: the 3:2 screen test's gates, with the shrink words (old through the RAM alias and the ROM view) */
                 int obad = 0;
                 for (int i = 0; i < T4_NWLPY; i++)
@@ -1635,6 +1701,13 @@ static void t4_task(void *unused)
                     t4s_wlpy[i] = rc ? 0 : (uint32_t *)romremap_ram(t4_wlpy[i].a);
                     if (!t4s_wlpy[i] || *t4s_wlpy[i] != t4_wlpy[i].old || MEM(t4_wlpy[i].a) != t4_wlpy[i].old) obad++;
                 }
+                for (int i = 0; i < T4_NWNPY; i++)   /* v5.81 */
+                {
+                    t4s_wnpy[i] = rc ? 0 : (uint32_t *)romremap_ram(t4_wnpy[i].a);
+                    if (!t4s_wnpy[i] || *t4s_wnpy[i] != t4_wnpy[i].old || MEM(t4_wnpy[i].a) != t4_wnpy[i].old) obad++;
+                }
+                if (t4_wlt_run != 7) for (int i = 0; i < T4_NWLPY; i++) t4s_wlpy[i] = 0;   /* only one set may move */
+                if (!T4_WLN(t4_wlt_run)) for (int i = 0; i < T4_NWNPY; i++) t4s_wnpy[i] = 0;
                 for (int i = 0; i < 14; i++) if (MEM(T4_OS_PARY + 4 * i) != t4_os_pary_old[i]) obad++;
                 for (int i = 0; i < 8; i++) if (MEM(T4_OS_DREC + 4 * i) != t4_os_drec_old[i]) obad++;
                 for (int i = 0; i < 15; i++) if (MEM(T4_OS_ROW + 4 * i) != t4_os_row_old[i]) obad++;
@@ -1652,7 +1725,7 @@ static void t4_task(void *unused)
             }
         }
         else if (t4_wlt_run == 4 && t4_r76 != 0) why = "0x76 plan";
-        int wx = t4_wlt_run >= 5 ? T4_WL_SX : t4_wlt_run >= 2 ? T4_WL_X : 272, ww = t4_wlt_run >= 5 ? T4_WL_CW : 3848;
+        int wx = t4_wlt_run >= 5 ? t4_wl_sx(t4_wlt_run) : t4_wlt_run >= 2 ? T4_WL_X : 272, ww = t4_wlt_run >= 5 ? t4_wl_cw(t4_wlt_run) : 3848;
         t4_log("WL plan: test %s: %s; valid x 272 -> %d (%s), cut ends at %d of in_w %d, 0x76 %d, fps slot %d\n",
                t4_wl_name(t4_wlt_run), why ? why : "ok", wx, t4_wlt_run >= 5 ? "record 0" : "both records", wx + ww, inw, t4_r76, slot);
         t4_wl_log("plan");
@@ -1790,17 +1863,19 @@ static void t4_task(void *unused)
         if (rp) msleep(300);
         t4_wf_log("after rebuild");
         uint32_t p = MEM(T4_OS_PTR);
-        int sz_ok = MEM(T4_PDSTATE + 0x78) == T4_PDE0 && MEM(T4_MDSTATE + 0x24) == T4_MDE1 && MEM(T4_DSSIZE) == 4320 && MEM(T4_DSSIZE + 4) == 2160
-                    && (!t4_wl_pdsize_ok || (MEM(T4_PDSTATE + 0xB0) == 4319 && MEM(T4_PDSTATE + 0xB4) == 2159));
-        int k_ok = MEM(T4_PK) == (t4_wl >= 6 ? T4_WL_K : 0);
-        int py_ok = t4_wl < 7 || (MEM(0xD0455504) == 0x00200087 && MEM(0xD045551C) == 0x00FF0000 && MEM(0xD045553C) == 0x00FF0000
-                                  && MEM(0xD0455604) == 0x00FF01FF && MEM(0xD045560C) == 0x00FF01FF);
-        int dr_ok = t4_wl < 7 || (t4_os_wl && p == T4_OS_OURS && MEM(p + 0x3C) == 85 && MEM(p + 0x2C) == 512);
+        const int dw = t4_wl_dw(t4_wl), ph = t4_wl_ph(t4_wl), pr = ph / 2 - 1;   /* Pary rows per division - 1 */
+        const uint32_t nd = T4_WLN(t4_wl) ? 0x00010004 : 0x00200087;
+        int sz_ok = MEM(T4_PDSTATE + 0x78) == T4_PDE0 && MEM(T4_MDSTATE + 0x24) == T4_MDE1 && MEM(T4_DSSIZE) == (uint32_t)dw && MEM(T4_DSSIZE + 4) == 2160
+                    && (!t4_wl_pdsize_ok || (MEM(T4_PDSTATE + 0xB0) == (uint32_t)dw - 1 && MEM(T4_PDSTATE + 0xB4) == 2159));
+        int k_ok = MEM(T4_PK) == (t4_wl >= 6 ? t4_wl_k(t4_wl) : 0);
+        int py_ok = !T4_WLLB(t4_wl) || (MEM(0xD0455504) == nd && MEM(0xD045551C) == (uint32_t)pr << 16 && MEM(0xD045553C) == (uint32_t)pr << 16
+                                  && MEM(0xD0455604) == ((uint32_t)pr << 16 | 0x1FF) && MEM(0xD045560C) == ((uint32_t)pr << 16 | 0x1FF));
+        int dr_ok = !T4_WLLB(t4_wl) || (t4_os_wl && p == T4_OS_OURS && MEM(p + 0x3C) == (uint32_t)(682 - ph) / 2 && MEM(p + 0x2C) == (uint32_t)ph);
         wl_bad = !sz_ok || !k_ok || !py_ok || !dr_ok;
         t4_log("WL Opti regs: in %x k %x origin %x %x, rectangle %x %x %x %x\n", (int)MEM(0xD0450348), (int)MEM(0xD045034C),
                (int)MEM(0xD0450350), (int)MEM(0xD04505A0), (int)MEM(0xD0450098), (int)MEM(0xD045009C), (int)MEM(0xD04500A0), (int)MEM(0xD04500A4));
         t4_log("WL verdict (%s): sizes %s, k %s, Pary %s, display %s (ptr %x, repointed %d): %s\n", t4_wl_name(t4_wl), sz_ok ? "ok" : "BAD",
-               k_ok ? "ok" : "BAD", t4_wl < 7 ? "-" : py_ok ? "NEW" : "BAD", t4_wl < 7 ? "-" : dr_ok ? "ours" : "BAD", (int)p, rp,
+               k_ok ? "ok" : "BAD", !T4_WLLB(t4_wl) ? "-" : py_ok ? "NEW" : "BAD", !T4_WLLB(t4_wl) ? "-" : dr_ok ? "ours" : "BAD", (int)p, rp,
                wl_bad ? "state MISMATCH" : "state as planned");
     }
     if (t4_wl) t4_wl_log("after rebuild");   /* v5.79 */
@@ -2423,8 +2498,9 @@ void tall4k_guide_tick(void)
     if (t4_og >= 2) { sx = 0; sy = t4_og == 2 ? 200 : 20; sh = t4_og == 2 ? 2160 : 2520; }
     if (t4_og >= 3 && t4_pmode_run == 2) { sx = t4_og_x + 4 - 144; sy = (ph - 2520) / 2; }   /* v5.78 Tall: 132 / 64 */
     if (t4_wl >= 2 && t4_wl <= 5) sx = T4_WL_X + 4 - 144;                       /* v5.79 P / P16 / PV1, v5.80 S1: 240 */
-    if (t4_wl >= 6) { sx = 0; sw = 4320; sy = 4; sh = 2160; }                     /* v5.80 S2 / S3: whole width, rows 50..2209 */
-    const int big = t4_wf || t4_og >= 3 || t4_wl >= 6;    /* the white frame sits on the yellow one */
+    if (t4_wl == 6 || t4_wl == 7) { sx = 0; sw = 4320; sy = 4; sh = 2160; }       /* v5.80 S2 / S3: whole width, rows 50..2209 */
+    if (T4_WLN(t4_wl)) { sx = t4_wl_sx(t4_wl) + 4 - 144; sw = 4096; sy = 4; sh = 2160; }   /* v5.81 N: 112 / 0 */
+    const int big = t4_wf || t4_og >= 3 || t4_wl >= 6;    /* the white frame sits on the yellow one (v5.81: N too) */
     int l = MAX(sx, 0), r = MAX(pw - sw - sx, 0), t = MAX(sy, 0), b = MAX(ph - sh - sy, 0);
     get_yuv422_vram();                  /* refreshes os (panel / EVF image area) */
     int w = T4G_W, h = (T4G_W * ph / pw + 1) & ~1;
