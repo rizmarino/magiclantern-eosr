@@ -33,6 +33,28 @@ void dcache_clean_multicore(uint32_t addr, uint32_t size)
     (void)size;
 }
 
+/* riz v5.89: strlen / strcpy for the R core. The prebuilt dietlibc ones are hand-written ARM code behind untyped
+ * labels. With -mlong-calls every call was `blx reg`, which follows the address's Thumb bit. Without it (v5.87) the
+ * linker must choose bl or blx itself and only does so for symbols typed as functions: these two got a plain Thumb
+ * `bl` into ARM code, and the camera died at ML's first strlen() (v5.88 BOOT.TXT: file created, nothing written).
+ * Defined here they are ordinary Thumb functions and the archive members are never pulled in. The attribute keeps
+ * gcc from turning the loops back into calls to strlen / strcpy. */
+__attribute__((optimize("no-tree-loop-distribute-patterns")))
+size_t strlen(const char *s)
+{
+    const char *p = s;
+    while (*p) p++;
+    return (size_t)(p - s);
+}
+
+__attribute__((optimize("no-tree-loop-distribute-patterns")))
+char *strcpy(char *dst, const char *src)
+{
+    char *d = dst;
+    while ((*d++ = *src++)) { }
+    return dst;
+}
+
 #include <bmp.h>
 #include <config.h>
 #include <consts.h>

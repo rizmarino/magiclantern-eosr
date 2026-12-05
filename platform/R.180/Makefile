@@ -72,6 +72,11 @@ ML_MODULE_IMPORTS = $(sort $(shell $(CROSS_COMPILE)nm -u $(MODULES_DIR)/$(BUILD_
 LFLAGS_LINK = --gc-sections $(addprefix -u ,$(ML_MODULE_IMPORTS))
 $(BUILD_DIR)/magiclantern: | $(MODULES_DIR)/$(BUILD_DIR)/default_modules_complete
 
+# v5.89: the autoexec.bin loader (reboot.o + friends, runs once at 0x800000, not part of ML's footprint) keeps
+# -mlong-calls: it links dietlibc's strlen.o directly, ARM code behind an untyped label that a plain Thumb `bl`
+# cannot enter (see function_overrides.c). cache.o is also linked into the core; long calls there are harmless.
+$(BUILD_DIR)/reboot.o $(BUILD_DIR)/disp_direct.o $(BUILD_DIR)/font_direct.o $(BUILD_DIR)/cache.o $(BUILD_DIR)/footer.o: CFLAGS += -mlong-calls
+
 # v4.11: Lua scripts not suited to the R: api_test.lua (photos, 10 s bulb, LV pause), recdelay.lua (movie.start,
 # no route on the R), copy2m.lua (writes raw property values; R byte-1 encodings unchecked). Runs after the copies.
 zip_contents:: | $(BUILD_DIR)
