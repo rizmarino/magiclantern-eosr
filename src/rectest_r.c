@@ -5000,11 +5000,11 @@ static struct menu_entry rr_menu[] = {
             {
                 .name    = "Wide view test",         /* v5.79, desk widelb-desk.md; not camera-run */
                 .priv    = &t4_wlt,              /* plain int: OFF at every power-on */
-                .max     = 9,
-                .choices = CHOICES("OFF", "L0 log (Wide)", "P x 380 (Wide)", "P16 x 380 (16:9)", "PV1 0x76 (16:9)", "S1 sizes (Wide)", "S2 squeeze (Wide)", "S3 letterbox (Wide)", "N 4096 centre (Wide)", "N 4096 left (Wide)"),
+                .max     = 11,
+                .choices = CHOICES("OFF", "L0 log (Wide)", "P x 380 (Wide)", "P16 x 380 (16:9)", "PV1 0x76 (16:9)", "S1 sizes (Wide)", "S2 squeeze (Wide)", "S3 letterbox (Wide)", "N 4096 centre (Wide)", "N 4096 left (Wide)", "F1 memif (Wide)", "F1 + S3 4320 (Wide)"),
                 .update  = tall4k_wlt_update,
-                .help    = "Research: Wide 4320x2168 whole width on the LCD (S1-S3), strip tests (P). ML/LOGS/WL*.BIN.",
-                .help2   = "S1-S3: 4320 stages. N: 4096-wide 1024x540 letterbox, centred / left. Wait for 'dump saved'.",
+                .help    = "Research: Wide 4320x2168 on the LCD. OFF = default letterbox (N centre). ML/LOGS/WL*.BIN.",
+                .help2   = "F1: wider YUV line (code patch), alone, then with S3 (whole 4320). Wait for 'dump saved'.",
             },
             {
                 .name    = "cpu1 probe cache op",

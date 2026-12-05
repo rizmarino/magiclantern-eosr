@@ -38,15 +38,24 @@ static const uint32_t rmp_pages[RR_NPAGES] = { 0xE0F16000, 0xE0B40000, 0xE0B4100
                                                 * index 19 (0xE0F65BA4, section 0xE0F00000) and the movie LCD display record
                                                 * of property 0x30050 (0xE1DB2380, new section 0xE1D00000) */
                                                , 0xE0F65000, 0xE1DB2000
+#ifdef RR_P2
+                                               /* v5.82 research F1 (desk WL2, wl2-desk.md): LvMode_MemifWidth code
+                                                * (cbz at 0xE00D0AEA), new section 0xE0000000 */
+                                               , 0xE00D0000
+#endif
 };
-static const uint32_t rmp_sections[] = { 0xE0F00000, 0xE0B00000, 0xE1200000, 0xE1100000, 0xE0600000, 0xE0800000, 0xE1D00000 };
+static const uint32_t rmp_sections[] = { 0xE0F00000, 0xE0B00000, 0xE1200000, 0xE1100000, 0xE0600000, 0xE0800000, 0xE1D00000
+#ifdef RR_P2
+                                         , 0xE0000000
+#endif
+};
 static const uint32_t rmp_supers[] = { 0xE0000000, 0xE1000000 };
-#define RR_NSECT    7                   /* v5.49: 0xE0600000 always (Warp page), + 0xE0800000 (SAP drivers); v5.74: + 0xE1D00000 */
+#define RR_NSECT    ((int)(sizeof(rmp_sections) / sizeof(rmp_sections[0])))   /* 7; research 8 (v5.82) */
 #define RR_NSUPER   2
 #define RR_L1_SIZE  0x4900              /* Canon L1 (0x4000) + core L2s for 0-1 MB + core L1s for 0-32 MB */
 #define RR_L2_OFF   0x4C00              /* RR_NSECT x 1 KB L2 tables (v5.74: 7 tables end at 0x6800 < RR_PAGE_OFF) */
 #define RR_PAGE_OFF 0x7000              /* RR_NPAGES x 4 KB RAM pages (v5.49: 0x6000 -> 0x7000, 6 L2 tables end at 0x6400) */
-_Static_assert(RR_L2_OFF + RR_NSECT * 0x400 <= RR_PAGE_OFF, "romremap: L2 tables overlap the RAM pages");
+_Static_assert(RR_L2_OFF + sizeof(rmp_sections) / sizeof(rmp_sections[0]) * 0x400 <= RR_PAGE_OFF, "romremap: L2 tables overlap the RAM pages");
 #define RR_SPAN     (RR_PAGE_OFF + RR_NPAGES * 0x1000)
 #define RR_ALLOC    (RR_SPAN + 0x4000)  /* slack for the 16 KB L1 alignment: a full 0x4000 (silenttest v3.15) */
 
