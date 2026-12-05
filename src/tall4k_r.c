@@ -295,6 +295,7 @@ static int t4_wl_dbad;                  /* v5.82: Wide's default letterbox came 
                                          * next; 2 = 4096 failed too, centre view) until the mode changes */
 static int t4_f1_run, t4_f1_on;         /* v5.82 research: F1 (YUV memif window 0x2800) requested / written */
 static int t4_f2_run, t4_f2_on, t4_f2_n, t4_f2_ms;   /* v5.83 research: F2 (ML calls Memif_SetWindow) requested / active / calls */
+static int t4_p1_run, t4_p1_on;         /* v5.85 research: HIVSHD node-count proof P1 requested / written */
 static int t4_wl;                       /* test planned / applied for the running switch, 0 = none */
 static char t4_wl_why[24];              /* why it was refused */
 static int t4_wl_n;                     /* dumps saved this power-on */
@@ -314,7 +315,7 @@ static int t4_wlt_eff(void)
     if (!t4_wlt) return t4_pmode != 3 ? 0 : t4_wl_dbad == 0 ? 11 : t4_wl_dbad == 1 ? 8 : 0;
     return ((t4_wlt == 1 || t4_wlt == 2 || t4_wlt >= 5) && t4_pmode == 3) || ((t4_wlt == 3 || t4_wlt == 4) && t4_pmode == 1) ? t4_wlt : 0;
 }
-static const char *t4_wl_name(int t) { return t == 1 ? (t4_f1_run ? "F1" : t4_f2_run ? "F2" : "L0") : t == 2 ? "P" : t == 3 ? "P16" : t == 4 ? "PV1" : t == 5 ? "S1" : t == 6 ? "S2" : t == 7 ? (t4_f1_run ? "F1+S3" : t4_f2_run ? "F2+S3" : "S3") : t == 8 ? "N centre" : t == 9 ? "N left" : "off"; }
+static const char *t4_wl_name(int t) { return t == 1 ? (t4_f1_run ? "F1" : t4_f2_run ? "F2" : "L0") : t == 2 ? "P" : t == 3 ? "P16" : t == 4 ? "PV1" : t == 5 ? "S1" : t == 6 ? "S2" : t == 7 ? (t4_p1_run ? "P1 HIVSHD 67" : t4_f1_run ? "F1+S3" : t4_f2_run ? "F2+S3" : "S3") : t == 8 ? "N centre" : t == 9 ? "N left" : "off"; }
 #define T4_WLN(t)   ((t) >= 8)          /* v5.81 4096 variants */
 #define T4_WLLB(t)  ((t) == 7 || (t) >= 8)   /* letterbox on (Pary + display) */
 static int t4_wl_sx(int t) { return t == 8 ? 252 : 140; }
@@ -911,6 +912,33 @@ static void t4_f2_check(uint32_t t1)
     }
 }
 
+/* v5.85 research P1 (desk WL3, wl3-desk.md 4): the right-edge LV tint is SAP HIVSHD's horizontal shading gains: for
+ * 4K FUN_e08f39ec loads `mov.w r0,#0x110` (272 halfwords = 2 planes x 68 nodes at 64 px, last node MEM1 4288) at
+ * 0xE08F3A20 (ROM 0x7088F44F; page 0xE08F3000, remapped in every build for the HFR code patches). P1 writes 0x7086F44F
+ * (268 = 67 nodes) in magnify: predicted, the colour ramp moves one node (64 px) left and the logs read 0x10C /
+ * 0x00430000. Restored in magnify. Read-only checks after the rebuild: RAM 0x1B07C (count), 0x1B0C8 (list value of
+ * the node register), register 0xD0413200 (breadcrumb first). Never with HFR tall (same page, other words). */
+#define T4_P1_W     0xE08F3A20u
+#define T4_P1_OLD   0x7088F44Fu
+#define T4_P1_NEW   0x7086F44Fu
+static int t4_p1_set(int on)
+{
+    uint32_t *w = (uint32_t *)romremap_ram(T4_P1_W);
+    if (!w) return -1;
+    *w = on ? T4_P1_NEW : T4_P1_OLD; romremap_flush(w, 4);
+    _sync_caches();
+    int c = -1, n = 0; uint32_t v = 0;
+    romremap_cpu1(0, &c, &v, &n);       /* cpu1 runs ICIALLU in the probe */
+    t4_p1_on = on;
+    return 0;
+}
+static void t4_p1_log(const char *when)
+{
+    t4_log("P1 %s: code word %x (RAM %x), RAM 1B07C %x 1B0C8 %x; reading 0xD0413200\n", when, (int)MEM(T4_P1_W),
+           romremap_ram(T4_P1_W) ? (int)*(uint32_t *)romremap_ram(T4_P1_W) : -1, (int)MEM(0x1B07C), (int)MEM(0x1B0C8));
+    t4_log("P1 %s: node register 0xD0413200 %x\n", when, (int)MEM(0xD0413200));
+}
+
 static void t4_f1_log(const char *when)
 {
     t4_log("F1 %s: code word %x (RAM %x), memif ch4..7 width %x %x %x %x\n", when, (int)MEM(T4_F1_W),
@@ -923,6 +951,7 @@ static void t4_f1_log(const char *when)
 static void t4_wl_restore(void)
 {
     t4_f2_on = 0;                           /* v5.83: no more F2 calls (Canon re-registers its own windows at the LV start) */
+    if (t4_p1_on) t4_p1_set(0);             /* v5.85 */
     if (t4_f1_on) t4_f1_set(0);             /* v5.82: the code word first */
     for (int i = T4_NWLPY - 1; i >= 0; i--)
         if (t4s_wlpy[i] && *t4s_wlpy[i] != t4_wlpy[i].old) { *t4s_wlpy[i] = t4_wlpy[i].old; romremap_flush(t4s_wlpy[i], 4); }
@@ -1159,6 +1188,7 @@ extern int rawrec_running(void);
 static void t4_wl_log(const char *when)
 {
     if (t4_f1_run || t4_f2_run) t4_f1_log(when);   /* v5.82; v5.83 F2 */
+    if (t4_p1_run) t4_p1_log(when);         /* v5.85 */
     if (t4_wl_dflt_run || (t4_wlt_run == 8 && !t4_wlt)) { t4_wf_log(when); t4_os_log(when); return; }   /* v5.82: default: no register reads */
     t4_log("WL %s: reading LTKIDS / Opti registers\n", when);   /* breadcrumb: a hang on the reads leaves this line */
     uint32_t l0 = MEM(0xD041E088), l1 = MEM(0xD041E094), l2 = MEM(0xD041E09C), l3 = MEM(0xD041E0A8);
@@ -1335,6 +1365,7 @@ static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
             t4_applied = 1; t4_pend_apply = 0;
             t4_os_early = t4_os == 2 || t4_os == 4 || t4_os_wl; t4_os_early_n = 0; t4_os_early_ms = 0;   /* v5.82 */
             if (t4_wl && t4_f1_run) t4_f1_set(1);   /* v5.82 research F1 */
+            if (t4_wl && t4_p1_run) t4_p1_set(1);   /* v5.85 research P1 */
             if (t4_wl && t4_f2_run) { t4_f2_on = 1; t4_f2_n = 0; t4_f2_ms = 0; }   /* v5.83: calls start after the magnify exit */
             uint32_t h0 = t4s_rec_ram[1], hrom0 = MEM(T4_REC + 4);   /* v5.08: record right after the apply */
             int c1 = -1, calls = 0; uint32_t v1 = 0;
@@ -1398,6 +1429,14 @@ static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
                 t4_log("  WL %s valid x %d cut %d %d win28 %d, Viton x0 %d\n", t4_wl_name(t4_wl), (int)MEM(t4_va[0] + 12),
                        (int)MEM(t4_va[0] + 20), (int)MEM(t4_va[0] + 24), (int)MEM(t4_va[0] + 36), (int)MEM(t4_vo[0]));
                 t4_wf_log("in magnify");
+            }
+            if (t4_wl && t4_p1_run)
+            {   /* v5.85: P1 code word as cpu1 sees it */
+                int c = -1, n = 0; uint32_t v = 0;
+                int rcp = romremap_cpu1(T4_P1_W, &c, &v, &n);
+                int b = !t4_p1_on || rcp || v != T4_P1_NEW || MEM(T4_P1_W) != T4_P1_NEW;
+                t4_log("  P1 code word cpu0 %x cpu1 %x (rc %x): %s\n", (int)MEM(T4_P1_W), (int)v, rcp, b ? "MISMATCH" : "ok");
+                wfc1 |= b;
             }
             if (t4_wl && t4_f1_run)
             {   /* v5.82: F1 code word as cpu1 sees it */
@@ -1503,9 +1542,9 @@ static void t4_task(void *unused)
     if (!t4_persist_run) t4_view_run = 0;   /* the whole-frame view only rides on the 4K frame height mode */
     if (!t4_persist_run) t4_ogv_run = 0;
     if (!t4_persist_run) t4_ogs_run = 0;
-    if (!t4_persist_run) { t4_wlt_run = 0; t4_wlt_sel = 0; t4_wl_dflt_run = 0; t4_f1_run = 0; t4_f2_run = 0; }
+    if (!t4_persist_run) { t4_wlt_run = 0; t4_wlt_sel = 0; t4_wl_dflt_run = 0; t4_f1_run = 0; t4_f2_run = 0; t4_p1_run = 0; }
     t4_f2_on = 0;
-    t4_log("=== taller 4K v5.84 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
+    t4_log("=== taller 4K v5.85 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
     if (t4_os_p0 && MEM(T4_OS_PTR) == T4_OS_OURS)
     {   /* v5.75: a previous switch ended without its restore: Canon's display record back first (live, safe any time) */
         MEM(T4_OS_PTR) = t4_os_p0; romremap_flush((void *)T4_OS_PTR, 4);
@@ -1848,6 +1887,13 @@ static void t4_task(void *unused)
             else if (*f != T4_F1_OLD || MEM(T4_F1_W) != T4_F1_OLD) why = "F1 word differs";
             else if (t4_pmode_run != 3) why = "F1: Wide only";
             t4_f1_log("plan");
+        }
+        if (!why && t4_p1_run)
+        {   /* v5.85: P1 word Canon's through the RAM alias and the ROM view */
+            uint32_t *w = (uint32_t *)romremap_ram(T4_P1_W);
+            if (!w) why = "P1 page not mapped";
+            else if (*w != T4_P1_OLD || MEM(T4_P1_W) != T4_P1_OLD) why = "P1 word differs";
+            t4_p1_log("plan");
         }
         if (!why && t4_f2_run)
         {   /* v5.83: the four YUV windows as Canon registered them: 0x2000, 64 KB-aligned bases */
@@ -2579,7 +2625,9 @@ void tall4k_tick(void)
     t4_wlt_sel = t4_wlt_eff();              /* v5.79; v5.82: F1 tests run as stage 1 / 7 with t4_f1_run */
     t4_f1_run = t4_wlt_sel == 10 || t4_wlt_sel == 11;
     t4_f2_run = t4_wlt_sel == 12 || t4_wlt_sel == 13;   /* v5.83 */
-    t4_wlt_run = (t4_wlt_sel == 10 || t4_wlt_sel == 12) ? 1 : (t4_wlt_sel == 11 || t4_wlt_sel == 13) ? 7 : t4_wlt_sel;
+    t4_p1_run = t4_wlt_sel == 14;                       /* v5.85: P1 = F1 + S3 + HIVSHD 67 nodes */
+    if (t4_p1_run) t4_f1_run = 1;
+    t4_wlt_run = (t4_wlt_sel == 10 || t4_wlt_sel == 12) ? 1 : (t4_wlt_sel == 11 || t4_wlt_sel == 13 || t4_wlt_sel == 14) ? 7 : t4_wlt_sel;
     t4_wl_dflt_run = !t4_wlt && (t4_wlt_sel == 11 || t4_wlt_sel == 8);   /* v5.84: 4320 (F1 + S3), or 4096 after a failure */
     if (t4_wlt_run == 4) t4_r76 = 0;        /* PV1: 16:9 + sensor 0x76 = 0 (the v5.16 V1 word, existing apply / restore) */
     t4_d68 = 0; t4_d69 = t4_drows / 2;
