@@ -162,13 +162,46 @@ my_task_dispatch_hook(
 /* riz v5.88 (diagnostic, `make BOOT_CRUMBS=y`): v5.87 gave a blank screen on the camera and left nothing on the card.
  * One line per init stage in ML/LOGS/BOOT.TXT, opened, appended and closed per line so the last line survives a hang. */
 #ifdef ML_BOOT_CRUMBS
-static void boot_crumb(const char *s)
+extern int GetFreeMemForMalloc();
+extern const char * get_task_name_from_id(int id);
+void boot_crumb(const char *s)
 {
+    char b[200];
+    int n = snprintf(b, sizeof(b), "%6d %s\n", (int)get_ms_clock(), s);
     FILE *f = FIO_CreateFileOrAppend("ML/LOGS/BOOT.TXT");
     if (!f) return;
-    FIO_WriteFile(f, s, strlen(s));
-    FIO_WriteFile(f, "\n", 1);
+    FIO_WriteFile(f, b, MIN(n, (int)sizeof(b) - 1));
     FIO_CloseFile(f);
+}
+
+/* v5.90: v5.89 froze within 2 s of ml_started (BOOT.TXT ended there). A high-priority heartbeat: every 250 ms for 10 s,
+ * then every second up to ~50 s, the three tasks that used the most CPU since the last line (tskmon), whether Canon's
+ * GUI task is inside ML's event handlers and with which event, the module callback in flight and the free heap. The
+ * last line before a freeze names the task that was running. */
+volatile int r_dbg_gui_in, r_dbg_gui_ev, r_dbg_gui_n, r_dbg_cbr;
+static void boot_hb_task(void *unused)
+{
+    static taskload_t ld[TSKMON_MAX_TASKS];
+    char b[170];
+    for (int i = 0; i < 80; i++)
+    {
+        msleep(i < 40 ? 250 : 1000);
+        int cu = tskmon_update_loads(ld);
+        int t[3] = { -1, -1, -1 };
+        for (int k = 0; k < 3; k++)
+        {
+            uint32_t best = 0;
+            for (int p = 0; p < TSKMON_MAX_TASKS - 1; p++)
+                if (p != t[0] && p != t[1] && ld[p].microseconds > best) { best = ld[p].microseconds; t[k] = p; }
+        }
+        snprintf(b, sizeof(b), "hb cpu %d gui in %d ev %x n %d cbr %x heap %d | %s %d, %s %d, %s %d", cu,
+                 r_dbg_gui_in, r_dbg_gui_ev, r_dbg_gui_n, r_dbg_cbr, GetFreeMemForMalloc() / 1024,
+                 t[0] >= 0 ? get_task_name_from_id(t[0]) : "-", t[0] >= 0 ? (int)ld[t[0]].absolute : 0,
+                 t[1] >= 0 ? get_task_name_from_id(t[1]) : "-", t[1] >= 0 ? (int)ld[t[1]].absolute : 0,
+                 t[2] >= 0 ? get_task_name_from_id(t[2]) : "-", t[2] >= 0 ? (int)ld[t[2]].absolute : 0);
+        boot_crumb(b);
+    }
+    boot_crumb("hb end");
 }
 #else
 #define boot_crumb(s) do {} while (0)
@@ -430,6 +463,9 @@ static void my_big_init_task()
     _find_ml_card();
     boot_crumb("=== boot: mem_init + card ok");
     boot_crumb(build_version);
+#ifdef ML_BOOT_CRUMBS
+    task_create("boot_hb", 0x10, 0x1000, boot_hb_task, 0);
+#endif
 
     /* should we require SET for loading ML, or not? */
     extern int _set_at_startup;
@@ -565,10 +601,10 @@ static void my_big_init_task()
     ml_started = 1;
 #ifdef ML_BOOT_CRUMBS
     boot_crumb("ml_started");
-    msleep(2000);  boot_crumb("alive +2 s");
-    msleep(3000);  boot_crumb("alive +5 s");
-    msleep(5000);  boot_crumb("alive +10 s");
-    msleep(10000); boot_crumb("alive +20 s");
+    msleep(2000);  boot_crumb("init task alive +2 s");
+    msleep(3000);  boot_crumb("init task alive +5 s");
+    msleep(5000);  boot_crumb("init task alive +10 s");
+    msleep(10000); boot_crumb("init task alive +20 s");
 #endif
 }
 

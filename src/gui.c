@@ -75,7 +75,15 @@ static int handle_buttons(struct event * event)
 
 // SJE Want to log button presses?  Uncomment the following line
 //    DryosDebugMsg(0,15,"event: %08x", event->param);
+#ifdef ML_BOOT_CRUMBS   /* v5.90 diagnostic: the heartbeat in init.c prints these */
+    extern volatile int r_dbg_gui_in, r_dbg_gui_ev, r_dbg_gui_n;
+    r_dbg_gui_ev = event->param; r_dbg_gui_n++; r_dbg_gui_in = 1;
+    int r_pass = handle_common_events_by_feature(event);
+    r_dbg_gui_in = 0;
+    if (r_pass == 0) return 0;
+#else
     if (handle_common_events_by_feature(event) == 0) return 0;
+#endif
 
     return 1;
 }

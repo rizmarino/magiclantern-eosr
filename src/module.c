@@ -26,6 +26,15 @@ extern int sscanf(const char *str, const char *format, ...);
 
 static module_entry_t module_list[MODULE_COUNT_MAX];
 
+#ifdef ML_BOOT_CRUMBS   /* v5.90 diagnostic (src/init.c) */
+extern void boot_crumb(const char *s);
+extern volatile int r_dbg_cbr;
+#define R_DBG_CBR(v) (r_dbg_cbr = (v))
+#else
+#define boot_crumb(s) do {} while (0)
+#define R_DBG_CBR(v) do {} while (0)
+#endif
+
 #ifdef CONFIG_TCC_UNLOAD
 static void* module_code = NULL;
 #else
@@ -536,7 +545,9 @@ static void _module_load_all(uint32_t list_only)
     }
 
     /* initialize linker */
+    boot_crumb(list_only ? "mod: list only (autoload off / not clean)" : "mod: tcc_new");
     state = tcc_new();
+    boot_crumb("mod: symbols");
     tcc_set_options(state, "-nostdlib");
     if(module_load_symbols(state, MAGIC_SYMBOLS) < 0)
     {
@@ -666,6 +677,7 @@ static void _module_load_all(uint32_t list_only)
         {
             printf("  [i] load: %s\n", module_list[mod].filename);
 
+            boot_crumb(module_list[mod].long_filename);
             int32_t ret = tcc_add_file(state, module_list[mod].long_filename);
 
             // SJE FIXME trying to determine module base address
@@ -706,6 +718,7 @@ static void _module_load_all(uint32_t list_only)
     }
 
     printf("Linking..\n");
+    boot_crumb("mod: link");
 #ifdef CONFIG_TCC_UNLOAD
     int32_t size = tcc_relocate(state, NULL);
     int32_t reloc_status = -1;
@@ -738,6 +751,7 @@ static void _module_load_all(uint32_t list_only)
     }
     
     /* load modules symbols */
+    boot_crumb("mod: linked; register + init:");
     printf("Register modules...\n");
     for (uint32_t mod = 0; mod < module_cnt; mod++)
     {
@@ -830,7 +844,9 @@ static void _module_load_all(uint32_t list_only)
             /* initialize module */
             if(module_list[mod].info->init)
             {
+                boot_crumb(module_list[mod].name);
                 int err = module_list[mod].info->init();
+                boot_crumb("  init returned");
                 
                 if (err)
                 {
@@ -895,7 +911,9 @@ static void _module_load_all(uint32_t list_only)
         prop_update_registration();
     }
 
+    boot_crumb("mod: core symbols");
     module_update_core_symbols(state);
+    boot_crumb("mod: done");
     
     #ifdef CONFIG_TCC_UNLOAD
     tcc_delete(state);
@@ -1073,7 +1091,9 @@ int FAST module_exec_cbr(unsigned int type)
             {
                 if(cbr->type == type)
                 {
+                    R_DBG_CBR(0x10000 | (mod << 8) | type);
                     int ret = cbr->handler(cbr->ctx);
+                    R_DBG_CBR(0);
                     
                     if (ret != CBR_RET_CONTINUE)
                     {
@@ -1306,7 +1326,9 @@ int handle_module_keys(struct event * event)
                     for (int i = 0; i < count; i++)
                     {
                         int portable_key = module_translate_key(event->param, MODULE_KEY_PORTABLE);
+                        R_DBG_CBR(0x20000 | (mod << 8) | CBR_KEYPRESS);
                         pass_event &= cbr->handler(portable_key);
+                        R_DBG_CBR(0);
                     }
                     if (!pass_event)
                     {
@@ -1317,7 +1339,9 @@ int handle_module_keys(struct event * event)
                 if(cbr->type == CBR_KEYPRESS_RAW)
                 {
                     /* raw event includes counter - let's pass it only once */
+                    R_DBG_CBR(0x20000 | (mod << 8) | CBR_KEYPRESS_RAW);
                     int pass_event = cbr->handler((int)event);
+                    R_DBG_CBR(0);
 
                     if (!pass_event)
                     {
