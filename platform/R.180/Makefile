@@ -20,7 +20,9 @@ RESTARTSTART = 0xb0080 # 0xb0078 in ROM
 #    the linker's veneers (one per ROM function called) instead of a 10-byte sequence at every call site
 #  - one section per function / variable, so the link below can drop the ones nothing uses (ML_GC_SECTIONS
 #    switches the section patterns in src/magiclantern.lds.S)
-CFLAGS_PLATFORM = -mthumb -ffunction-sections -fdata-sections -DML_GC_SECTIONS
+# v5.91a (bisect): -mlong-calls is back. v5.89 / v5.90 froze the whole camera at random 1.8-6 s after power-on in 3 of 5
+# boots (v5.86 never did); this kit keeps gc-sections + the 16-module table and tests the call setting alone.
+CFLAGS_PLATFORM = -mthumb -mlong-calls -ffunction-sections -fdata-sections -DML_GC_SECTIONS
 ifdef R_TESTS
 CFLAGS_PLATFORM += -DRR_P2   # v5.36: romremap gets the FUN_e06c2842 page (FHD fast fps test)
 CFLAGS_PLATFORM += -DRT_RESEARCH   # v5.60: research menu entries / probes inside product files (rectest_r, hfrtall_r)
