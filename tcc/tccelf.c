@@ -616,15 +616,15 @@ ST_FUNC void relocate_section(TCCState *s1, Section *s)
                 h = x & 2;
 #ifdef TCC_HAS_RUNTIME_PLTGOT
                 if (s1->output_type == TCC_OUTPUT_MEMORY) {
-                    if ((x & 3) || x >= 0x2000000 || x < -0x2000000)
-                        if (!(x & 3) || !blx_avail || !is_call) {
+                    /* riz v5.92: a veneer whenever the target is out of BL range, also for Thumb targets (the old
+                     * test skipped those and the 24-bit field silently wrapped: module ARM code -> core Thumb strlen) */
+                    if (x >= 0x2000000 || x < -0x2000000 || ((x & 3) && (!blx_avail || !is_call))) {
                             x += add_jmp_table(s1, val) - val; /* add veneer */
                             is_thumb = 0; /* Veneer uses ARM instructions */
                         }
                 }
 #endif
-                if ((x & 3) || x >= 0x2000000 || x < -0x2000000)
-                    if (!(x & 3) || !blx_avail || !is_call)
+                if (x >= 0x2000000 || x < -0x2000000 || ((x & 3) && (!blx_avail || !is_call)))   /* v5.92: no silent wrap */
                         tcc_error("can't relocate value at %x",addr);
                 x >>= 2;
                 x &= 0xffffff;
@@ -934,8 +934,7 @@ ST_FUNC int get_plt_got_size_for_relocate_section(TCCState *s1, Section *s)
                 x += val - addr;
 #ifdef TCC_HAS_RUNTIME_PLTGOT
                 if (s1->output_type == TCC_OUTPUT_MEMORY) {
-                    if ((x & 3) || x >= 0x2000000 || x < -0x2000000)
-                        if (!(x & 3) || !blx_avail || !is_call) {
+                    if (x >= 0x2000000 || x < -0x2000000 || ((x & 3) && (!blx_avail || !is_call))) {   /* v5.92, as above */
                             extra_ram += JMP_TABLE_ENTRY_SIZE;
                         }
                 }

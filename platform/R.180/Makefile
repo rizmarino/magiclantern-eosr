@@ -22,12 +22,12 @@ RESTARTSTART = 0xb0080 # 0xb0078 in ROM
 #    switches the section patterns in src/magiclantern.lds.S)
 # v5.91a (bisect) put -mlong-calls back and still froze at random after power-on (camera 2026-12-06), so the call
 # setting is not the cause; v5.91b drops it again and is built WITHOUT BOOT_CRUMBS to test the boot log itself.
-# v5.91b (no boot log) froze the same way, so the log is not the cause either. v5.91c: unused-code removal OFF (it saved
-# only 3.5 KB: _bss_end 0x127C00 with it, 0x128A00 without); no long calls, 16-module table and C strlen/strcpy kept.
-CFLAGS_PLATFORM = -mthumb
-#CFLAGS_PLATFORM = -mthumb -ffunction-sections -fdata-sections -DML_GC_SECTIONS   # v5.87-v5.91b
-# v5.91c froze too; v5.86 ran clean on the same card. v5.91d: v5.91c padded back to v5.86's size (function_overrides.c)
-CFLAGS_PLATFORM += -DR_BSS_PAD=0x6400
+# v5.91a-d bisect (camera 2026-12-06): long calls, unused-code removal, the boot log and ML's size were each ruled out.
+# The cause was the module loader (tcc/tccelf.c, fixed in v5.92): Lua's bundled ARM printf/fputs call strlen, which is
+# Thumb since v5.89, and an out-of-range ARM->Thumb call got no veneer, so its BLX offset wrapped. v5.92 is back to the
+# full v5.87 settings.
+CFLAGS_PLATFORM = -mthumb -ffunction-sections -fdata-sections -DML_GC_SECTIONS
+#CFLAGS_PLATFORM += -DR_BSS_PAD=0x6400   # v5.91d size test (function_overrides.c)
 ifdef R_TESTS
 CFLAGS_PLATFORM += -DRR_P2   # v5.36: romremap gets the FUN_e06c2842 page (FHD fast fps test)
 CFLAGS_PLATFORM += -DRT_RESEARCH   # v5.60: research menu entries / probes inside product files (rectest_r, hfrtall_r)
@@ -76,7 +76,7 @@ include ../Makefile
 # linked, which is why the modules are built first. A symbol no object defines stays undefined and is left out of
 # the .sym file as before. A module built later that needs something else: rebuild the core after it.
 ML_MODULE_IMPORTS = $(sort $(shell $(CROSS_COMPILE)nm -u $(MODULES_DIR)/$(BUILD_DIR)/*.mo 2>/dev/null | $(AWK) '$$1 == "U" {print $$2}'))
-#LFLAGS_LINK = --gc-sections $(addprefix -u ,$(ML_MODULE_IMPORTS))   # v5.87-v5.91b; off in v5.91c (see CFLAGS_PLATFORM)
+LFLAGS_LINK = --gc-sections $(addprefix -u ,$(ML_MODULE_IMPORTS))   # off only in v5.91c/d (bisect)
 $(BUILD_DIR)/magiclantern: | $(MODULES_DIR)/$(BUILD_DIR)/default_modules_complete
 
 # v5.89: the autoexec.bin loader (reboot.o + friends, runs once at 0x800000, not part of ML's footprint) keeps
