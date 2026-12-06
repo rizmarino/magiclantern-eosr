@@ -39,6 +39,12 @@ void dcache_clean_multicore(uint32_t addr, uint32_t size)
  * `bl` into ARM code, and the camera died at ML's first strlen() (v5.88 BOOT.TXT: file created, nothing written).
  * Defined here they are ordinary Thumb functions and the archive members are never pulled in. The attribute keeps
  * gcc from turning the loops back into calls to strlen / strcpy. */
+/* v5.91d (bisect, R_BSS_PAD from the Makefile): unused bss that brings _bss_end back to v5.86's 0x12EE00. Every build
+ * since v5.87 is smaller AND froze at random after power-on; this separates the footprint / layout from the code. */
+#ifdef R_BSS_PAD
+__attribute__((used)) char r_bss_pad[R_BSS_PAD];
+#endif
+
 __attribute__((optimize("no-tree-loop-distribute-patterns")))
 size_t strlen(const char *s)
 {

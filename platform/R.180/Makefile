@@ -26,6 +26,8 @@ RESTARTSTART = 0xb0080 # 0xb0078 in ROM
 # only 3.5 KB: _bss_end 0x127C00 with it, 0x128A00 without); no long calls, 16-module table and C strlen/strcpy kept.
 CFLAGS_PLATFORM = -mthumb
 #CFLAGS_PLATFORM = -mthumb -ffunction-sections -fdata-sections -DML_GC_SECTIONS   # v5.87-v5.91b
+# v5.91c froze too; v5.86 ran clean on the same card. v5.91d: v5.91c padded back to v5.86's size (function_overrides.c)
+CFLAGS_PLATFORM += -DR_BSS_PAD=0x6400
 ifdef R_TESTS
 CFLAGS_PLATFORM += -DRR_P2   # v5.36: romremap gets the FUN_e06c2842 page (FHD fast fps test)
 CFLAGS_PLATFORM += -DRT_RESEARCH   # v5.60: research menu entries / probes inside product files (rectest_r, hfrtall_r)
