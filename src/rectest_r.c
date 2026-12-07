@@ -4503,6 +4503,7 @@ extern int t4_ogv;                       /* v5.72 tall4k_r.c: Open gate view tes
 extern MENU_UPDATE_FUNC(tall4k_ogv_update);
 extern int t4_ogbar;                     /* v5.73 tall4k_r.c: Fit side bar width choice (plain int, research) */
 extern int t4_ogs;                       /* v5.74 tall4k_r.c: 3:2 screen test stage (plain int, research) */
+extern int t4_evft;                      /* v5.93 tall4k_r.c: EVF 3:2 test (plain int, research) */
 extern MENU_UPDATE_FUNC(tall4k_ogs_update);
 extern int t4_wlt;                       /* v5.79 tall4k_r.c: Wide view test (plain int, research) */
 extern MENU_UPDATE_FUNC(tall4k_wlt_update);
@@ -4996,6 +4997,14 @@ static struct menu_entry rr_menu[] = {
                 .update  = tall4k_ogs_update,
                 .help    = "Research, with Open gate view test = Fill: 3:2 picture on the LCD (1024x672).",
                 .help2   = "L0 logs only, P1 1 word, S1 5 resizer words, S2 all 7. Stop on it, close the menu.",
+            },
+            {
+                .name    = "EVF 3:2 test",           /* v5.93, desk evf32-desk.md 7.1; not camera-run */
+                .priv    = &t4_evft,             /* plain int: OFF at every power-on */
+                .max     = 2,
+                .choices = CHOICES("OFF", "L0 log", "L0 + P1 move up"),
+                .help    = "Research, Open gate: logs each LCD/EVF eye switch to TALL4K.TXT (read-only).",
+                .help2   = "P1 also moves the EVF picture up 67 rows (Canon's photo value). Close the menu.",
             },
             {
                 .name    = "Wide view test",         /* v5.79, desk widelb-desk.md; not camera-run */
