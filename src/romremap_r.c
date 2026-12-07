@@ -41,6 +41,10 @@ static const uint32_t rmp_pages[RR_NPAGES] = { 0xE0F16000, 0xE0B40000, 0xE0B4100
                                                /* v5.82 research F1, v5.84 every build (Wide 4320 letterbox, camera
                                                 * v5.83): LvMode_MemifWidth code (cbz at 0xE00D0AEA), section 0xE0000000 */
                                                , 0xE00D0000
+#ifdef RR_P2
+                                               , 0xE0F61000      /* v5.95 research (desk EVFFIT): OrcaPary H record
+                                                * index 20 (0xE0F61428, EVF 3:2 Fit), section 0xE0F00000 already split */
+#endif
 };
 static const uint32_t rmp_sections[] = { 0xE0F00000, 0xE0B00000, 0xE1200000, 0xE1100000, 0xE0600000, 0xE0800000, 0xE1D00000,
                                          0xE0000000 };

@@ -230,7 +230,7 @@ static int t4_ogs_eff(void) { return t4_ogv_eff() != 3 ? 0 : t4_pmode == 2 ? 4 :
 static int t4_og_dflt_run;              /* the running switch is the default Open gate 3:2 (not a research test) */
 /* v5.93 EVF32 (desk evf32-desk.md 7.1), research: Movie > 4K tall/wide (R) > EVF 3:2 test, Open gate S2 only.
  * L0: read-only log of every LCD <-> EVF switch while held. P1: also ML's blob copy, EVF record screen y 67 -> 0. */
-int t4_evft;                            /* menu (rectest_r.c, RT_RESEARCH): 0 OFF, 1 L0 log, 2 L0 + P1, 3 L0 + S1 */
+int t4_evft;                            /* menu (rectest_r.c, RT_RESEARCH): 0 OFF, 1 L0 log, 2 L0 + P1, 3 L0 + S1, 4 Fit left, 5 Fit centre */
 static int t4_evft_run;                 /* the choice the running switch was started for */
 static int t4_evf_p1;                   /* P1 at the apply: 1 written, -1 refused (EVF record not Canon's) */
 /* v5.94 S1 (camera v5.93: P1 did not move the EVF picture, but the Pary re-reads its record at every eye switch):
@@ -255,6 +255,28 @@ static uint32_t *t4s_ev[T4_NEV];
 static int t4_evs1;                     /* S1 planned (gates ok) for this switch; 2 = written */
 static const uint32_t t4_ev_rec20[14] = { 0, 1, 3, 2097152, 3, 0, 360, 1, 0, 0, 360, 9, 0, 0 };   /* 0xE0F65BDC */
 static const uint32_t t4_ev_row7[15] = { 1, 7, 20, 3840, 2160, 1280, 960, 0, 0, 0, 66, 1280, 720, 0, 0 };   /* 0xE0F6DEE8 */
+/* v5.95 Fit (desk EVFFIT, evffit-desk.md 3 / 4 / 6): OrcaPary H record index 20 (0xE0F61428, page 0xE0F61000, research
+ * remap only) 3840 -> 1096 px (137 / 480, 548 + 548, the paryh model, exact on Canon's 96 flag-0 records); V stays
+ * Canon's 1 / 3 (720 rows). 1096 x 720 = Fill's 3840 x 2520 content undistorted. Choice 4: at EVF x 0 (the port always
+ * writes at VRAM 0,0), right ~184 px stale VRAM. Choice 5: + ML's blob copy EVF record picture W 1280 -> 1096, screen
+ * x 0 -> 92 (Canon's Display-2 mechanism; v5.93 P1 says the EVF may ignore it: the L1 DISP readback tells why). */
+static const struct { uint32_t a, old, val; } t4_ehtab[] = {   /* apply order: widths, phases, 2 mod, Den, Num, 2^21 / Num */
+    { 0xE0F61440, 640,     548   },     /* word 6: output px, X division 1 */
+    { 0xE0F61458, 640,     548   },     /* word 12: output px, last division */
+    { 0xE0F61448, 0,       69    },     /* word 8: division 1 luma phase */
+    { 0xE0F61450, 1,       171   },     /* word 10: division 1 chroma phase */
+    { 0xE0F61460, 0,       69    },     /* word 14: division 2 luma phase */
+    { 0xE0F61468, 1,       171   },     /* word 16: division 2 chroma phase */
+    { 0xE0F6143C, 0,       138   },     /* word 5: 2 (Den - floor x Num) */
+    { 0xE0F61430, 3,       480   },     /* word 2: Den (1 / 480 between: a plain reduce) */
+    { 0xE0F6142C, 1,       137   },     /* word 1: Num */
+    { 0xE0F61434, 2097152, 15308 },     /* word 3: round(2^21 / Num) */
+};
+#define T4_NEH ((int)(sizeof(t4_ehtab) / sizeof(t4_ehtab[0])))
+static uint32_t *t4s_eh[T4_NEH];
+static int t4_evsh;                     /* Fit H planned (1) / written (2) for this switch */
+static int t4_evcen;                    /* Fit centre in ML's blob copy: 1 written, -1 refused */
+static const uint32_t t4_eh_rec20[18] = { 0, 1, 3, 2097152, 3, 0, 640, 1, 0, 0, 1, 0, 640, 21, 0, 10, 1, 0 };   /* 0xE0F61428 */
 static int t4_os;                       /* stage planned / applied for the running switch, 0 = none */
 static char t4_os_why[24];              /* why the stage was refused, "" = not refused */
 static uint32_t t4_os_blob[0x320 / 4];  /* v5.75: ML's copy of property 0x30050 (bss, never freed: safe if a restore is missed) */
@@ -840,6 +862,11 @@ static void t4_apply_all(void)
         for (int i = 0; i < T4_NEV; i++) if (t4s_ev[i]) { *t4s_ev[i] = t4_evtab[i].val; romremap_flush(t4s_ev[i], 4); }
         t4_evs1 = 2;
     }
+    if (t4_evsh == 1 && t4_os == 4 && t4_og == 3)   /* v5.95 EVF Fit H: index 20 is idle in magnify */
+    {
+        for (int i = 0; i < T4_NEH; i++) if (t4s_eh[i]) { *t4s_eh[i] = t4_ehtab[i].val; romremap_flush(t4s_eh[i], 4); }
+        t4_evsh = 2;
+    }
     if ((t4_os == 2 || t4_os == 4) && t4_og == 3 && t4_os_p0 && MEM(T4_OS_PTR) == t4_os_p0)
     {   /* v5.75: our copy of Canon's blob, patched, then the pointer (the record is idle in magnify) */
         for (int i = 0; i < 0x308 / 4; i++) t4_os_blob[i] = MEM(t4_os_p0 + 4 * i);
@@ -850,6 +877,14 @@ static void t4_apply_all(void)
             int ok = t4_os_blob[0xA0 / 4] == 1280 && t4_os_blob[0xA4 / 4] == 960 && t4_os_blob[0xAC / 4] == 720 && t4_os_blob[0xBC / 4] == 67;
             if (ok) t4_os_blob[0xBC / 4] = 0;
             t4_evf_p1 = ok ? 1 : -1;
+        }
+        if (t4_evft_run == 5 && t4_evsh == 2 && t4_os == 4)
+        {   /* v5.95 Fit centre: EVF record (+0xA0) picture W 1280 -> 1096, screen x 0 -> 92 (x before W: 92 + 1280 would
+             * pass the 1280 screen; DISP needs even x / W); only if the record is Canon's */
+            int ok = t4_os_blob[0xA0 / 4] == 1280 && t4_os_blob[0xA4 / 4] == 960 && t4_os_blob[0xA8 / 4] == 1280 && t4_os_blob[0xAC / 4] == 720
+                  && t4_os_blob[0xB0 / 4] == 0 && t4_os_blob[0xB4 / 4] == 0 && t4_os_blob[0xB8 / 4] == 0 && t4_os_blob[0xBC / 4] == 67;
+            if (ok) { t4_os_blob[0xA8 / 4] = 1096; t4_os_blob[0xB8 / 4] = 92; }
+            t4_evcen = ok ? 1 : -1;
         }
         romremap_flush(t4_os_blob, 0x308);
         t4_os_filled = 1;
@@ -904,7 +939,7 @@ int t4_lcdwl_on(void)               /* v5.81: returns the picture height (512 / 
  * On every DV_DISP_TYPE change while held: sample every 20 ms for 0.5 s, then every 100 ms to 3 s, into RAM; write the
  * series in one file write (the loop keeps its 5-ms pace). At most 8 series per hold. */
 #define T4_EVN 52
-static uint32_t t4_evs[T4_EVN][22];
+static uint32_t t4_evs[T4_EVN][30];
 static int t4_evn, t4_evser, t4_ev_on, t4_ev_init;
 static uint32_t t4_evt0, t4_evlast, t4_evdisp;
 static void t4_ev_sample(uint32_t now)
@@ -919,19 +954,25 @@ static void t4_ev_sample(uint32_t now)
     w[14] = MEM(0xD0455504); w[15] = MEM(0xD045551C); w[16] = MEM(0xD0455604);   /* Pary V ratio, rows div 1, out size */
     w[17] = MEM(0xD0455304); w[18] = MEM(0xD045531C); w[19] = MEM(0xD0455344);   /* Pary H */
     w[20] = DV_VRAM_EVF; w[21] = DV_VRAM_PANEL;
+    /* v5.95 L1 (evffit-desk.md 6.1), read-only: DISP layer 0 RAM shadow (0x4F89C: +0x1C screen x | y << 16, +0x20 src,
+     * +0x24 W | H << 16, +0x28 flags), the layer-0 registers (one bank for LCD and EVF) and the LCD / EVF write gate */
+    w[22] = MEM(0x4F89C + 0x1C); w[23] = MEM(0x4F89C + 0x20); w[24] = MEM(0x4F89C + 0x24); w[25] = MEM(0x4F89C + 0x28);
+    w[26] = MEM(0xD030423C); w[27] = MEM(0xD0304238); w[28] = MEM(0xD0304230); w[29] = MEM(0xD010B0C0);
 }
 static void t4_ev_flush(const char *why)
 {
-    static char b[7168];
-    int n = snprintf(b, sizeof(b), "EVF series %d (%s), %d samples: +ms disp gui lv mode | job shrink | 213D0 D8 D4 | FA28 FA30 FA34 | ptr | V504 51C 604 | H304 31C 344 | evf panel\n",
+    static char b[12288];
+    int n = snprintf(b, sizeof(b), "EVF series %d (%s), %d samples: +ms disp gui lv mode | job shrink | 213D0 D8 D4 | FA28 FA30 FA34 | ptr | V504 51C 604 | H304 31C 344 | evf panel"
+                     " || L1 layer0 shadow xy src wh flags | 423C 4238 4230 | B0C0\n",
                      t4_evser, why, t4_evn);
-    for (int i = 0; i < t4_evn && n < (int)sizeof(b) - 160; i++)
+    for (int i = 0; i < t4_evn && n < (int)sizeof(b) - 240; i++)
     {
         uint32_t *w = t4_evs[i];
-        n += snprintf(b + n, sizeof(b) - n, "  +%d %x %d %d %d | %x %d | %d %d %d | %d %d %d | %x | %x %x %x | %x %x %x | %x %x\n",
+        n += snprintf(b + n, sizeof(b) - n, "  +%d %x %d %d %d | %x %d | %d %d %d | %d %d %d | %x | %x %x %x | %x %x %x | %x %x || %x %x %x %x | %x %x %x | %x\n",
                       (int)w[0], (int)w[1], (int)w[2], (int)w[3], (int)w[4], (int)w[5], (int)w[6], (int)w[7], (int)w[8], (int)w[9],
                       (int)w[10], (int)w[11], (int)w[12], (int)w[13], (int)w[14], (int)w[15], (int)w[16], (int)w[17], (int)w[18],
-                      (int)w[19], (int)w[20], (int)w[21]);
+                      (int)w[19], (int)w[20], (int)w[21], (int)w[22], (int)w[23], (int)w[24], (int)w[25], (int)w[26], (int)w[27],
+                      (int)w[28], (int)w[29]);
     }
     uint32_t v = DV_VRAM_EVF;
     if ((DV_DISP_TYPE & 0x10) && v >= 0x1000 && !(v & 3) && n < (int)sizeof(b) - 160)
@@ -1104,6 +1145,9 @@ static void t4_restore_all(void)
     for (int i = T4_NEV - 1; i >= 0; i--)       /* v5.94 EVF S1: rows first, Num before Den (1 / 18 between) */
         if (t4s_ev[i] && *t4s_ev[i] != t4_evtab[i].old) { *t4s_ev[i] = t4_evtab[i].old; romremap_flush(t4s_ev[i], 4); }
     t4_evs1 = 0;
+    for (int i = T4_NEH - 1; i >= 0; i--)       /* v5.95 EVF Fit H: 2^21 / Num, Num, Den (1 / 480 between), ..., widths */
+        if (t4s_eh[i] && *t4s_eh[i] != t4_ehtab[i].old) { *t4s_eh[i] = t4_ehtab[i].old; romremap_flush(t4s_eh[i], 4); }
+    t4_evsh = 0;
     /* v5.72 Open gate view test: the Viton row goes back before the cut rows (row 183 needs the 2526-row cut) */
     if (t4_og >= 2 && t4s_vout[0]) { t4s_vout[0][1] = 3; romremap_flush(t4s_vout[0], 68); }
     /* v5.13: the cut size first (it sizes the raw buffer write) */
@@ -1667,7 +1711,7 @@ static void t4_task(void *unused)
     if (!t4_persist_run) t4_evft_run = 0;   /* v5.93 */
     if (!t4_persist_run) { t4_wlt_run = 0; t4_wlt_sel = 0; t4_wl_dflt_run = 0; t4_f1_run = 0; t4_f2_run = 0; t4_p1_run = 0; }
     t4_f2_on = 0;
-    t4_log("=== taller 4K v5.94 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
+    t4_log("=== taller 4K v5.95 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
     if (t4_os_p0 && MEM(T4_OS_PTR) == T4_OS_OURS)
     {   /* v5.75: a previous switch ended without its restore: Canon's display record back first (live, safe any time) */
         MEM(T4_OS_PTR) = t4_os_p0; romremap_flush((void *)T4_OS_PTR, 4);
@@ -1960,8 +2004,31 @@ static void t4_task(void *unused)
             else for (int i = 0; i < T4_NEV; i++) t4s_ev[i] = 0;
             t4_log("EVF S1 plan: %s; %d unexpected\n", t4_evs1 ? "ok, index 20 -> 7 / 18 (420 + 420 rows) in magnify" : ebad ? "REFUSED, table differs" : "REFUSED, LCD 3:2 screen not S2", ebad);
         }
+        t4_evsh = 0;
+        if (t4_evft_run == 4 || t4_evft_run == 5)
+        {   /* v5.95 EVF Fit gates, read-only: the 10 H words (RAM alias on the research-only page + ROM view), the whole
+             * H and V index 20 records, Orca row {1,7}; on top of a planned LCD S2 */
+            int ebad = 0;
+            for (int i = 0; i < T4_NEH; i++)
+            {
+                t4s_eh[i] = rc ? 0 : (uint32_t *)romremap_ram(t4_ehtab[i].a);
+                if (!t4s_eh[i] || *t4s_eh[i] != t4_ehtab[i].old || MEM(t4_ehtab[i].a) != t4_ehtab[i].old)
+                {
+                    ebad++;
+                    t4_log("EVF Fit word %x: %s %x / ROM view %x (want %x)\n", (int)t4_ehtab[i].a, t4s_eh[i] ? "RAM" : "not mapped",
+                           t4s_eh[i] ? (int)*t4s_eh[i] : 0, (int)MEM(t4_ehtab[i].a), (int)t4_ehtab[i].old);
+                }
+            }
+            for (int i = 0; i < 18; i++) if (MEM(0xE0F61428 + 4 * i) != t4_eh_rec20[i]) ebad++;
+            for (int i = 0; i < 14; i++) if (MEM(0xE0F65BDC + 4 * i) != t4_ev_rec20[i]) ebad++;
+            for (int i = 0; i < 15; i++) if (MEM(0xE0F6DEE8 + 4 * i) != t4_ev_row7[i]) ebad++;
+            if (!ebad && !why && t4_ogs_run == 4) t4_evsh = 1;
+            else for (int i = 0; i < T4_NEH; i++) t4s_eh[i] = 0;
+            t4_log("EVF Fit plan: %s%s; %d unexpected\n", t4_evsh ? "ok, H index 20 -> 137 / 480 (548 + 548 px) in magnify" : ebad ? "REFUSED, table differs" : "REFUSED, LCD 3:2 screen not S2",
+                   t4_evsh && t4_evft_run == 5 ? " + centre (blob W 1096, x 92)" : "", ebad);
+        }
         if (t4_evft_run) t4_log("EVF test plan: %s; EVF record %d %d %d %d y %d, shrunk %d %d y %d\n",
-                                t4_evft_run == 3 ? "L0 + S1 (EVF 840 rows)" : t4_evft_run == 2 ? "L0 + P1 (y 67 -> 0)" : "L0 log",
+                                t4_evft_run == 5 ? "L1 + Fit 1096 centred" : t4_evft_run == 4 ? "L1 + Fit 1096 left" : t4_evft_run == 3 ? "L0 + S1 (EVF 840 rows)" : t4_evft_run == 2 ? "L0 + P1 (y 67 -> 0)" : "L0 log",
                                 (int)MEM(T4_OS_PROP + 0xA0), (int)MEM(T4_OS_PROP + 0xA4), (int)MEM(T4_OS_PROP + 0xA8), (int)MEM(T4_OS_PROP + 0xAC),
                                 (int)MEM(T4_OS_PROP + 0xBC), (int)MEM(T4_OS_PROP + 0x128), (int)MEM(T4_OS_PROP + 0x12C), (int)MEM(T4_OS_PROP + 0x13C));
         if (why) snprintf(t4_os_why, sizeof(t4_os_why), "%s", why);
@@ -2187,11 +2254,14 @@ static void t4_task(void *unused)
                regs_new ? "NEW" : regs_old ? "old" : "other", !dw ? "Canon's (not used)" : drec_ok ? "ours, as planned" : p == T4_OS_OURS ? "ours, WRONG" : "NOT ours",
                (int)MEM(0xFA28), (int)MEM(0xFA30), t4_os == 1 ? "log only" : os_bad ? "state MISMATCH" : "state as planned");
         if (t4_evft_run)   /* v5.93 */
-            t4_log("EVF test after rebuild: P1 %s, S1 %s; our EVF record H %d y %d, ptr %s; index 20 Den %d Num %d rows %d %d\n",
+            t4_log("EVF test after rebuild: P1 %s, S1 %s, Fit H %s, centre %s; our EVF record W %d H %d x %d y %d, ptr %s; V20 Den %d Num %d rows %d %d; H20 %d/%d px %d %d\n",
                    t4_evf_p1 > 0 ? "written" : t4_evf_p1 < 0 ? "REFUSED (record not Canon's)" : "not asked",
                    t4_evs1 == 2 ? "written" : t4_evft_run == 3 ? "NOT written" : "not asked",
-                   (int)t4_os_blob[0xAC / 4], (int)t4_os_blob[0xBC / 4], MEM(T4_OS_PTR) == T4_OS_OURS ? "ours" : "Canon's",
-                   (int)MEM(0xE0F65BE4), (int)MEM(0xE0F65BE0), (int)MEM(0xE0F65BF4), (int)MEM(0xE0F65C04));
+                   t4_evsh == 2 ? "written" : t4_evft_run >= 4 ? "NOT written" : "not asked",
+                   t4_evcen > 0 ? "written" : t4_evcen < 0 ? "REFUSED (record not Canon's)" : "not asked",
+                   (int)t4_os_blob[0xA8 / 4], (int)t4_os_blob[0xAC / 4], (int)t4_os_blob[0xB8 / 4], (int)t4_os_blob[0xBC / 4], MEM(T4_OS_PTR) == T4_OS_OURS ? "ours" : "Canon's",
+                   (int)MEM(0xE0F65BE4), (int)MEM(0xE0F65BE0), (int)MEM(0xE0F65BF4), (int)MEM(0xE0F65C04),
+                   (int)MEM(0xE0F6142C), (int)MEM(0xE0F61430), (int)MEM(0xE0F61440), (int)MEM(0xE0F61458));
     }
     if (t4_wl >= 5)
     {   /* v5.80 letterbox verdict (read-only; desk 7 gates). S3: our display copy first, as the 3:2 stage */
@@ -2765,7 +2835,7 @@ void tall4k_tick(void)
     if (t4_pmode != t4_og_dbad) t4_og_dbad = 0;   /* v5.77: leaving the mode retries the 3:2 default next time (v5.78: per mode) */
     t4_ogv_run = t4_ogv_eff();              /* v5.72; v5.77 Open gate default Fill */
     t4_ogs_run = t4_ogs_eff();              /* v5.74; v5.77 Open gate default S2 */
-    t4_evft_run = t4_evft; t4_evf_p1 = 0;   /* v5.93 */
+    t4_evft_run = t4_evft; t4_evf_p1 = 0; t4_evcen = 0;   /* v5.93; v5.95 */
     t4_og_dflt_run = ((t4_pmode == 5 && !t4_ogv && !t4_ogs) || t4_pmode == 2) && t4_ogv_run == 3;   /* v5.78: Tall too */
     t4_drows = t4_pmode == 4 ? 264 : t4_pmode == 3 ? 0 : (t4_pmode == 2 || t4_pmode == 5) ? 480 : 200;   /* v5.05: 4 = wide 16:9; v5.70: 5 = Tall */
     if (t4_pmode == 3 || t4_pmode == 4)
