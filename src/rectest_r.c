@@ -5001,10 +5001,10 @@ static struct menu_entry rr_menu[] = {
             {
                 .name    = "EVF 3:2 test",           /* v5.93, desk evf32-desk.md 7.1; not camera-run */
                 .priv    = &t4_evft,             /* plain int: OFF at every power-on */
-                .max     = 2,
-                .choices = CHOICES("OFF", "L0 log", "L0 + P1 move up"),
+                .max     = 3,
+                .choices = CHOICES("OFF", "L0 log", "L0 + P1 move up", "L0 + S1 EVF 840"),
                 .help    = "Research, Open gate: logs each LCD/EVF eye switch to TALL4K.TXT (read-only).",
-                .help2   = "P1 also moves the EVF picture up 67 rows (Canon's photo value). Close the menu.",
+                .help2   = "P1: EVF picture y 67->0 (v5.93: no effect). S1: EVF resizer 720->840 rows.",
             },
             {
                 .name    = "Wide view test",         /* v5.79, desk widelb-desk.md; not camera-run */
