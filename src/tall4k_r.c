@@ -276,6 +276,9 @@ static const struct { uint32_t a, old, val; } t4_ehtab[] = {   /* apply order: w
 static uint32_t *t4s_eh[T4_NEH];
 static int t4_evsh;                     /* Fit H planned (1) / written (2) for this switch */
 static int t4_evcen;                    /* Fit centre in ML's blob copy: 1 written, -1 refused */
+/* v5.96 product: EVF Fit centred is part of the default Open gate 3:2 screen (S2), camera-proven v5.95. Research
+ * EVF 3:2 test: OFF / L0 / Fit centred = Fit centred, Fit left = H only, P1 / S1 = no Fit (their own EVF tests). */
+static int t4_evfit_mode(void) { return t4_evft_run == 4 ? 1 : (t4_evft_run == 2 || t4_evft_run == 3) ? 0 : 2; }
 static const uint32_t t4_eh_rec20[18] = { 0, 1, 3, 2097152, 3, 0, 640, 1, 0, 0, 1, 0, 640, 21, 0, 10, 1, 0 };   /* 0xE0F61428 */
 static int t4_os;                       /* stage planned / applied for the running switch, 0 = none */
 static char t4_os_why[24];              /* why the stage was refused, "" = not refused */
@@ -878,7 +881,7 @@ static void t4_apply_all(void)
             if (ok) t4_os_blob[0xBC / 4] = 0;
             t4_evf_p1 = ok ? 1 : -1;
         }
-        if (t4_evft_run == 5 && t4_evsh == 2 && t4_os == 4)
+        if (t4_evfit_mode() == 2 && t4_evsh == 2 && t4_os == 4)
         {   /* v5.95 Fit centre: EVF record (+0xA0) picture W 1280 -> 1096, screen x 0 -> 92 (x before W: 92 + 1280 would
              * pass the 1280 screen; DISP needs even x / W); only if the record is Canon's */
             int ok = t4_os_blob[0xA0 / 4] == 1280 && t4_os_blob[0xA4 / 4] == 960 && t4_os_blob[0xA8 / 4] == 1280 && t4_os_blob[0xAC / 4] == 720
@@ -1711,7 +1714,7 @@ static void t4_task(void *unused)
     if (!t4_persist_run) t4_evft_run = 0;   /* v5.93 */
     if (!t4_persist_run) { t4_wlt_run = 0; t4_wlt_sel = 0; t4_wl_dflt_run = 0; t4_f1_run = 0; t4_f2_run = 0; t4_p1_run = 0; }
     t4_f2_on = 0;
-    t4_log("=== taller 4K v5.95 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
+    t4_log("=== taller 4K v5.96 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
     if (t4_os_p0 && MEM(T4_OS_PTR) == T4_OS_OURS)
     {   /* v5.75: a previous switch ended without its restore: Canon's display record back first (live, safe any time) */
         MEM(T4_OS_PTR) = t4_os_p0; romremap_flush((void *)T4_OS_PTR, 4);
@@ -2005,9 +2008,9 @@ static void t4_task(void *unused)
             t4_log("EVF S1 plan: %s; %d unexpected\n", t4_evs1 ? "ok, index 20 -> 7 / 18 (420 + 420 rows) in magnify" : ebad ? "REFUSED, table differs" : "REFUSED, LCD 3:2 screen not S2", ebad);
         }
         t4_evsh = 0;
-        if (t4_evft_run == 4 || t4_evft_run == 5)
-        {   /* v5.95 EVF Fit gates, read-only: the 10 H words (RAM alias on the research-only page + ROM view), the whole
-             * H and V index 20 records, Orca row {1,7}; on top of a planned LCD S2 */
+        if (t4_evfit_mode())
+        {   /* v5.95 EVF Fit gates, read-only: the 10 H words (RAM alias + ROM view), the whole H and V index 20 records,
+             * Orca row {1,7}; on top of a planned LCD S2. v5.96: every build, default on (t4_evfit_mode) */
             int ebad = 0;
             for (int i = 0; i < T4_NEH; i++)
             {
@@ -2025,7 +2028,7 @@ static void t4_task(void *unused)
             if (!ebad && !why && t4_ogs_run == 4) t4_evsh = 1;
             else for (int i = 0; i < T4_NEH; i++) t4s_eh[i] = 0;
             t4_log("EVF Fit plan: %s%s; %d unexpected\n", t4_evsh ? "ok, H index 20 -> 137 / 480 (548 + 548 px) in magnify" : ebad ? "REFUSED, table differs" : "REFUSED, LCD 3:2 screen not S2",
-                   t4_evsh && t4_evft_run == 5 ? " + centre (blob W 1096, x 92)" : "", ebad);
+                   t4_evsh && t4_evfit_mode() == 2 ? " + centre (blob W 1096, x 92)" : "", ebad);
         }
         if (t4_evft_run) t4_log("EVF test plan: %s; EVF record %d %d %d %d y %d, shrunk %d %d y %d\n",
                                 t4_evft_run == 5 ? "L1 + Fit 1096 centred" : t4_evft_run == 4 ? "L1 + Fit 1096 left" : t4_evft_run == 3 ? "L0 + S1 (EVF 840 rows)" : t4_evft_run == 2 ? "L0 + P1 (y 67 -> 0)" : "L0 log",
@@ -2253,11 +2256,11 @@ static void t4_task(void *unused)
         t4_log("OGS verdict (%s): Pary regs %s, display record %s, Orca %d / %d: %s\n", t4_os_name(t4_os),
                regs_new ? "NEW" : regs_old ? "old" : "other", !dw ? "Canon's (not used)" : drec_ok ? "ours, as planned" : p == T4_OS_OURS ? "ours, WRONG" : "NOT ours",
                (int)MEM(0xFA28), (int)MEM(0xFA30), t4_os == 1 ? "log only" : os_bad ? "state MISMATCH" : "state as planned");
-        if (t4_evft_run)   /* v5.93 */
+        if (t4_evft_run || t4_evfit_mode())   /* v5.93; v5.96 also the product EVF Fit */
             t4_log("EVF test after rebuild: P1 %s, S1 %s, Fit H %s, centre %s; our EVF record W %d H %d x %d y %d, ptr %s; V20 Den %d Num %d rows %d %d; H20 %d/%d px %d %d\n",
                    t4_evf_p1 > 0 ? "written" : t4_evf_p1 < 0 ? "REFUSED (record not Canon's)" : "not asked",
                    t4_evs1 == 2 ? "written" : t4_evft_run == 3 ? "NOT written" : "not asked",
-                   t4_evsh == 2 ? "written" : t4_evft_run >= 4 ? "NOT written" : "not asked",
+                   t4_evsh == 2 ? "written" : t4_evfit_mode() ? "NOT written" : "not asked",
                    t4_evcen > 0 ? "written" : t4_evcen < 0 ? "REFUSED (record not Canon's)" : "not asked",
                    (int)t4_os_blob[0xA8 / 4], (int)t4_os_blob[0xAC / 4], (int)t4_os_blob[0xB8 / 4], (int)t4_os_blob[0xBC / 4], MEM(T4_OS_PTR) == T4_OS_OURS ? "ours" : "Canon's",
                    (int)MEM(0xE0F65BE4), (int)MEM(0xE0F65BE0), (int)MEM(0xE0F65BF4), (int)MEM(0xE0F65C04),

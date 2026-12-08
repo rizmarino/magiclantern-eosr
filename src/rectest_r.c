@@ -5004,7 +5004,7 @@ static struct menu_entry rr_menu[] = {
                 .max     = 5,
                 .choices = CHOICES("OFF", "L0 log", "L0 + P1 move up", "L0 + S1 EVF 840", "Fit 1096 left", "Fit 1096 centred"),
                 .help    = "Research, Open gate: logs each LCD/EVF eye switch to TALL4K.TXT (read-only).",
-                .help2   = "Fit: whole 3:2 frame 1096x720 in the EVF, at the left edge or centred.",
+                .help2   = "OFF/L0/centred: normal EVF Fit (centred 3:2). Left: no centring. P1/S1: no Fit.",
             },
             {
                 .name    = "Wide view test",         /* v5.79, desk widelb-desk.md; not camera-run */
