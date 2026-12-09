@@ -9,8 +9,10 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
   AF method with magnify (1-point AF).
 - **4K tall/wide, Wide**: faint green tint on the rightmost ~3 % of the live view; **Wide 16:9 + Screen view Whole
   frame**: coloured band at the right edge of the live view. Recordings are clean in both.
-- **4K tall/wide, 3:2 screen and Wide letterbox**: Canon's grid and AF frame keep their 16:9 positions; EVF / HDMI are
-  not adapted.
+- **4K tall/wide, 3:2 screen** (seen in Open gate): faint green band along the bottom of the live view. Recordings are
+  clean.
+- **4K tall/wide, 3:2 screen and Wide letterbox**: Canon's grid and AF frame keep their 16:9 positions. The 3:2 screen
+  also fits the EVF (black bars left and right); the Wide letterbox's EVF picture and HDMI are not adapted.
 - **Wide** modes: the picture is not centred on the lens axis (extra columns on the right; needed for AF).
 - Taller/wider frames stay at the 4K crop (~1.7x): no full-sensor-width 4K raw.
 - Lossless in photo-mode live view drops ~20 % of frames: use movie mode.

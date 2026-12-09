@@ -25,7 +25,7 @@ picture style. No DIGIC 8 camera records raw video in upstream ML. This fork add
 | **Lossless raw video** with Canon's own CR3 (CRX) encoder, up to 4K | [raw-video.md](raw-video.md) | Camera-verified (tested modes listed) |
 | **High frame rate raw**: lossless raw beside Canon's 100 / 119.88 fps clip, plus taller 3x3 sets (2304x1106 ~89 fps, 2304x1290 ~78 fps) | [raw-video.md](raw-video.md#high-frame-rate-100--11988-fps) | Camera-verified |
 | **4K tall/wide (R)**: 16:9, Tall (~3:2), Open gate (3:2), Wide and Wide 16:9 sensor readouts beyond Canon's 4K window | [4k-frame-height.md](4k-frame-height.md) | Camera-verified at 23.98p |
-| **Live view that fits those frames**: 3:2 screen for Tall / Open gate, whole-width letterbox for Wide, whole-frame view for 16:9 | [4k-frame-height.md](4k-frame-height.md#what-the-screen-shows) | Camera-verified |
+| **Live view that fits those frames**: 3:2 screen (rear screen and EVF) for Tall / Open gate, whole-width letterbox for Wide, whole-frame view for 16:9 | [4k-frame-height.md](4k-frame-height.md#what-the-screen-shows) | Camera-verified |
 | **Frame guide**: map of recorded picture vs. screen | [4k-frame-height.md](4k-frame-height.md#frame-guide) | Camera-verified |
 | **Sidebar menu style** with five colour schemes (Classic ML menu still available) | [other-features.md](other-features.md#menu-style) | Camera-verified |
 | **Silent burst** above Canon's 5 fps (up to ~7 fps) | [stills.md](stills.md) | Camera-verified |

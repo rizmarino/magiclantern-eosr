@@ -45,6 +45,10 @@ If the camera ever freezes during a switch: battery out, and the next start turn
 
 - **Tall and Open gate: a 3:2 picture.** ML resizes Canon's live view so the rear screen shows 3840x2520 of the
   picture in 3:2 (Tall: 94 % x 95 % of it, centred; Open gate: the full width, 20 rows cut at the top and bottom).
+  The EVF shows the same 3:2 picture undistorted, 1096x720 in Canon's EVF picture area with black bars left and
+  right, and follows the eye sensor both ways while you shoot and record (camera-verified in Open gate; Tall uses the
+  same settings, not checked on the camera). Start the mode with your eye away from the EVF: if the EVF is in use
+  when ML switches, the 3:2 screen is skipped and the centre view comes up ("3:2 screen off: not on the LCD").
 - **Wide: a letterbox of the whole width.** The rear screen shows all 4320 columns, with black bars above and below,
   like Canon's own 16:9 view on the 3:2 screen.
 - **16:9 and Wide 16:9:** Canon's view keeps its own 3840x2160 window, so by default (Screen view **Centre 1:1**) the
@@ -78,9 +82,10 @@ pre-record at these sizes (~0.5 s).
 
 ## Limitations
 - 23.98p only; 29.97p is beyond the sensor's readout time at these sizes.
-- The 3:2 screen and the letterbox are for the rear screen. Canon's grid and AF frame keep their 16:9 positions; AF
-  measures where the frame is drawn (camera-checked in Open gate). In Wide the AF frame can sit a few percent off near
-  the left and right edges, and the EVF / HDMI picture is squeezed (estimate, not checked on the camera).
+- Canon's grid and AF frame keep their 16:9 positions on the 3:2 screen and the letterbox; AF measures where the frame
+  is drawn (camera-checked in Open gate). In Wide the AF frame can sit a few percent off near the left and right
+  edges. The 3:2 screen also fits the EVF (above); the Wide letterbox is rear-screen only, and its EVF picture and
+  HDMI in every mode are squeezed (estimate, not checked on the camera).
 - **Wide:** a faint green tint on the rightmost ~3 % of the **screen** (Canon's live-view shading correction stops
   there). Recordings are clean.
 - **Wide 16:9 + Whole frame**: a coloured band (~3 % wide) at the right edge of the **screen**. Recordings are clean.
