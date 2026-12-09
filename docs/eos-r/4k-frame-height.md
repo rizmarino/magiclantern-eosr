@@ -46,8 +46,8 @@ If the camera ever freezes during a switch: battery out, and the next start turn
 - **Tall and Open gate: a 3:2 picture.** ML resizes Canon's live view so the rear screen shows 3840x2520 of the
   picture in 3:2 (Tall: 94 % x 95 % of it, centred; Open gate: the full width, 20 rows cut at the top and bottom).
   The EVF shows the same 3:2 picture undistorted, 1096x720 in Canon's EVF picture area with black bars left and
-  right, and follows the eye sensor both ways while you shoot and record (camera-verified in Open gate; Tall uses the
-  same settings, not checked on the camera). Start the mode with your eye away from the EVF: if the EVF is in use
+  right, and follows the eye sensor both ways while you shoot and record (camera-verified in Open gate and Tall). Start
+  the mode with your eye away from the EVF: if the EVF is in use
   when ML switches, the 3:2 screen is skipped and the centre view comes up ("3:2 screen off: not on the LCD").
 - **Wide: a letterbox of the whole width.** The rear screen shows all 4320 columns, with black bars above and below,
   like Canon's own 16:9 view on the 3:2 screen.
