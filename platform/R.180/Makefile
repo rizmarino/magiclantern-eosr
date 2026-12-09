@@ -60,11 +60,12 @@ ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrp1_r.o     # v5.35 Debug > HFR row pattern 
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/fhdfast_r.o   # v5.36 Debug > FHD fast fps (P2 test): FHD with the HFR line set (research)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/p1b_r.o       # v5.41 Debug > Photo row pattern (P1b): FHD's 3/3 words in photo LV (research)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/proplog_r.o   # v5.57 Debug > Canon settings log (find the HFR property; read-only)
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/dualiso_r.o   # v5.97 Shoot > Dual ISO (test): reopened, stills (research; was out since v4.55)
 endif
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/tall4k_r.o     # v4.61 taller 4K: Movie > RAW video (R) > 4K frame height + Debug > Taller 4K tests
 # v4.88: test-only code in crxtest_r / silenttest_r / rectest_r / tall4k_r sits under #ifdef R_TESTS (not built)
-# v4.55: dualiso_r.o (Shoot > Dual ISO (test)) left out: no per-line ISO control found on the R (parked 2026-11-11);
-# the source stays for reference (skill references/dual-iso.md)
+# v4.55: dualiso_r.o (Shoot > Dual ISO (test)) left out of the product build: no per-line ISO control found on the R
+# in stills (parked 2026-11-11). v5.97: back in research kits only (R_TESTS list above; skill references/dual-iso.md)
 # v3.16: audprobe_r.o (Debug > Audio probe) and memsurvey_r.o (Debug > Memory survey) left out: finished test
 # tools; ML footprint is Canon heap (silent-burst lock-up when the buffer clears)
 

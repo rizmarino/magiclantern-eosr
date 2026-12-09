@@ -10,7 +10,14 @@
  * This test sets the chosen fields to the second ISO in every ISO column of all 9 modes, through the shared ROM
  * remap (romremap_r.c). Which field drives which rows is the open question: "All 4" is the control (the whole image
  * should come out at the second ISO). Still capture rebuilds the commands per shot; LiveView only when the ISO or
- * mode changes. OFF restores Canon's values. Not saved: always OFF at power-on. Log: ML/DUALISO.TXT. */
+ * mode changes. OFF restores Canon's values. Not saved: always OFF at power-on. Log: ML/DUALISO.TXT.
+ *
+ * v5.97 (reopened 2026-12-09, photos first; notes "Dual ISO revisited, desk pass"): Canon's own table 0xE0B42B40
+ * (m_SensorMode 10, a binned mode) drives the fields apart: field 2 at the nominal step, fields 1/3/4 lower, flag
+ * nibble 3, and reg 0x33's nibble for that channel cleared (0x33: 2 below step 3, 0 from step 3). The November
+ * rounds never set the flag nibble or reg 0x33 in stills. New candidate list: field + its 0x33 nibble, with and
+ * without the flag. Only the still tables are patched now (table modes 0 = stills, 1 = Dual Pixel RAW), so live
+ * view keeps Canon's values. */
 
 #include "dryos.h"
 #include "menu.h"
@@ -20,7 +27,9 @@
 
 #define DI_TBL      0xE0B40A58          /* m_AnalogIsoGainFix, mode 0 */
 #define DI_MSTRIDE  0x33c
-#define DI_NROWS    2                   /* patchable rows: 1 = CMOS reg 0x2D, 3 = reg 0x2F */
+#define DI_NROWS    2                   /* patchable rows: 1 = CMOS reg 0x2D, 7 = reg 0x33 (v5.97; was 3 = reg 0x2F) */
+#define DI_MODES    0x003               /* v5.97: table modes patched when ON: 0 = stills, 1 = Dual Pixel RAW still */
+#define DI_VER      "v5.97"
 #define DI_NMODES   9
 #define DI_NISO     9
 #define DI_STATE    0xef24              /* ImageSequence state: +0 ISO index (byte), +4 short, +0xc m_SensorMode, +0x48 */
@@ -30,29 +39,31 @@
  * 12-15) alone = whole-frame analog gain (+2.87 stops for step 4), fields 1, 2, 4 no visible effect. Now a list of
  * candidates, one experiment each: an enable bit above the second field (as on the 5D2: bit 20/21 of the 22-bit
  * data, always 0 in Canon's table), and one of the four look-alike registers 0x2F-0x32. */
-static const uint8_t di_rows[DI_NROWS] = { 1, 3 };
-static const uint8_t di_regs[DI_NROWS] = { 0x2D, 0x2F };
+static const uint8_t di_rows[DI_NROWS] = { 1, 7 };
+static const uint8_t di_regs[DI_NROWS] = { 0x2D, 0x33 };
 /* v4.54 (camera 2026-11-11, v4.53: candidates 1-6 no effect on level, rows, cols, Bayer or noise): GAIN9-12
  * (regs 0x34-0x37) for stills come from 4-word records in uncached RAM behind the pointer table 0x68668 (one per
  * gain index: 1b1b at ISO 100 ... 1414 at the top). Candidates 7-13 set some of them, or one byte, to Canon's own
  * 1414 in all 9 records (no remap needed). row 0xff = gain candidate: gregs = register mask (bit 0 = GAIN9),
  * gbytes = which bytes. */
-struct di_cand { uint8_t row; uint32_t isof; uint32_t bits; int8_t from_col; uint8_t gregs; uint16_t gbytes; };
+/* v5.97 list (the v4.53/v4.54 candidates, all flat on camera, are gone: bits 20/21, reg 0x2F, GAIN9-12 at 1414).
+ * isof = 0x2D fields set to the second ISO (field n = bits 4n..4n+3), bits = 0x2D bits OR-ed in (flag nibble =
+ * bits 0-3), n33 = reg 0x33 bits cleared when the second ISO is 800 or more (channel n = bits 4n-4..4n-1; Canon's
+ * rule). gregs/gbytes stay for the GAIN9-12 restore path (row 0xff = gain candidate, none in this list). */
+struct di_cand { uint8_t row; uint32_t isof; uint32_t bits; uint16_t n33; uint8_t gregs; uint16_t gbytes; };
 static const struct di_cand di_cands[] = {
-    { 0, 0x0F000, 0,         -1, 0, 0 },/* 0x2D field 3 = 2nd ISO: whole-frame control */
-    { 0, 0xF0000, 0x100000,  -1, 0, 0 },/* field 4 + bit 20 */
-    { 0, 0xF0000, 0x200000,  -1, 0, 0 },/* field 4 + bit 21 */
-    { 0, 0x00FF0, 0x100000,  -1, 0, 0 },/* fields 1+2 + bit 20 */
-    { 0, 0x00FF0, 0x200000,  -1, 0, 0 },/* fields 1+2 + bit 21 */
-    { 0, 0xF0FF0, 0x300000,  -1, 0, 0 },/* fields 1, 2, 4 + bits 20+21 */
-    { 1, 0,       0,         8, 0, 0 },/* 0x2F = its ISO 25600 value (2222) */
-    { 0xff, 0, 0, -1, 0xF, 0xFFFF },    /* GAIN9-12 all = 1414 (control for this family) */
-    { 0xff, 0, 0, -1, 0x1, 0xFFFF },    /* GAIN9 only */
-    { 0xff, 0, 0, -1, 0x2, 0xFFFF },    /* GAIN10 only */
-    { 0xff, 0, 0, -1, 0x4, 0xFFFF },    /* GAIN11 only */
-    { 0xff, 0, 0, -1, 0x8, 0xFFFF },    /* GAIN12 only */
-    { 0xff, 0, 0, -1, 0x1, 0x00FF },    /* GAIN9 low byte */
-    { 0xff, 0, 0, -1, 0x1, 0xFF00 },    /* GAIN9 high byte */
+    { 0, 0x0F000, 0,   0,      0, 0 },  /* 0: field 3 = 2nd ISO: whole-frame control (x7.2 at 1600 in November) */
+    { 0, 0x0F000, 0,   0x0F00, 0, 0 },  /* 1: field 3 + 0x33 nibble 3: more gain than 0 if 0x33 is per-channel */
+    { 0, 0x0F000, 0,   0x00F0, 0, 0 },  /* 2: field 3 + 0x33 nibble 2: = 0 if the nibble order is as assumed */
+    { 0, 0xF0FF0, 0,   0xF0FF, 0, 0 },  /* 3: fields 1, 2, 4 + their nibbles, no flag (one-shot screen; DPRAW) */
+    /* from here the flag nibble, which Canon never sends in a 1:1 mode: run these after 0-3 */
+    { 0, 0,       0x3, 0,      0, 0 },  /* 4: flag 3 alone (what the flag does to a 1:1 still) */
+    { 0, 0x00F00, 0x3, 0x00F0, 0, 0 },  /* 5: flag 3 + field 2 + nibble 2 = the shape of Canon's own records */
+    { 0, 0x000F0, 0x3, 0x000F, 0, 0 },  /* 6: flag 3 + field 1 + nibble 1 */
+    { 0, 0xF0000, 0x3, 0xF000, 0, 0 },  /* 7: flag 3 + field 4 + nibble 4 */
+    { 0, 0x0F000, 0x3, 0x0F00, 0, 0 },  /* 8: flag 3 + field 3 + nibble 3 (is field 3 still the whole frame?) */
+    { 0, 0x00F00, 0x1, 0x00F0, 0, 0 },  /* 9: flag 1 + field 2 + nibble 2 */
+    { 0, 0x00F00, 0x2, 0x00F0, 0, 0 },  /* 10: flag 2 + field 2 + nibble 2 */
 };
 #define DI_GPTR   0x68668
 #define DI_NGREC  9
@@ -90,7 +101,7 @@ static int di_gain_write(int on, const struct di_cand *k)
 }
 static int di_on, di_err, di_applied_iso = -1, di_applied_pat = -1, di_bad, di_skipped;
 static CONFIG_INT("dualiso.test.iso", di_iso, 4);       /* 0..7 = ISO 100..12800 */
-static CONFIG_INT("dualiso.test.cand", di_pat, 0);
+static CONFIG_INT("dualiso.test.cand2", di_pat, 0);     /* v5.97: new key, the old list's saved index must not carry over */
 static uint32_t di_orig[DI_NROWS][DI_NMODES][DI_NISO];
 static int di_have_orig;
 
@@ -190,7 +201,7 @@ static void di_dump_rows(const char *what)
     for (int r = 0; r < DI_NROWS; r++)
         for (int m = 0; m < DI_NMODES; m++)
         {
-            if (m != 0 && m != 4) continue;     /* still (table 0) and photo LV (table 4) */
+            if (m != 0 && m != 1) continue;     /* still (table 0) and Dual Pixel RAW still (table 1) */
             di_printf("  reg %x mode %d %x:", di_regs[r], m, (int)di_rom_r(r, m, 0));
             for (int c = 0; c < DI_NISO; c++) di_printf(" %x", (int)(*(volatile uint32_t *)di_rom_r(r, m, c) & 0x3fffff));
             di_printf("\n");
@@ -220,8 +231,11 @@ static int di_write(int on)
             for (int c = 0; c < DI_NISO; c++)
             {
                 uint32_t o = di_orig[r][m][c], v = o;
-                if (on && r == k->row)
-                    v = k->from_col >= 0 ? di_orig[r][m][k->from_col] : (o & ~mask) | (alt & k->isof) | k->bits;
+                if (on && k->row == 0 && ((DI_MODES >> m) & 1))
+                {
+                    if (r == 0) v = (o & ~mask) | (alt & k->isof) | k->bits;
+                    else if (di_iso >= 3) v = o & ~(uint32_t)k->n33;    /* reg 0x33: 0 from step 3 (ISO 800) up */
+                }
                 di_want[r][m][c] = v;
                 uint32_t *ram = (uint32_t *)romremap_ram(di_rom_r(r, m, c));
                 if (!ram) return 0x30000;
@@ -258,7 +272,7 @@ static void di_sample_task(void *unused)
         if (sb)
         {
             di_note_word(0, *(volatile uint32_t *)(sb + 4));
-            di_note_word(1 + DI_NLV, *(volatile uint32_t *)(sb + 12));
+            di_note_word(1 + DI_NLV, *(volatile uint32_t *)(sb + 28));      /* word 7 = reg 0x33 (word n = table row n) */
             for (int j = 0; j < 4; j++) di_note_word(2 + DI_NLV + j, *(volatile uint32_t *)(sb + 32 + j * 4));
         }
         for (int n = 0; n < DI_NLV; n++) di_note_word(1 + n, di_lv_word(n));
@@ -307,7 +321,7 @@ static void di_log_words(void)
             for (int j = 0; j < 4; j++) di_printf(" %x", (int)*(volatile uint32_t *)(p + j * 4));
         di_printf("\n");
     }
-    di_printf("reg word changes (%d, %d not logged): ms buffer(0 = still 0x2D, n = LV n-1 0x2D, %d = still 0x2F, "
+    di_printf("reg word changes (%d, %d not logged): ms buffer(0 = still 0x2D, n = LV n-1 0x2D, %d = still 0x33, "
               "%d-%d = still GAIN9-12) word\n", di_nw, di_nw_lost, 1 + DI_NLV, 2 + DI_NLV, 5 + DI_NLV);
     for (int i = 0; i < di_nw; i++) di_printf("  %d %d %x\n", (int)di_w[i].ms, di_w[i].which, (int)di_w[i].v);
     di_nw = di_nw_lost = 0;
@@ -326,22 +340,30 @@ static void di_log_samples(void)
 static void di_apply(int on)
 {
     int t0 = get_ms_clock();
+    if (di_pat < 0 || di_pat >= COUNT(di_cands)) di_pat = 0;
+    /* v5.97: what the watcher saw since the last apply goes out first (the shots of the previous candidate), so
+     * the RAM logs never fill over a long candidate list and each section ends with its own shots */
+    if (di_task_run)
+    {
+        di_printf("\n--- %d ms: seen since the last apply:\n", t0);
+        di_log_samples();
+        di_flush();
+    }
     di_err = di_write(on);
-    di_printf("\n=== %d ms: dual ISO test %s: second ISO %d (step %d), candidate %d (row %x isof %x bits %x col %d; "
-              "gain regs %x bytes %x); "
-              "result %x (%s), %d rows skipped, %d bad read-backs, %d ms\n", t0, on ? "ON" : "OFF", 100 << di_iso, di_iso,
-              di_pat, di_cands[di_pat].row, (int)di_cands[di_pat].isof, (int)di_cands[di_pat].bits,
-              di_cands[di_pat].from_col, di_cands[di_pat].gregs, di_cands[di_pat].gbytes, di_err, romremap_stage(), di_skipped, di_bad, (int)(get_ms_clock() - t0));
+    di_printf("\n=== %d ms: dual ISO test " DI_VER " %s: second ISO %d (step %d), candidate %d (isof %x bits %x n33 %x), "
+              "table modes %x\n", t0, on ? "ON" : "OFF", 100 << di_iso, di_iso,
+              di_pat, (int)di_cands[di_pat].isof, (int)di_cands[di_pat].bits, di_cands[di_pat].n33, DI_MODES);
+    di_printf("result %x (%s), %d rows skipped, %d bad read-backs, %d ms\n", di_err, romremap_stage(), di_skipped,
+              di_bad, (int)(get_ms_clock() - t0));
     if (!di_err) di_dump_rows(on ? "patched rows" : "restored rows");
-    if (!on) di_log_samples();
     di_flush();
-    if (di_err) { di_on = 0; NotifyBox(5000, "Dual ISO test: FAILED (%x). See ML/DUALISO.TXT", di_err); return; }
+    if (di_err) { di_on = 0; NotifyBox(5000, "Dual ISO FAILED (%x): see DUALISO.TXT", di_err); return; }
     di_on = on;
     di_applied_iso = on ? di_iso : -1;
     di_applied_pat = on ? di_pat : -1;
     if (on && !di_task_run) { di_task_run = 1; di_ns = di_ns_lost = 0; task_create("di_sample", 0x1e, 0x800, di_sample_task, 0); }
     /* v4.52: the watcher keeps running after OFF, so reference shots are logged too */
-    NotifyBox(4000, on ? "Dual ISO test ON: candidate %d, ISO %d" : "Dual ISO test OFF: Canon values back", di_pat, 100 << di_iso);
+    NotifyBox(4000, on ? "Dual ISO ON: cand %d, ISO %d" : "Dual ISO test OFF: Canon values back", di_pat, 100 << di_iso);
 }
 
 static MENU_SELECT_FUNC(di_toggle) { di_apply(!di_on); }
@@ -374,7 +396,7 @@ static MENU_UPDATE_FUNC(di_update)
     else if (di_on)
     {
         MENU_SET_VALUE("ON, ISO %d", 100 << di_applied_iso);
-        MENU_SET_WARNING(MENU_WARN_INFO, "Test only: shoot RAW (CR3). Change Canon ISO once for LiveView.");
+        MENU_SET_WARNING(MENU_WARN_INFO, "Stills only: shoot RAW (CR3). Live view keeps Canon's values.");
     }
     else MENU_SET_VALUE("OFF");
 }
@@ -384,7 +406,7 @@ static struct menu_entry di_menu[] = {
         .name   = "Dual ISO (test)",
         .select = menu_open_submenu,
         .update = di_update,
-        .help   = "First test of dual ISO on the R: sets part of the sensor's ISO register",
+        .help   = "Dual ISO research (photos): sets part of the sensor's ISO register",
         .help2  = "to a second ISO. Shoot RAW, then bring the CR3s. Always OFF at power-on.",
         .children = (struct menu_entry[]) {
             {
@@ -405,12 +427,12 @@ static struct menu_entry di_menu[] = {
             {
                 .name    = "Candidate",
                 .priv    = &di_pat,
-                .max     = 13,
-                .choices = CHOICES("0 control", "1 f4+b20", "2 f4+b21", "3 f12+b20", "4 f12+b21", "5 f124+b2021", "6 reg 2F",
-                                   "7 GAIN all", "8 GAIN9", "9 GAIN10", "10 GAIN11", "11 GAIN12", "12 G9 low", "13 G9 high"),
+                .max     = 10,
+                .choices = CHOICES("0 control f3", "1 f3+n3", "2 f3+n2", "3 f1+f2+f4", "4 flag only", "5 flag+f2",
+                                   "6 flag+f1", "7 flag+f4", "8 flag+f3", "9 flag1+f2", "10 flag2+f2"),
                 .select  = di_pat_select,
-                .help    = "Experiment: 0 = whole frame at 2nd ISO (control); 1-5 = enable-bit tries",
-                .help2   = "on 0x2D; 6 = reg 0x2F; 7-13 = GAIN9-12 at 1414 (7 = all). One photo each.",
+                .help    = "0 = whole frame at 2nd ISO (control); 1-2 = reg 0x33 check;",
+                .help2   = "3 = fields 1, 2, 4; 4-10 = flag nibble tries. One photo each.",
             },
             {
                 .name    = "Save log",
