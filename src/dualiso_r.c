@@ -17,19 +17,27 @@
  * nibble 3, and reg 0x33's nibble for that channel cleared (0x33: 2 below step 3, 0 from step 3). The November
  * rounds never set the flag nibble or reg 0x33 in stills. New candidate list: field + its 0x33 nibble, with and
  * without the flag. Only the still tables are patched now (table modes 0 = stills, 1 = Dual Pixel RAW), so live
- * view keeps Canon's values. */
+ * view keeps Canon's values.
+ *
+ * v5.98 (camera 2026-12-09, v5.97: field 3 x7.25 whole frame, + 0x33 nibble 3 cleared x1.28 more, nibble 2 nothing;
+ * then a freeze with Dual Pixel RAW on and candidate 3 applied, before any shutter press, cause unknown):
+ * "Run sequence" shoots the whole list by itself (reference, one photo per candidate, reference), safest first,
+ * one ingredient per candidate, with a card line before every press and a marker file, so a freeze names its
+ * candidate and the next run continues after it. Only table mode 0 (normal stills) is patched. Candidate no longer
+ * wraps, and a manual change applies only once the ML menu is closed. */
 
 #include "dryos.h"
 #include "menu.h"
 #include "config.h"
 #include "fio-ml.h"
+#include "lens.h"
 #include "romremap_r.h"
 
 #define DI_TBL      0xE0B40A58          /* m_AnalogIsoGainFix, mode 0 */
 #define DI_MSTRIDE  0x33c
 #define DI_NROWS    2                   /* patchable rows: 1 = CMOS reg 0x2D, 7 = reg 0x33 (v5.97; was 3 = reg 0x2F) */
-#define DI_MODES    0x003               /* v5.97: table modes patched when ON: 0 = stills, 1 = Dual Pixel RAW still */
-#define DI_VER      "v5.97"
+#define DI_MODES    0x001               /* table modes patched when ON: 0 = stills (v5.97 also had 1 = Dual Pixel RAW) */
+#define DI_VER      "v5.98"
 #define DI_NMODES   9
 #define DI_NISO     9
 #define DI_STATE    0xef24              /* ImageSequence state: +0 ISO index (byte), +4 short, +0xc m_SensorMode, +0x48 */
@@ -46,25 +54,26 @@ static const uint8_t di_regs[DI_NROWS] = { 0x2D, 0x33 };
  * gain index: 1b1b at ISO 100 ... 1414 at the top). Candidates 7-13 set some of them, or one byte, to Canon's own
  * 1414 in all 9 records (no remap needed). row 0xff = gain candidate: gregs = register mask (bit 0 = GAIN9),
  * gbytes = which bytes. */
-/* v5.97 list (the v4.53/v4.54 candidates, all flat on camera, are gone: bits 20/21, reg 0x2F, GAIN9-12 at 1414).
- * isof = 0x2D fields set to the second ISO (field n = bits 4n..4n+3), bits = 0x2D bits OR-ed in (flag nibble =
- * bits 0-3), n33 = reg 0x33 bits cleared when the second ISO is 800 or more (channel n = bits 4n-4..4n-1; Canon's
- * rule). gregs/gbytes stay for the GAIN9-12 restore path (row 0xff = gain candidate, none in this list). */
+/* v5.98 list, in run order: proven first, then one new ingredient per candidate, the flag nibble (never sent by
+ * Canon in a 1:1 mode) last. isof = 0x2D fields set to the second ISO (field n = bits 4n..4n+3), bits = 0x2D bits
+ * OR-ed in (flag nibble = bits 0-3), n33 = reg 0x33 bits cleared when the second ISO is 800 or more (channel n =
+ * bits 4n-4..4n-1; Canon's rule, camera-confirmed for channel 3). gregs/gbytes stay for the GAIN9-12 restore path
+ * (row 0xff = gain candidate, none in this list). */
 struct di_cand { uint8_t row; uint32_t isof; uint32_t bits; uint16_t n33; uint8_t gregs; uint16_t gbytes; };
 static const struct di_cand di_cands[] = {
-    { 0, 0x0F000, 0,   0,      0, 0 },  /* 0: field 3 = 2nd ISO: whole-frame control (x7.2 at 1600 in November) */
-    { 0, 0x0F000, 0,   0x0F00, 0, 0 },  /* 1: field 3 + 0x33 nibble 3: more gain than 0 if 0x33 is per-channel */
-    { 0, 0x0F000, 0,   0x00F0, 0, 0 },  /* 2: field 3 + 0x33 nibble 2: = 0 if the nibble order is as assumed */
-    { 0, 0xF0FF0, 0,   0xF0FF, 0, 0 },  /* 3: fields 1, 2, 4 + their nibbles, no flag (one-shot screen; DPRAW) */
-    /* from here the flag nibble, which Canon never sends in a 1:1 mode: run these after 0-3 */
-    { 0, 0,       0x3, 0,      0, 0 },  /* 4: flag 3 alone (what the flag does to a 1:1 still) */
-    { 0, 0x00F00, 0x3, 0x00F0, 0, 0 },  /* 5: flag 3 + field 2 + nibble 2 = the shape of Canon's own records */
-    { 0, 0x000F0, 0x3, 0x000F, 0, 0 },  /* 6: flag 3 + field 1 + nibble 1 */
-    { 0, 0xF0000, 0x3, 0xF000, 0, 0 },  /* 7: flag 3 + field 4 + nibble 4 */
-    { 0, 0x0F000, 0x3, 0x0F00, 0, 0 },  /* 8: flag 3 + field 3 + nibble 3 (is field 3 still the whole frame?) */
-    { 0, 0x00F00, 0x1, 0x00F0, 0, 0 },  /* 9: flag 1 + field 2 + nibble 2 */
-    { 0, 0x00F00, 0x2, 0x00F0, 0, 0 },  /* 10: flag 2 + field 2 + nibble 2 */
+    { 0, 0x0F000, 0,   0,      0, 0 },  /* 0: field 3: whole frame x7.25 (camera, v5.97) */
+    { 0, 0x0F000, 0,   0x0F00, 0, 0 },  /* 1: field 3 + nibble 3: x9.26 (camera, v5.97) */
+    { 0, 0x00F00, 0,   0x00F0, 0, 0 },  /* 2: field 2 + nibble 2 */
+    { 0, 0x000F0, 0,   0x000F, 0, 0 },  /* 3: field 1 + nibble 1 */
+    { 0, 0xF0000, 0,   0xF000, 0, 0 },  /* 4: field 4 + nibble 4 */
+    { 0, 0xF0FF0, 0,   0xF0FF, 0, 0 },  /* 5: fields 1, 2, 4 + nibbles: the set that was applied at the v5.97 freeze */
+    { 0, 0,       0x3, 0,      0, 0 },  /* 6: flag 3 alone (live 0.8 s before the v5.97 freeze, never shot) */
+    { 0, 0x00F00, 0x3, 0x00F0, 0, 0 },  /* 7: flag 3 + field 2 + nibble 2 = the shape of Canon's own records */
+    { 0, 0x000F0, 0x3, 0x000F, 0, 0 },  /* 8: flag 3 + field 1 + nibble 1 */
+    { 0, 0xF0000, 0x3, 0xF000, 0, 0 },  /* 9: flag 3 + field 4 + nibble 4 */
+    { 0, 0x0F000, 0x3, 0x0F00, 0, 0 },  /* 10: flag 3 + field 3 + nibble 3 */
 };
+#define DI_NCAND ((int)COUNT(di_cands))
 #define DI_GPTR   0x68668
 #define DI_NGREC  9
 static uint32_t *di_grec[DI_NGREC];
@@ -101,7 +110,9 @@ static int di_gain_write(int on, const struct di_cand *k)
 }
 static int di_on, di_err, di_applied_iso = -1, di_applied_pat = -1, di_bad, di_skipped;
 static CONFIG_INT("dualiso.test.iso", di_iso, 4);       /* 0..7 = ISO 100..12800 */
-static CONFIG_INT("dualiso.test.cand2", di_pat, 0);     /* v5.97: new key, the old list's saved index must not carry over */
+static CONFIG_INT("dualiso.test.cand3", di_pat, 0);     /* new key per list: a saved index must not carry over */
+static volatile int di_run_on;                          /* v5.98: Run sequence in progress */
+static void di_apply(int on);
 static uint32_t di_orig[DI_NROWS][DI_NMODES][DI_NISO];
 static int di_have_orig;
 
@@ -249,9 +260,17 @@ static int di_write(int on)
 
 static void di_sample_task(void *unused)
 {
-    int last = -1, tick = 0;
+    int last = -1, tick = 0, closed = 0;
     while (di_task_run)
     {
+        /* v5.98: a Candidate / Second ISO change applies only after the ML menu has been closed for 0.5 s (v5.97
+         * applied on every step: scrolling put three candidates on in 0.6 s, and wrapping put the last one on) */
+        if (di_on && !di_run_on && !di_err && (di_pat != di_applied_pat || di_iso != di_applied_iso))
+        {
+            if (gui_menu_shown()) closed = 0;
+            else if (++closed >= 100) { closed = 0; di_apply(1); }
+        }
+        else closed = 0;
         volatile uint8_t *s = (volatile uint8_t *)DI_STATE;
         int iso = s[0], mode = *(volatile uint32_t *)(DI_STATE + 0xc), fine = *(volatile uint32_t *)(DI_STATE + 0x48);
         int key = iso | (mode << 8) | (fine << 16);
@@ -340,7 +359,7 @@ static void di_log_samples(void)
 static void di_apply(int on)
 {
     int t0 = get_ms_clock();
-    if (di_pat < 0 || di_pat >= COUNT(di_cands)) di_pat = 0;
+    if (di_pat < 0 || di_pat >= DI_NCAND) di_pat = 0;
     /* v5.97: what the watcher saw since the last apply goes out first (the shots of the previous candidate), so
      * the RAM logs never fill over a long candidate list and each section ends with its own shots */
     if (di_task_run)
@@ -361,29 +380,185 @@ static void di_apply(int on)
     di_on = on;
     di_applied_iso = on ? di_iso : -1;
     di_applied_pat = on ? di_pat : -1;
-    if (on && !di_task_run) { di_task_run = 1; di_ns = di_ns_lost = 0; task_create("di_sample", 0x1e, 0x800, di_sample_task, 0); }
+    if (on && !di_task_run) { di_task_run = 1; di_ns = di_ns_lost = 0; task_create("di_sample", 0x1e, 0x2000, di_sample_task, 0); }
     /* v4.52: the watcher keeps running after OFF, so reference shots are logged too */
     NotifyBox(4000, on ? "Dual ISO ON: cand %d, ISO %d" : "Dual ISO test OFF: Canon values back", di_pat, 100 << di_iso);
 }
 
-static MENU_SELECT_FUNC(di_toggle) { di_apply(!di_on); }
+static int di_busy(void)
+{
+    if (di_run_on) NotifyBox(2000, "Dual ISO run in progress");
+    return di_run_on;
+}
+static MENU_SELECT_FUNC(di_toggle) { if (!di_busy()) di_apply(!di_on); }
+/* no wrap, and no apply here: the watcher applies once the menu is closed (di_sample_task) */
 static MENU_SELECT_FUNC(di_iso_select)
 {
-    menu_numeric_toggle(&di_iso, delta, 0, 7);
-    if (di_on) di_apply(1);
+    if (di_busy()) return;
+    int v = di_iso + delta;
+    di_iso = v < 0 ? 0 : v > 7 ? 7 : v;
 }
 static MENU_SELECT_FUNC(di_pat_select)
 {
-    menu_numeric_toggle(&di_pat, delta, 0, COUNT(di_cands) - 1);
-    if (di_on) di_apply(1);
+    if (di_busy()) return;
+    int v = di_pat + delta;
+    di_pat = v < 0 ? 0 : v >= DI_NCAND ? DI_NCAND - 1 : v;
 }
 static MENU_SELECT_FUNC(di_save_select)
 {
-    if (!di_task_run) { di_task_run = 1; task_create("di_sample", 0x1e, 0x800, di_sample_task, 0); }
+    if (di_busy()) return;
+    if (!di_task_run) { di_task_run = 1; task_create("di_sample", 0x1e, 0x2000, di_sample_task, 0); }
     di_printf("\n=== %d ms: log saved (test %s)\n", (int)get_ms_clock(), di_on ? "ON" : "OFF");
     di_log_samples();
     di_flush();
     NotifyBox(3000, "Dual ISO: log written to ML/DUALISO.TXT");
+}
+
+/* ---- v5.98 Run sequence: reference, one photo per candidate, reference; ML presses the shutter ----
+ * Card rule (lens.c, silenttest_r.c): nothing is written while Canon may still be saving a photo. Every card line
+ * here is written with the camera idle: before a press, or 3 s after the capture ended. */
+extern void SetEventIrRemoteReleaseBtn(int on);     /* stubs.S; the release lens_take_picture() uses on the R */
+#define DI_PND      "ML/SETTINGS/DIRUN.PND"         /* last candidate a run pressed for; removed when a run completes */
+#define DI_LVMODE   8                               /* m_SensorMode of photo live view */
+#define DI_ISO100   0x28                            /* ImageSequence ISO index byte at Canon ISO 100 (camera, v5.97 log) */
+static int di_mode_now(void) { return (int)*(volatile uint32_t *)(DI_STATE + 0xc); }
+
+static void di_pnd_write(int cand)
+{
+    uint8_t b = (uint8_t)cand;
+    FILE *f = FIO_CreateFile(DI_PND);
+    if (f) { FIO_WriteFile(f, &b, 1); FIO_CloseFile(f); }
+}
+/* last candidate an unfinished run pressed for (froze there, gave no photo, or was stopped after it): the next
+ * run continues with the one after it. -1 = no marker */
+static int di_pnd_read(void)
+{
+    uint32_t sz = 0;
+    uint8_t b = 0xff;
+    if (FIO_GetFileSize(DI_PND, &sz) != 0) return -1;
+    FILE *f = FIO_OpenFile(DI_PND, O_RDONLY | O_SYNC);
+    if (f) { if (sz) FIO_ReadFile(f, &b, 1); FIO_CloseFile(f); }
+    return b;
+}
+
+/* press and release; returns the capture m_SensorMode seen, or -1 if live view never left its mode within 6 s */
+static int di_shoot(void)
+{
+    int seen = -1, released = 0;
+    uint32_t t0 = get_ms_clock();
+    SetEventIrRemoteReleaseBtn(1);
+    while ((int)(get_ms_clock() - t0) < 6000)
+    {
+        int m = di_mode_now();
+        if (m != DI_LVMODE && seen < 0) seen = m;
+        if (!released && (int)(get_ms_clock() - t0) >= 300) { SetEventIrRemoteReleaseBtn(0); released = 1; }
+        if (seen >= 0 && released && m == DI_LVMODE) break;
+        msleep(10);
+    }
+    SetEventIrRemoteReleaseBtn(0);
+    return seen;
+}
+/* live view back and the job idle for 3 s; 0 if not within 60 s */
+static int di_wait_idle(void)
+{
+    uint32_t t0 = get_ms_clock(), q = t0;
+    while ((int)(get_ms_clock() - t0) < 60000)
+    {
+        uint32_t now = get_ms_clock();
+        if (lens_info.job_state || di_mode_now() != DI_LVMODE) q = now;
+        if ((int)(now - q) >= 3000) return 1;
+        msleep(50);
+    }
+    return 0;
+}
+
+static void di_run_task(void *unused)
+{
+    const char *why = 0;
+    char whybuf[48];
+    int shots = 0, first = 0;
+    for (int i = 0; i < 50 && gui_menu_shown(); i++) msleep(100);
+    msleep(1500);
+    int prev = di_pnd_read();
+    if (prev >= 0 && prev < DI_NCAND) first = prev + 1;
+    int iso = *(volatile uint8_t *)DI_STATE, mode = di_mode_now();
+    di_printf("\n=== %d ms: dual ISO RUN " DI_VER ": second ISO %d, candidates %d-%d, marker %d, Canon ISO byte %x, "
+              "m_SensorMode %d\n", (int)get_ms_clock(), 100 << di_iso, first, DI_NCAND - 1, prev, iso, mode);
+    if (gui_menu_shown()) why = "close the ML menu";
+    else if (mode != DI_LVMODE) why = "photo mode live view needed";
+    else if (iso != DI_ISO100) why = "set Canon ISO 100";
+    else if (lens_info.job_state) why = "camera busy";
+    else if (first >= DI_NCAND) { why = "list finished, run again"; FIO_RemoveFile(DI_PND); }
+    int started = !why;                     /* a refused run changes nothing: a manual ON stays on */
+    if (started && di_on) di_apply(0);
+    di_flush();
+    if (!why && prev >= 0) { NotifyBox(3000, "Dual ISO run: continues at cand %d", first); msleep(3000); }
+
+    /* items: -1 = reference (test OFF), then the candidates, then -1 again */
+    for (int item = first - 1; !why && item <= DI_NCAND; item++)
+    {
+        int cand = (item < first || item >= DI_NCAND) ? -1 : item;
+        if (cand >= 0)
+        {
+            di_pat = cand;
+            di_apply(1);                    /* writes its own log section (card idle here) */
+            if (di_err) { snprintf(whybuf, sizeof(whybuf), "patch error %x", di_err); why = whybuf; break; }
+        }
+        else if (di_on) di_apply(0);
+        if (cand < 0) NotifyBox(1400, "Dual ISO run: reference photo");
+        else NotifyBox(1400, "Dual ISO run: cand %d of %d", cand, DI_NCAND - 1);
+        msleep(1500);
+        if (gui_menu_shown()) { why = "menu opened"; break; }
+        di_printf("run %d ms: %s %d pressing\n", (int)get_ms_clock(), cand < 0 ? "reference" : "cand", cand);
+        di_flush();
+        if (cand >= 0) di_pnd_write(cand);
+        int seen = di_shoot();
+        int idle = di_wait_idle();          /* also after "no photo": a late capture must end before any card write */
+        uint32_t sb = di_still_buf(), w0 = 0, w1 = 0, w7 = 0, w8 = 0;
+        if (sb)
+        {
+            w0 = *(volatile uint32_t *)sb;        w1 = *(volatile uint32_t *)(sb + 4);
+            w7 = *(volatile uint32_t *)(sb + 28); w8 = *(volatile uint32_t *)(sb + 32);
+        }
+        int tm = (seen >= 0 && seen < 14) ? (int)*(volatile uint32_t *)(0xE0B40700 + seen * 4) : -1;
+        uint32_t x1 = cand < 0 ? 0x0B400000 : di_want[0][0][0], x7 = cand < 0 ? 0x0CC02222 : di_want[1][0][0];
+        const char *v = seen < 0 ? "NO PHOTO" : (w1 == x1 && w7 == x7) ? "words as planned" : "WORDS DIFFER";
+        di_printf("run %d ms: %s %d: capture mode %d (table %d), idle %d, still words 28 %x 2D %x 33 %x GAIN9 %x: %s\n",
+                  (int)get_ms_clock(), cand < 0 ? "reference" : "cand", cand, seen, tm, idle,
+                  (int)w0, (int)w1, (int)w7, (int)w8, v);
+        if (!idle)
+        {
+            /* Canon may still be writing: no card I/O at all. Canon's values back in RAM, log stays in RAM */
+            di_write(0);
+            di_on = 0; di_applied_iso = di_applied_pat = -1;
+            NotifyBox(10000, "Run STOPPED: camera stayed busy");
+            di_run_on = 0;
+            return;
+        }
+        else if (seen < 0) { snprintf(whybuf, sizeof(whybuf), "no photo taken (%d)", cand); why = whybuf; }
+        else
+        {
+            shots++;
+            di_flush();
+            if (tm == 1) why = "Dual Pixel RAW is on";
+            else if (tm != 0) { snprintf(whybuf, sizeof(whybuf), "capture mode %d", seen); why = whybuf; }
+            else if (cand < 0 && w1 != x1) why = "not ISO 100 at the shot";
+        }
+    }
+    if (started && di_on) di_apply(0);
+    if (!why) FIO_RemoveFile(DI_PND);       /* a stopped run keeps its marker: the next one continues after it */
+    di_printf("run %d ms: end, %d photos, %s\n", (int)get_ms_clock(), shots, why ? why : "complete");
+    di_flush();
+    if (why) NotifyBox(10000, "Run STOPPED: %s", why);
+    else NotifyBox(10000, "Dual ISO run done: %d photos", shots);
+    di_run_on = 0;
+}
+static MENU_SELECT_FUNC(di_run_select)
+{
+    if (di_busy()) return;
+    di_run_on = 1;
+    gui_stop_menu();
+    task_create("di_run", 0x1d, 0x2000, di_run_task, 0);
 }
 
 static MENU_UPDATE_FUNC(di_update)
@@ -396,7 +571,10 @@ static MENU_UPDATE_FUNC(di_update)
     else if (di_on)
     {
         MENU_SET_VALUE("ON, ISO %d", 100 << di_applied_iso);
-        MENU_SET_WARNING(MENU_WARN_INFO, "Stills only: shoot RAW (CR3). Live view keeps Canon's values.");
+        if (di_pat != di_applied_pat || di_iso != di_applied_iso)
+            MENU_SET_WARNING(MENU_WARN_ADVICE, "Candidate %d applies when you close this menu (now: %d).", di_pat, di_applied_pat);
+        else
+            MENU_SET_WARNING(MENU_WARN_INFO, "Stills only: shoot RAW (CR3). Live view keeps Canon's values.");
     }
     else MENU_SET_VALUE("OFF");
 }
@@ -409,6 +587,12 @@ static struct menu_entry di_menu[] = {
         .help   = "Dual ISO research (photos): sets part of the sensor's ISO register",
         .help2  = "to a second ISO. Shoot RAW, then bring the CR3s. Always OFF at power-on.",
         .children = (struct menu_entry[]) {
+            {
+                .name   = "Run sequence",
+                .select = di_run_select,
+                .help   = "ML takes 13 photos itself: reference, candidates 0-10, reference.",
+                .help2  = "Photo mode, ISO 100, RAW. Opening this menu stops it after the shot.",
+            },
             {
                 .name   = "Dual ISO test",
                 .select = di_toggle,
@@ -428,11 +612,11 @@ static struct menu_entry di_menu[] = {
                 .name    = "Candidate",
                 .priv    = &di_pat,
                 .max     = 10,
-                .choices = CHOICES("0 control f3", "1 f3+n3", "2 f3+n2", "3 f1+f2+f4", "4 flag only", "5 flag+f2",
-                                   "6 flag+f1", "7 flag+f4", "8 flag+f3", "9 flag1+f2", "10 flag2+f2"),
+                .choices = CHOICES("0 f3 control", "1 f3+n3", "2 f2+n2", "3 f1+n1", "4 f4+n4", "5 f1+f2+f4",
+                                   "6 flag only", "7 flag+f2", "8 flag+f1", "9 flag+f4", "10 flag+f3"),
                 .select  = di_pat_select,
-                .help    = "0 = whole frame at 2nd ISO (control); 1-2 = reg 0x33 check;",
-                .help2   = "3 = fields 1, 2, 4; 4-10 = flag nibble tries. One photo each.",
+                .help    = "Manual test: applies after you close the menu. 0-1 = known whole-frame",
+                .help2   = "gain; 2-5 = fields 1, 2, 4 with reg 0x33; 6-10 = flag nibble tries.",
             },
             {
                 .name    = "Save log",
