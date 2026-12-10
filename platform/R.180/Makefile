@@ -61,6 +61,7 @@ ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/fhdfast_r.o   # v5.36 Debug > FHD fast fps (P2
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/p1b_r.o       # v5.41 Debug > Photo row pattern (P1b): FHD's 3/3 words in photo LV (research)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/proplog_r.o   # v5.57 Debug > Canon settings log (find the HFR property; read-only)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/dualiso_r.o   # v5.97 Shoot > Dual ISO (test): reopened, stills (research; was out since v4.55)
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/d8_colour_probe.o   # v5.100 Debug > DIGIC 8 colour probe (read-only RAM scan, from the M6 II project; research)
 endif
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/tall4k_r.o     # v4.61 taller 4K: Movie > RAW video (R) > 4K frame height + Debug > Taller 4K tests
 # v4.88: test-only code in crxtest_r / silenttest_r / rectest_r / tall4k_r sits under #ifdef R_TESTS (not built)
