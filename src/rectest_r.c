@@ -43,6 +43,7 @@
 #include "romremap_r.h"  /* v5.42 romremap_flush (HFR rows words) */
 #endif
 #include "hfrtall_r.h"   /* v5.43 taller HFR readout (host: glue.c stubs) */
+#include "hfrsolo_r.h"   /* v5.103 HFR raw without Canon's recording */
 
 #ifndef RT_HOST
 static void *(*const ErscCreateLockEntry)(uint32_t *ids, int n) = (void *)0xE054761F;
@@ -203,7 +204,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.73"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.103"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -238,6 +239,11 @@ static CONFIG_INT("r.rawrec.hfrraw", rr_hfr_on, 0);   /* v5.67: Movie > HFR raw 
 static int rr_hfr_tune = 3;
 static volatile int rr_hfr_req;         /* the REC press that started rr_task came in HFR standby */
 static volatile int rr_hfr_wait;        /* armed, waiting for Canon's REC (status line) */
+/* v5.103 (riz): Movie > HFR raw (R) > Canon recording: 0 = Canon 720p MP4 + raw (REC goes to Canon, as since v5.29),
+ * 1 = Raw only: the REC press is ML's; ML switches LiveView to Canon's HFR readout itself (hfrsolo_r.c, camera-proven
+ * by the C1 tool v5.102), records, and switches back. No Canon MP4, no Canon 7:29 limit, ~19 MiB/s more card for raw. */
+static CONFIG_INT("r.rawrec.hfrsolo", rr_hfr_solo, 0);
+static volatile int rr_solo_clip;       /* this clip was started Raw only (from the press until rr_task ends) */
 static int c_hfr, c_hfr_slot;           /* this clip is an HFR clip; its slot (10/11) */
 static volatile int rr_hfr_exit;        /* why the HFR capture stopped (rr_hfr_tick) */
 static volatile uint32_t rr_hfr_rehooks, rr_hfr_reflex, rr_hfr_exit_t, rr_hfr_exit_w18, rr_hfr_exit_f2, rr_hfr_exit_m;
@@ -3193,8 +3199,9 @@ static void rt_task(void *unused)
     if (rr_active) rt_printf("v18 clip %s.MLV, diagnostics %s, recorder " RT_VER "\n", rr_base, rr_diag ? "on" : "off");
     if (c_hfr)                          /* v5.29: a line only this build prints */
     {
-        rt_printf("v5.29 HFR: REC went to Canon; armed in standby: mode %d slot %d HD %d, Mem1Path +1c %d alt %dx%d +28 %d; "
-                  "%s, source %d, %d-bit%s%s; v5.42 rows %s%s\n", RR_SMODE(), RR_SLOT(), RR_HD(), MEM(RT_PATH + 0x1c), MEM(RT_PATH + 0x20),
+        rt_printf("v5.29 HFR: %s; armed in standby: mode %d slot %d HD %d, Mem1Path +1c %d alt %dx%d +28 %d; "
+                  "%s, source %d, %d-bit%s%s; v5.42 rows %s%s\n", rr_solo_clip ? "v5.103 RAW ONLY (REC kept from Canon, ML switches)" : "REC went to Canon",
+                  RR_SMODE(), RR_SLOT(), RR_HD(), MEM(RT_PATH + 0x1c), MEM(RT_PATH + 0x20),
                   MEM(RT_PATH + 0x24), MEM(RT_PATH + 0x28), c_crx ? "lossless" : "uncompressed", c_crxd, c_bpp,
                   rr_crx_src == 2 ? " (verify off in HFR)" : "", rr_audio ? ", no audio (Canon HFR has no sound)" : "",
                   rr_hfr33 == 9 ? "3x3 slow control" : rr_hfr33 == 8 ? "+40 sensor+records" : rr_hfr33 == 7 ? "+40 sensor+engine" : rr_hfr33 == 6 ? "3x3 +40 rows test" : rr_hfr33 == 5 ? "3x5 timing test" : rr_hfr33 == 4 ? "3x3 full 1290" : rr_hfr33 == 3 ? "3x3 1080p" : rr_hfr33 == 2 ? "3x3 centred" : rr_hfr33 ? "3x3 top" : "Canon 3 of 5",
@@ -3251,13 +3258,22 @@ static void rt_task(void *unused)
     if (c_hfr)                          /* v5.29: the tap is on in standby (as in the v5.28 probe); wait for Canon's REC */
     {
         rr_hfr_wait = 1;
+        if (rr_solo_clip)               /* v5.103 Raw only: ML does Canon's REC-start mode change itself */
+        {
+            const char *why = 0;
+            int r = hfrsolo_enter(&why);
+            rt_printf("v5.103 HFR raw only: mode change %s%s (mode %d slot %d HD %d)\n", r ? "REFUSED: " : "posted", r ? why : "",
+                      RR_SMODE(), RR_SLOT(), RR_HD());
+            rr_hfr_bc("t=%d HFR raw only: switch %s%s\n", get_ms_clock(), r ? "refused: " : "posted", r ? why : "");
+            if (r) { snprintf(rt_last, sizeof(rt_last), "HFR: %s", why); goto done; }
+        }
         uint32_t t0 = get_ms_clock(), t_in = 0, t_st = t0, lst[6] = { 0xFFFFFFFF, 0, 0, 0, 0, 0 };
         int seen = 0, ok = 0, nlog = 0, why = 0;
         rt_printf("v5.29 HFR: waiting for Canon's REC (mode 9, slot 10/11, +0x1c %d); state changes:\n", RR_HFR_ROWS());
         while (!ok)
         {
             uint32_t now = get_ms_clock();
-            if (rr_stop) { why = 1; break; }                    /* REC pressed again (Canon got it too) */
+            if (rr_stop) { why = 1; break; }                    /* REC pressed again (Canon got it too; v5.103 Raw only: ML's) */
             if (gui_menu_shown()) { why = 2; break; }
             if (now - t0 > RR_HFR_WAIT_MS) { why = 3; break; }
             uint32_t v[6] = { RR_SMODE(), RR_SLOT(), MEM(RT_PATH + 0x1c), MEM(RT_PATH + 0x14), MEM(RT_PATH + 0x18),
@@ -3287,7 +3303,7 @@ static void rt_task(void *unused)
             rt_printf("v5.29 HFR: %s after %d ms (Canon REC %s)\n", why == 1 ? "REC pressed again" : why == 2 ? "ML menu opened" :
                       "timeout", get_ms_clock() - t0, seen ? "seen, not stable" : "not seen");
             rr_hfr_bc("t=%d HFR not started: why %d seen %d\n", get_ms_clock(), why, seen);
-            snprintf(rt_last, sizeof(rt_last), "%s", why == 1 || why == 2 ? "HFR cancelled" : seen ? "Canon HFR unstable" : "no Canon HFR REC");
+            snprintf(rt_last, sizeof(rt_last), "%s", why == 1 || why == 2 ? "HFR cancelled" : seen ? "Canon HFR unstable" : rr_solo_clip ? "HFR switch not taken" : "no Canon HFR REC");
             goto done;
         }
         rt_printf("v5.29 HFR: Canon REC at slot %d (%s fps), settled %d ms after the switch (%d ms after arming), +0x14 %d%s\n",
@@ -3930,6 +3946,14 @@ done:
     if (ra_buf && w_done && !ra_task_alive) { fio_free(ra_buf); ra_buf = 0; }   /* never under a live ra_task */
     rt_unhook();
     rt_pack_restore();
+    if (hfrsolo_held())                     /* v5.103 Raw only: back to HFR standby (Canon's RecStop mode change), tap still on */
+    {
+        int ms = 0, r = hfrsolo_leave(&ms);
+        rt_printf("v5.103 HFR raw only: switched back %s in %d ms: mode %d slot %d HD %d\n", r == 0 ? "OK" : r == 1 ? "by Canon HFR off/on" : "FAILED",
+                  ms, RR_SMODE(), RR_SLOT(), RR_HD());
+        rr_hfr_bc("t=%d HFR raw only: back %d in %d ms, mode %d slot %d\n", get_ms_clock(), r, ms, RR_SMODE(), RR_SLOT());
+        if (r < 0) snprintf(rt_last, sizeof(rt_last), "HFR not back: power off/on");
+    }
     if (lv_raw && !tall4k_active()) call("lv_save_raw", 0);   /* v4.75: the taller test owns the tap */
     if (rt_begun) rt_end();
     if (c_crx && (w_done || !nch)) { crx_rec_end(); rt_free_staging(); c_crx = 0; }   /* v4.25: encoder back to Canon */
@@ -3973,6 +3997,12 @@ static void rr_task(void *unused)
     rt_task(0);                         /* synchronous; clears rt_busy */
     rr_active = 0; rr_stop = 0;
     if (rr_h33_on && rr_h33_restore()) rr_hfr_bc("t=%d HFR rows: Canon's 3x5 words restored at the clip end\n", get_ms_clock());
+    if (hfrsolo_held())                 /* v5.103: never leave ML's HFR entry behind (rt_task's done: path normally did it) */
+    {
+        int ms = 0, r = hfrsolo_leave(&ms);
+        rr_hfr_bc("t=%d HFR raw only: switched back late (rr_task): %d in %d ms, mode %d slot %d\n", get_ms_clock(), r, ms, RR_SMODE(), RR_SLOT());
+    }
+    rr_solo_clip = 0;
     rr_hfr_req = 0;                     /* v5.29 */
 }
 
@@ -4031,7 +4061,7 @@ static void rr_status_task(void *unused)
         }
         else if (rr_stop) snprintf(t, sizeof(t), " stopping... ");
         else if (rr_pre) snprintf(t, sizeof(t), " PRE-REC %d.%ds ", rr_pre_ms[rr_pre_sel & 3] / 1000, rr_pre_ms[rr_pre_sel & 3] / 100 % 10);   /* v4.8 */
-        else if (rr_hfr_wait) snprintf(t, sizeof(t), " HFR: waiting for Canon ");   /* v5.29 */
+        else if (rr_hfr_wait) snprintf(t, sizeof(t), rr_solo_clip ? " HFR: switching " : " HFR: waiting for Canon ");   /* v5.29; v5.103 */
         else if (!rr_t0_ms) snprintf(t, sizeof(t), " raw: starting ");
         else if (c_hfr && rr_hfr_req) snprintf(t, sizeof(t), " HFR %02d:%02d %dfr -%d %dMB/s ", s_rec / 60, s_rec % 60, x_frames,
                                                drops + missed, x_rate);   /* v5.29: frames compressed, lost */
@@ -4265,6 +4295,18 @@ int handle_rawrec_keys(struct event *event)
     if (p != RR_KEY_REC_PRESS && p != RR_KEY_REC_NOTIFY && p != RR_KEY_REC_UNPRESS) return rr_key_log(p, 0);
     if (!lv || gui_menu_shown()) return rr_key_log(p, 0);
     int hfr = lv_movie_select == LVMS_ENABLE_MOVIE ? rr_hfr_keys() : 0;
+    if (hfr && (rr_solo_clip || (hfr == 1 && rr_hfr_solo && !rr_active && !rt_busy)))
+    {
+        /* v5.103 Raw only: every REC event stays with ML (Canon never records); ML switches to the HFR readout */
+        if (p != RR_KEY_REC_PRESS) return rr_key_log(p, RECORDING ? 0 : 1);
+        if (rr_active || rr_solo_clip) { rr_stop = 1; return rr_key_log(p, 1); }
+        const char *why = rr_hfr33 == 1 || rr_hfr33 == 2 || hfrtall_applied() ? "Raw only: HFR rows Canon 3 of 5" :
+                          !hfrtall_alt_ok() ? "HFR rows: Canon HFR off, then on" : hfrsolo_gates();
+        if (why) { NotifyBox(4000, "HFR: %s", why); return rr_key_log(p, 1); }
+        rt_busy = 1; rr_hfr_req = 1; rr_solo_clip = 1;
+        task_create("rr_task", 0x1e, 0x2000, rr_task, 0);
+        return rr_key_log(p, 1);
+    }
     if (hfr)                            /* v5.29: Canon HFR: REC is Canon's; the press also arms / stops the raw clip */
     {
         if (p == RR_KEY_REC_PRESS)
@@ -4566,7 +4608,8 @@ static MENU_UPDATE_FUNC(rr_hfr_update)
     int bpp = rt_fmt_bpp[rt_fmt_sel ? rt_fmt_sel : 1];
     MENU_SET_VALUE("2304x%d, %d-bit", (int)RR_HFR_ROWS(), bpp);
     if (rr_active || rr_hfr_req) MENU_SET_RINFO("REC");
-    if (rr_hfr_menu_mode()) MENU_SET_WARNING(MENU_WARN_INFO, "HFR: REC starts Canon 720p + raw (always lossless, Direct).");   /* v5.60 */
+    if (rr_hfr_menu_mode()) MENU_SET_WARNING(MENU_WARN_INFO, rr_hfr_solo ? "HFR: REC records raw only, no Canon MP4 (lossless, Direct)." :
+                                                                      "HFR: REC starts Canon 720p + raw (always lossless, Direct).");   /* v5.60; v5.103 */
     else MENU_SET_WARNING(MENU_WARN_INFO, "Set Canon movie High Frame Rate: Enable. Other modes: REC is Canon's.");
 }
 /* v5.69 (riz): RAW video Resolution offers 1920x1080 / 1920x960 / 1920x800 / Full frame / 3840x2160 only; the 2560 and
@@ -4894,6 +4937,14 @@ static struct menu_entry rr_menu[] = {
                 .help2   = "Not saved; ON (out px) at boot since v5.65 (proven). OFF = picture at the top. Raw unaffected.",
             },
 #endif
+            {
+                .name    = "Canon recording",
+                .priv    = &rr_hfr_solo,
+                .max     = 1,
+                .choices = CHOICES("Canon MP4 + raw", "Raw only"),
+                .help    = "Raw only: REC records ML's raw clip alone; ML switches to Canon's HFR readout itself.",
+                .help2   = "No Canon MP4 (frees ~19 MB/s of card), no 7:29 limit. HFR rows: Canon 3 of 5 only for now.",
+            },
             {
                 .name    = "Canon MP4 (HFR)",
                 .priv    = &hfrtall_mp4,
