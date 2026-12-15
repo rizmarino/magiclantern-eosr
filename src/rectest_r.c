@@ -204,7 +204,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.103"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.104"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -244,6 +244,7 @@ static volatile int rr_hfr_wait;        /* armed, waiting for Canon's REC (statu
  * by the C1 tool v5.102), records, and switches back. No Canon MP4, no Canon 7:29 limit, ~19 MiB/s more card for raw. */
 static CONFIG_INT("r.rawrec.hfrsolo", rr_hfr_solo, 0);
 static volatile int rr_solo_clip;       /* this clip was started Raw only (from the press until rr_task ends) */
+static int rr_solo_notback;             /* v5.104: the last Raw-only way back failed (box line; reset per run) */
 static int c_hfr, c_hfr_slot;           /* this clip is an HFR clip; its slot (10/11) */
 static volatile int rr_hfr_exit;        /* why the HFR capture stopped (rr_hfr_tick) */
 static volatile uint32_t rr_hfr_rehooks, rr_hfr_reflex, rr_hfr_exit_t, rr_hfr_exit_w18, rr_hfr_exit_f2, rr_hfr_exit_m;
@@ -3261,6 +3262,7 @@ static void rt_task(void *unused)
         if (rr_solo_clip)               /* v5.103 Raw only: ML does Canon's REC-start mode change itself */
         {
             const char *why = 0;
+            hfrsolo_set_log(rr_hfr_bc);     /* v5.104: switch state log in HFRREC.TXT */
             int r = hfrsolo_enter(&why);
             rt_printf("v5.103 HFR raw only: mode change %s%s (mode %d slot %d HD %d)\n", r ? "REFUSED: " : "posted", r ? why : "",
                       RR_SMODE(), RR_SLOT(), RR_HD());
@@ -3952,7 +3954,7 @@ done:
         rt_printf("v5.103 HFR raw only: switched back %s in %d ms: mode %d slot %d HD %d\n", r == 0 ? "OK" : r == 1 ? "by Canon HFR off/on" : "FAILED",
                   ms, RR_SMODE(), RR_SLOT(), RR_HD());
         rr_hfr_bc("t=%d HFR raw only: back %d in %d ms, mode %d slot %d\n", get_ms_clock(), r, ms, RR_SMODE(), RR_SLOT());
-        if (r < 0) snprintf(rt_last, sizeof(rt_last), "HFR not back: power off/on");
+        rr_solo_notback = r < 0;            /* v5.104: own box line; v5.103 overwrote rt_last ("NOT recorded" on a saved clip) */
     }
     if (lv_raw && !tall4k_active()) call("lv_save_raw", 0);   /* v4.75: the taller test owns the tap */
     if (rt_begun) rt_end();
@@ -3965,6 +3967,8 @@ done:
     if (rt_diag()) rt_export(rt_run_id);
     rt_runs++;
     if (c_dng) { if (rt_last[0]) NotifyBox(4000, "Silent: %s", rt_last); }   /* v20: nothing for a cancelled session */
+    else if (rr_active && rr_solo_notback)
+        NotifyBox(10000, "RAW: %s%s\nHFR did not switch back: wait, else power off/on", strncmp(rt_last, rr_base, strlen(rr_base)) ? "NOT recorded: " : "", rt_last);
     else if (rr_active) NotifyBox(8000, "RAW: %s%s", strncmp(rt_last, rr_base, strlen(rr_base)) ? "NOT recorded: " : "", rt_last);
     else NotifyBox(8000, "Record test: DONE %s", rt_last);
 out:
@@ -3994,6 +3998,7 @@ static void rr_task(void *unused)
     rr_t0_ms = 0;
     rr_active = 1; rr_stop = 0;
     rt_last[0] = 0;
+    rr_solo_notback = 0;
     rt_task(0);                         /* synchronous; clears rt_busy */
     rr_active = 0; rr_stop = 0;
     if (rr_h33_on && rr_h33_restore()) rr_hfr_bc("t=%d HFR rows: Canon's 3x5 words restored at the clip end\n", get_ms_clock());
