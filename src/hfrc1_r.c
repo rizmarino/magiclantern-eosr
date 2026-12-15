@@ -1,4 +1,4 @@
-/* R: Debug > HFR C1 stage / HFR C1 run (EOS R 1.8.0, v5.101). Personal research tool, R_TESTS builds only, not for upstream.
+/* R: Debug > HFR C1 stage / HFR C1 run (EOS R 1.8.0, v5.101, v5.102). Personal research tool, R_TESTS builds only, not for upstream.
  *
  * Question (desk stage C1, ~/ml/ghidra/notes/hfr-canon-off-desk.md C1.4/C1.5): can LiveView run Canon's HFR readout
  * (m_SensorMode 9, SensorDrive slot 10/11, HD 900, MEM1 2304x786, 119.88 / 100 fps) WITHOUT Canon's movie recorder?
@@ -13,6 +13,11 @@
  * Opening the ML menu during the hold ends it early. Log: ML/LOGS/HFRC1.TXT (breadcrumbs + heartbeat lines on the
  * card during the switches, the 10 ms RAM series written after the run). Card LED blinks during the run, by design
  * it stops when the run ends.
+ *
+ * v5.102 (after the v5.101 camera round: mode 9 / slot 10 / HD 900 / 786 rows reached and left cleanly 4/4, 2 s and
+ * 10 s, but 0 IRQs even in standby, because ML's raw tap was off and port 3 never completes without it): turns Canon's
+ * raw tap on for the run (lv_save_raw, as hfrprobe_r / crxtest_r) and hashes 3 rows of the LV YUV buffer per sample
+ * (does the screen keep updating in mode 9?). Result line now gives fps and screen changes for mode 8 and mode 9.
  */
 #include "dryos.h"
 #include "menu.h"
@@ -24,23 +29,25 @@
 #include "property.h"
 #include "config.h"
 #include "hfrtall_r.h"
+#include "vram.h"
 
 #ifndef MEM
 #define MEM(x) (*(volatile uint32_t *)(x))
 #endif
 
-#define C1_VER      "v5.101"
+#define C1_VER      "v5.102"
 #define C1_LOG      "ML/LOGS/HFRC1.TXT"
 #define C1_GMTP     0x52C0              /* MEM = GMT struct (literal at 0xE0329474) */
 #define C1_POST     0xE054A98Du         /* TaskClass_PostEvent(hTaskClass, obj, event, p1, p2), Thumb */
 #define C1_STATE    0xef24              /* +0xc m_SensorMode */
 #define C1_SDRV     0xcfd4              /* +0x70 fps slot, +0x78 HD */
 #define C1_PATH     0x133CC             /* Mem1Path: +0x14 rows (lags), +0x1c rows (current), +0x50 port-3 CBR registered */
+#define C1_TAPF     (0x1311C + 4)       /* Canon raw tap (lv_save_raw) on: without it port 3 never fires (v5.101: 0 IRQs) */
 #define C1_CBRTAB   0x73DE8             /* {cbr, ctx} per EDMAC port */
 #define C1_PORT     3
 #define C1_CBR_CANON 0xE0638681u
 #define C1_NS       1500                /* series samples (change-triggered + every 100 ms) */
-#define C1_SERB     (C1_NS * 72)        /* series text buffer */
+#define C1_SERB     (C1_NS * 96)        /* series text buffer */
 #define C1_DT(a, b) (((a) - (b)) & 0xFFFFF)
 
 /* GMT struct fields (desk C1.1; movie entry idx 2 at +0x51C + 2 * 0x5C) */
@@ -57,7 +64,7 @@ static int c1_stage;                    /* menu, plain int: 0 OFF, 1 control, 2 
 static volatile int c1_alive, c1_led_run, c1_cancel;
 static char c1_result[48];
 
-struct c1_s { uint32_t ms; uint8_t mode, slot, gs, ms_; uint16_t hd, h14, h1c, irqs; uint32_t rate, mc, pend, maxdt; };
+struct c1_s { uint32_t ms; uint8_t mode, slot, gs, ms_; uint16_t hd, h14, h1c, irqs; uint32_t rate, mc, pend, maxdt, vh, va; };
 static struct c1_s *c1_s;
 static int c1_n;
 
@@ -77,6 +84,22 @@ static int c1_cur(uint32_t objoff)      /* current state of a GMT state object (
 static uint32_t c1_mode(void) { return MEM(C1_STATE + 0xc); }
 static uint32_t c1_slot(void) { return MEM(C1_SDRV + 0x70); }
 static uint32_t c1_hd(void) { return MEM(C1_SDRV + 0x78) & 0xFFFF; }
+
+/* v5.102 screen check: hash of 3 rows of the LV YUV buffer ML draws over (changes when the picture moves) + its address */
+static uint32_t c1_vaddr;
+static uint32_t c1_vhash(void)
+{
+    struct vram_info *v = get_yuv422_vram();
+    if (!v || !v->vram || v->pitch <= 0 || v->height < 16) { c1_vaddr = 0; return 0; }
+    c1_vaddr = (uint32_t)v->vram;
+    uint32_t h = 0x811C9DC5;
+    for (int r = 1; r <= 3; r++)
+    {
+        const volatile uint32_t *p = (const volatile uint32_t *)(v->vram + (v->height * r / 4) * v->pitch);
+        for (int i = 0; i < v->pitch / 4; i += 7) h = (h ^ p[i]) * 0x01000193;
+    }
+    return h;
+}
 
 static void c1_isr(void *ctx)
 {
@@ -143,6 +166,7 @@ static void c1_sample(int force)
     uint32_t ni = c1_nirq;
     s->irqs = ni - c1_last_irq; c1_last_irq = ni;
     s->maxdt = c1_maxdt; c1_maxdt = 0;
+    s->vh = c1_vhash(); s->va = c1_vaddr;
     c1_last_key = key; c1_last_ms = now;
 }
 
@@ -201,13 +225,13 @@ static void c1_write_series(uint32_t t0)
     char *b = f ? fio_malloc(C1_SERB) : 0;
     if (b)
     {
-        int n = snprintf(b, 200, "# series: +ms mode slot HD rows14 rows1c GMTState GMTMovie mcbits pend rate irqs maxdt_us\n");
+        int n = snprintf(b, 220, "# series: +ms mode slot HD rows14 rows1c GMTState GMTMovie mcbits pend rate irqs maxdt_us vram_hash vram_addr\n");
         for (int i = 0; i < c1_n && n < C1_SERB - 120; i++)
         {
             struct c1_s *s = &c1_s[i];
-            n += snprintf(b + n, 120, "%d %d %d %d %d %d %d %d %x %x %d %d %d\n", (int)(s->ms - t0), s->mode, s->slot, s->hd,
+            n += snprintf(b + n, 120, "%d %d %d %d %d %d %d %d %x %x %d %d %d %08x %x\n", (int)(s->ms - t0), s->mode, s->slot, s->hd,
                           s->h14, s->h1c, (int)(int8_t)s->gs, (int)(int8_t)s->ms_, (int)s->mc, (int)s->pend, (int)s->rate,
-                          s->irqs, (int)s->maxdt);
+                          s->irqs, (int)s->maxdt, (unsigned)s->vh, (unsigned)s->va);
         }
         FIO_WriteFile(f, b, n);
         fio_free(b);
@@ -223,14 +247,15 @@ static void c1_led_task(void *unused)
 }
 
 /* mode 9 statistics from the series: samples in mode 9 / slot 10-11, IRQs and the span they cover */
-static void c1_stats(uint32_t t0, int *n9, int *irq9, int *ms9, int *maxdt9)
+static void c1_stats(int mode, int *n9, int *irq9, int *ms9, int *maxdt9, int *vchg)
 {
-    *n9 = *irq9 = *ms9 = *maxdt9 = 0;
+    *n9 = *irq9 = *ms9 = *maxdt9 = *vchg = 0;
     for (int i = 1; i < c1_n; i++)
-        if (c1_s[i].mode == 9 && c1_s[i - 1].mode == 9)
+        if (c1_s[i].mode == mode && c1_s[i - 1].mode == mode)
         {
             (*n9)++; *irq9 += c1_s[i].irqs; *ms9 += c1_s[i].ms - c1_s[i - 1].ms;
             if ((int)c1_s[i].maxdt > *maxdt9) *maxdt9 = c1_s[i].maxdt;
+            if (c1_s[i].vh != c1_s[i - 1].vh) (*vchg)++;
         }
 }
 
@@ -268,9 +293,15 @@ static void c1_task(void *unused)
     c1_n = 0; c1_nirq = 0; c1_maxdt = 0; c1_hooks = 0; c1_last_irq = 0; c1_last_key = 0; c1_last_ms = 0;
     c1_led_run = 1; task_create("hfrc1led", 0x1f, 0x400, c1_led_task, 0);
 
-    /* 0.5 s baseline in standby (IRQ rate at 59.94 / 50) */
+    /* v5.102: Canon's raw tap on (as hfrprobe_r / crxtest_r), else port 3 never completes and nothing is counted */
+    int tap_on = 0;
+    if (!MEM(C1_TAPF)) { call("lv_save_raw", 1); tap_on = 1; msleep(600); }
+    c1_log("raw tap: was %s, now %d, Mem1Path rows %d/%d init %d\n", tap_on ? "off (ML turned it on)" : "on",
+           (int)MEM(C1_TAPF), (int)MEM(C1_PATH + 0x14), (int)MEM(C1_PATH + 0x1c), (int)MEM(C1_PATH + 0x50));
+
+    /* 1 s baseline in standby (IRQ rate at 59.94 / 50) */
     c1_hook_check();
-    c1_wait(0, 500, 0, t0, "base");
+    c1_wait(0, 1000, 0, t0, "base");
     c1_sample(1);
 
     uint32_t s8 = MEM(g + G_RATE), s9 = MEM(g + G_SCAN), req = MEM(g + G_HFRREQ);
@@ -334,19 +365,23 @@ static void c1_task(void *unused)
     c1_wait(0, 300, 0, t0, "end");
     c1_sample(1);
     c1_unhook();
+    if (tap_on) call("lv_save_raw", 0);
     c1_led_run = 0;
 
-    int n9, irq9, ms9, maxdt9;
-    c1_stats(t0, &n9, &irq9, &ms9, &maxdt9);
+    int n9, irq9, ms9, maxdt9, v9, n8, irq8, ms8, maxdt8, v8;
+    c1_stats(9, &n9, &irq9, &ms9, &maxdt9, &v9);
+    c1_stats(8, &n8, &irq8, &ms8, &maxdt8, &v8);
     int fps100 = ms9 ? irq9 * 100000 / ms9 : 0;
-    c1_log("result: stage %d reached9 %d (+%d ms) back8 %d (+%d ms) early %d fallback %d; mode 9: %d ms, %d IRQs = %d.%02d fps, max gap %d us; hooks %d, samples %d\n",
-           stage, reached9, t9, back8, t8, early, fallback, ms9, irq9, fps100 / 100, fps100 % 100, maxdt9, c1_hooks, c1_n);
+    int fps8 = ms8 ? irq8 * 100000 / ms8 : 0;
+    c1_log("result: stage %d reached9 %d (+%d ms) back8 %d (+%d ms) early %d fallback %d; mode 9: %d ms, %d IRQs = %d.%02d fps, max gap %d us, screen changed %d/%d samples; mode 8: %d ms, %d.%02d fps, screen changed %d/%d; hooks %d, samples %d\n",
+           stage, reached9, t9, back8, t8, early, fallback, ms9, irq9, fps100 / 100, fps100 % 100, maxdt9, v9, n9,
+           ms8, fps8 / 100, fps8 % 100, v8, n8, c1_hooks, c1_n);
     c1_log("final: mode %d slot %d HD %d GMT %d/%d rate %d scan %d pend %x\n", (int)c1_mode(), (int)c1_slot(), (int)c1_hd(),
            c1_cur(8), c1_cur(0xC), (int)c1_g(G_RATE), (int)c1_g(G_SCAN), (int)c1_g(G_PEND));
     c1_write_series(t0);
     fio_free(c1_s); c1_s = 0;
 
-    if (stage == 1) snprintf(c1_result, sizeof(c1_result), back8 ? "control OK" : "control: not in mode 8?");
+    if (stage == 1) snprintf(c1_result, sizeof(c1_result), back8 ? "control OK, %d.%02d fps" : "control: not in mode 8?", fps8 / 100, fps8 % 100);
     else if (!back8) snprintf(c1_result, sizeof(c1_result), "FAIL: not back, power-cycle");
     else if (!reached9) snprintf(c1_result, sizeof(c1_result), "no mode 9 (Canon refused)");
     else snprintf(c1_result, sizeof(c1_result), "OK: mode 9 %d.%02d fps, back", fps100 / 100, fps100 % 100);
