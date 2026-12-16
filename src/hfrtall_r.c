@@ -647,7 +647,8 @@ static int ht_apply(int sel)
         { bad++; ht_log("  MEM1 record 7: %s\n", ht_rec7 ? "unexpected" : "not mapped"); }
         if (!rc) bad += ht_code_check();
     }
-    if (bad) { snprintf(ht_state, sizeof(ht_state), "%d values unexpected: not applied", bad); return 0; }
+    /* v5.106: on the camera this has only been Canon's runtime 0x50 trim after an HFR REC (v5.50, v5.105) */
+    if (bad) { snprintf(ht_state, sizeof(ht_state), "not applied: power off/on, pick first"); return 0; }
     if (need_rec && !ht_cpu1_probe(786)) { snprintf(ht_state, sizeof(ht_state), "cpu1 remap failed: not applied"); return 0; }
     for (unsigned i = 0; i < HT_NW; i++) if (ht_new(i, col) != ht_w[i].old) ht_wr(i, ht_new(i, col));
     if (need_rec) { ht_recs(ht_rows[col]); ht_code_apply(ht_rows[col]); }
