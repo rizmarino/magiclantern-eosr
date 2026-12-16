@@ -31,6 +31,9 @@
  *     v5.110 camera: 1400 / 1330 / 1270 ran (measured 13.86 / 13.38 / 12.85 us/row), 1200 froze. Canon keeps HD/2 >=
  *     sensor 0x8e/0x90 lo + 55 in every list (HFR 395 + 55 = 450); 4K 547 -> HD >= 1204 [fit]. v5.111: 1240 / 1220 /
  *     1210 (margin 73 / 63 / 58) to confirm it.
+ *     v5.111 camera: 1240 froze. The split is not the margin but sensor 0xd3 (d3 n, settle count): every line with
+ *     n = 8 ran (1400 / 1330 / 1270), every one with n >= 9 froze (1240 / 1200 = 9, 1110 = 10). v5.112: Debug > 4K
+ *     AF-off d3 holds n at 8 (default) or Canon's 7, or the formula (auto), independent of the line.
  * Every patched list is used by m_SensorMode 12 only [ROM, desk section 4]; written into the RAM list blob while
  * magnify (mode 13, its own list indices) runs, sent by Canon's own 13 -> 12 mode change (as the camera-proven 4K
  * HD 1460/1500 changes), and put back only in magnify. Never written live.
@@ -135,12 +138,14 @@ static const struct a4_h a4_sd[] = {
  * 6256250 / 3 ticks). 0x51 = 0x2000 | (HD/2 - 1); d3 n = smallest n with n * HD * 20 ns >= 202 us; d4 = (n+1) << 11 |
  * (n+1); TG = HD-1; VD = floor(6256250 / 3HD); RPS = VD - round(50500 / HD) (~1.01 ms, Canon 4K: 35 lines);
  * FA28 = 6256250 - 3 * VD * HD; AE line = 20 * HD ns. */
-static const int a4_hds[] = { 1240, 1220, 1210, 1270, 1330, 1444 };   /* v5.111: 1200 / 1110 froze (no frame) */
+static const int a4_hds[] = { 1240, 1210, 1110, 1270, 1330, 1444 };   /* v5.112: with d3 held at 8 */
+static const int a4_d3s[] = { 8, 0, 7 };   /* 0 = formula (n * line >= 202 us) */
+static int a4_d3sel = 0;                /* plain int: 8 at every power-on */
 static int a4_hdsel = 0;                /* plain int: 1240 at every power-on */
 struct a4_clkv { uint32_t w[5]; uint16_t sd[4]; uint32_t ae; };   /* w: rows A4_CLK0.. ; sd: a4_sd order HD, VD, RPS, FA28 */
-static void a4_clk_calc(int hd, struct a4_clkv *c)
+static void a4_clk_calc(int hd, int nfix, struct a4_clkv *c)
 {
-    uint32_t n = (10100 + hd - 1) / hd, vd = 6256250 / (3 * hd);
+    uint32_t n = nfix ? (uint32_t)nfix : (uint32_t)((10100 + hd - 1) / hd), vd = 6256250 / (3 * hd);
     c->w[0] = 0x14400000 | 0x2000 | (hd / 2 - 1);
     c->w[1] = 0x34C00000 | n;
     c->w[2] = 0x35000000 | ((n + 1) << 11) | (n + 1);
@@ -267,7 +272,7 @@ static int a4_check(void)
     if (MEM(A4_AELINE) != 28880 || MEM(A4_AELINE_ROM) != 28880) { bad++; a4_log("  CHECK AE line %d (ROM %d), expected 28880\n", (int)MEM(A4_AELINE), (int)MEM(A4_AELINE_ROM)); }
     {   /* v5.110: the formula must reproduce the desk's 1110 column and Canon's 1444 values */
         struct a4_clkv c1, c0; int cb = 0;
-        a4_clk_calc(1110, &c1); a4_clk_calc(1444, &c0);
+        a4_clk_calc(1110, 0, &c1); a4_clk_calc(1444, 0, &c0);
         for (int i = 0; i < 5; i++) { cb += c1.w[i] != a4_tab[A4_CLK0 + i].nw; cb += c0.w[i] != a4_tab[A4_CLK0 + i].old; }
         for (int i = 0; i < A4_NSD; i++) { cb += c1.sd[i] != a4_sd[i].nw; cb += c0.sd[i] != a4_sd[i].old; }
         cb += c1.ae != 22200; cb += c0.ae != 28880;
@@ -315,7 +320,7 @@ static int a4_apply(void)
     if (a4_stage == 1) { a4_log("  stage 1: flag fn only\n"); a4_nw = 0; return 0; }
     a4_nw = a4_stage >= 4 ? A4_N : a4_stage == 3 ? A4_NC : A4_NCORE;
     a4_hd_run = a4_hds[a4_hdsel];
-    a4_clk_calc(a4_hd_run, &a4_cv);
+    a4_clk_calc(a4_hd_run, a4_d3s[a4_d3sel], &a4_cv);
     a4_applied = 1;
     for (int i = 0; i < a4_nw; i++) a4_put32(a4_tab[i].rom, a4_new(i));
     for (int i = 0; i < a4_nw; i++)
@@ -331,8 +336,8 @@ static int a4_apply(void)
             if (a4_ram16(a4_sd[i].rom) != a4_cv.sd[i])
             { a4_log("  VERIFY sdrv %x: %d != %d\n", (int)a4_sd[i].rom, a4_ram16(a4_sd[i].rom), a4_cv.sd[i]); a4_restore(); return -3; }
         if (MEM(A4_AELINE) != a4_cv.ae) { a4_log("  VERIFY AE line %d\n", (int)MEM(A4_AELINE)); a4_restore(); return -3; }
-        a4_log("  line %d (%d pct shorter, 2160 rows %d.%d ms, margin after 0x8e %d): frame %d.%03d us\n", a4_hd_run, (1444 - a4_hd_run) * 100 / 1444,
-               a4_hd_run * 2160 / 2 / 50 / 1000, a4_hd_run * 2160 / 2 / 50 / 100 % 10, a4_hd_run / 2 - 547,
+        a4_log("  line %d (%d pct shorter, 2160 rows %d.%d ms, margin after 0x8e %d, d3 %d = %d us): frame %d.%03d us\n", a4_hd_run, (1444 - a4_hd_run) * 100 / 1444,
+               a4_hd_run * 2160 / 2 / 50 / 1000, a4_hd_run * 2160 / 2 / 50 / 100 % 10, a4_hd_run / 2 - 547, (int)(a4_cv.w[1] & 0xff), (int)(a4_cv.w[1] & 0xff) * a4_hd_run / 50,
                (int)(((uint32_t)a4_cv.sd[1] * a4_hd_run * 3 + a4_cv.sd[3]) / 150), (int)(((uint32_t)a4_cv.sd[1] * a4_hd_run * 3 + a4_cv.sd[3]) % 150 * 1000 / 150));
         a4_log("  clock: HD %d VD %d RPS %d FA28 %d (SetP %d ROD %d kept), AE %d ns, TG %x, 0x51 %x, d3 %x d4 %x\n",
                a4_ram16(0xE1C76626), a4_ram16(0xE1C75E06), a4_ram16(0xE1C7641E), a4_ram16(0xE1C7682E), a4_ram16(A4_SETP), a4_ram16(A4_ROD),
@@ -493,7 +498,7 @@ static void a4_task(void *unused)
 {
     uint32_t t0 = get_ms_clock(), tstop = 0, lastm = 12, t12 = 0, tsec = 0, tslot = 0;
     int dumped = 0, nsec = 0;
-    a4_log("=== 4K AF-off test (card t_6215ae9b stages C/D) v5.111 stage %d line %d at %d ms\n", a4_stage, a4_stage == 4 ? a4_hds[a4_hdsel] : 1444, (int)t0);
+    a4_log("=== 4K AF-off test (card t_6215ae9b stages C/D) v5.112 stage %d line %d at %d ms\n", a4_stage, a4_stage == 4 ? a4_hds[a4_hdsel] : 1444, (int)t0);
     a4_result[0] = 0; a4_vh_chg = 0; a4_vh_last = 0;
     for (int k = 0; k < 100 && gui_menu_shown(); k++) msleep(100);
     if (gui_menu_shown() || !lv) { snprintf(a4_result, sizeof(a4_result), "menu open or no LV"); goto out; }
@@ -631,9 +636,17 @@ static struct menu_entry a4_menu[] = {
         .name    = "4K AF-off line",
         .priv    = &a4_hdsel,
         .max     = 5,
-        .choices = CHOICES("1240 (26.8 ms)", "1220 (26.4 ms)", "1210 (26.1 ms)", "1270 (27.4 ms, ran)", "1330 (28.7 ms, ran)", "1444 (Canon's, write test)"),
+        .choices = CHOICES("1240 (26.8 ms)", "1210 (26.1 ms)", "1110 (24.0 ms)", "1270 (27.4 ms, ran)", "1330 (28.7 ms, ran)", "1444 (Canon's, write test)"),
         .help    = "Stage 4 line (Canon 1444 = 31.2 ms). Frame kept at 23.976p.",
-        .help2   = "1240 at power-on. 1200 and below froze. After a clean end, next.",
+        .help2   = "1240 at power-on. After a clean end, the next can run.",
+    },
+    {
+        .name    = "4K AF-off d3",
+        .priv    = &a4_d3sel,
+        .max     = 2,
+        .choices = CHOICES("8 (as the lines that ran)", "auto (froze at 9+)", "7 (Canon's 4K)"),
+        .help    = "Sensor 0xd3 settle count in stage 4. 9 and 10 froze in v5.111.",
+        .help2   = "8 at power-on.",
     },
     {
         .name    = "4K AF-off test",
