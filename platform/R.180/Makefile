@@ -57,13 +57,20 @@ ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/rackfocus_r.o  # v4.56 Focus > Rack focus (sto
 ifdef R_TESTS
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/sensreg_r.o    # v4.58 Debug > Sensor regs log (read-only); back in v4.88 for the wider-4K stage
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrprobe_r.o   # v5.28 Debug > HFR tap probe (raw tap + IRQ log during Canon HFR REC)
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/proplog_r.o   # v5.57 Debug > Canon settings log (find the HFR property; read-only)
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/d8_colour_probe.o   # v5.100 Debug > DIGIC 8 colour probe (read-only RAM scan, from the M6 II project; research)
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/afoff4k_r.o   # v5.108 Debug > 4K AF-off stage / test: 4K with dual-pixel AF data off (card t_6215ae9b stage C; research)
+# v5.108: finished / parked research tools out of the default research kit (heap: the kit with them reached _bss_end
+# 0x141900, 16 KB past the largest research kit run on the camera, 0x13DB00). Sources kept; `make R_TESTS=y R_OLD=y`
+# links them again: hfrp1_r (P1, done v5.41), p1b_r (P1b, done), fhdfast_r (P2, superseded by afoff4k_r; shares its
+# flag-function page), dualiso_r (Dual ISO stills, parked 2026-12-09), hfrc1_r (HFR C1, now HFR raw > Raw only).
+ifdef R_OLD
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrp1_r.o     # v5.35 Debug > HFR row pattern (P1 test): FHD row pattern words in Canon HFR (research)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/fhdfast_r.o   # v5.36 Debug > FHD fast fps (P2 test): FHD with the HFR line set (research)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/p1b_r.o       # v5.41 Debug > Photo row pattern (P1b): FHD's 3/3 words in photo LV (research)
-ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/proplog_r.o   # v5.57 Debug > Canon settings log (find the HFR property; read-only)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/dualiso_r.o   # v5.97 Shoot > Dual ISO (test): reopened, stills (research; was out since v4.55)
-ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/d8_colour_probe.o   # v5.100 Debug > DIGIC 8 colour probe (read-only RAM scan, from the M6 II project; research)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrc1_r.o     # v5.101 Debug > HFR C1 stage / run: Canon's HFR readout without Canon REC (desk C1 proof; research)
+endif
 endif
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/tall4k_r.o     # v4.61 taller 4K: Movie > RAW video (R) > 4K frame height + Debug > Taller 4K tests
 # v4.88: test-only code in crxtest_r / silenttest_r / rectest_r / tall4k_r sits under #ifdef R_TESTS (not built)
