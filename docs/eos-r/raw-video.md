@@ -22,7 +22,7 @@ The Movie tab has three raw entries, and only one of them can be ON at a time:
 | Entry | What REC records |
 |---|---|
 | **RAW video (R)** | raw MLV in normal FHD / 4K live view (this page) |
-| **HFR raw (R)** | Canon's 100 / 119.88 fps clip plus a raw MLV ([below](#high-frame-rate-100--11988-fps)) |
+| **HFR raw (R)** | raw MLV at Canon's 100 / 119.88 fps (and 89 / 78 fps taller sets), with or without Canon's own clip ([below](#high-frame-rate-100--11988-fps)) |
 | **4K tall/wide (R)** | 4K raw with more of the sensor: 16:9, Tall, Wide, Wide 16:9, Open gate ([4k-frame-height.md](4k-frame-height.md)) |
 
 Turning one ON while another is ON is refused with a short message on the menu line.
@@ -48,50 +48,71 @@ Turning one ON while another is ON is refused with a short message on the menu l
 ## High frame rate (100 / 119.88 fps)
 Movie > **HFR raw (R)**.
 
-ML records raw at Canon's own high frame rate, **alongside** Canon's 720p H.264 clip. With HFR rows at Canon 3 of 5
-(the default) this is not 1080p: the sensor
-reads only 786 rows in Canon's HFR mode (2304x786, about 2256x762 real pixels, the rest is subsampling), which is the
-same detail as Canon's own HFR file.
+ML records lossless raw at Canon's own high frame rate. **Canon recording** chooses whether Canon also records its
+720p H.264 clip:
+
+- **Raw only** (recommended): REC records only ML's raw clip. ML switches the camera into Canon's HFR readout itself
+  and back to standby after the clip (~0.15-0.4 s). No Canon MP4, so all of the card's speed goes to raw, and there
+  is no 7:29 clip limit.
+- **Canon MP4 + raw** (default): REC goes to Canon, which records its clip; ML records raw alongside. Canon's MP4
+  takes card speed, so more raw frames are lost (below).
+
+The raw clip starts about 2.5-3 s after the REC press in both cases (the readout switch and ML's buffers).
+
+With HFR rows at Canon 3 of 5 (the default) this is not 1080p: the sensor gives 2304x786 in Canon's HFR mode, 3
+columns x 5 rows per output pixel, so the picture needs a vertical 5/3 stretch. These are binned pixels, not single
+photosites: a noise test against a 1:1 4K clip showed each output pixel combines about 5 sensor pixels (3 across,
+the rows partly mixed; the same in 3x3 top), so the picture is cleaner than line skipping but can still alias on
+fine horizontal detail.
 
 1. Canon: movie mode, **Movie rec size HFR: Enable** (119.88P; 100P needs Video system PAL). Manual focus: Canon's
    HFR recording has no AF.
-2. ML: Movie > **HFR raw (R)** ON (RAW video (R) and 4K tall/wide (R) OFF), Bit depth **10-bit**. HFR clips are
-   always lossless with the Direct source. No audio, no pre-record.
-3. Press **REC**: Canon records its clip; about 3 s later ML starts the raw clip (`M<day>-<hhmm>.MLV`, 120000/1001 or
-   100000/1000 fps in the file). Press REC again, or let Canon stop: both stop together. Wait for the screen to settle
-   (about 2 s) before the next REC, or Canon records alone.
-4. Convert on the PC as for any lossless clip (crx2mlv.py keeps the capture-info block that carries the 3x5
+2. ML: Movie > **HFR raw (R)** ON (RAW video (R) and 4K tall/wide (R) OFF), **Canon recording: Raw only**, Bit depth
+   **10-bit**. HFR clips are always lossless with the Direct source. No audio, no pre-record.
+3. For **3x3 1080p** or **3x3 full**: pick it right after power-on, **before the first HFR REC**, close the menu and
+   wait for "ready" on the HFR rows line (ML restarts Canon's HFR by itself, ~3 s). After any HFR REC Canon changes a
+   sensor timing value and the taller sets can't be applied until the next power-on (the menu line then says "not
+   applied: power off/on, pick first", and a clip recorded anyway is 786 rows; its end message says so). After one
+   clip with a taller set, it comes back by itself at the next power-on.
+4. Press **REC** to start and again to stop (`M<day>-<hhmm>.MLV`; the frame rate is in the file). With Canon MP4 +
+   raw, letting Canon stop also stops ML. Between clips ML waits ~3 s for the camera to settle.
+5. Convert on the PC as for any lossless clip (crx2mlv.py keeps the capture-info block that carries the 3x5
    subsampling; whether your MLV tool applies the vertical 5/3 stretch from it is untested).
 
 ![Movie > HFR raw (R) submenu (PC render of ML's menu code)](img/menu-hfr-sub.png)
 
 | Entry | Choices | Notes |
 |---|---|---|
-| HFR raw (R) | OFF / ON | ON: in Canon's HFR movie mode, REC starts Canon's clip **and** an ML lossless raw clip |
-| HFR rows | Canon 3 of 5, 3x3 top, 3x3 centred, 3x3 1080p ~89fps, 3x3 full ~78fps | 3x3 = square pixels (2304x786). 1080p (2304x1106, 89.2 fps) and full (2304x1290, 77.7 fps) read more rows at a lower rate, NTSC only; ML turns Canon's HFR off and on itself to switch, and after one REC the set comes back by itself at the next power-on |
+| HFR raw (R) | OFF / ON | ON: in Canon's HFR movie mode, REC records an ML lossless raw clip |
+| HFR rows | Canon 3 of 5, 3x3 top, 3x3 centred, 3x3 1080p ~89fps, 3x3 full ~78fps | 3x3 = square pixels (2304x786). 1080p (2304x1106, 89.18 fps) and full (2304x1290, 77.70 fps) read more rows at a lower rate, NTSC only, picked before the first HFR REC of a power-on (step 3); ML turns Canon's HFR off and on itself to switch |
 | Bit depth | 14 / 12 / 10-bit | same setting as RAW video (R) > Bit depth |
+| Canon recording | Canon MP4 + raw / Raw only | Raw only: no Canon clip, more card speed for raw, no 7:29 limit; works with every HFR rows setting |
 | HFR tall screen | Canon (stretched) / Square pixels | under **Advanced...**: REC screen and Canon MP4 for 1080p / full in square pixels (default), centred with black bars |
-| Canon MP4 (HFR) | Keep / Delete after REC | Delete removes Canon's 1280x720 MP4 after a clip whose MLV had no errors. Canon playback lists the deleted clip as unplayable until the next power-on |
+| Canon MP4 (HFR) | Keep / Delete after REC | Canon MP4 + raw only (greyed with Raw only). Delete removes Canon's 1280x720 MP4 after a clip whose MLV had no errors. Canon playback lists the deleted clip as unplayable until the next power-on |
 | Auto Canon HFR | OFF / ON | under **Advanced...**: ML switches Canon's HFR off and on itself for the taller sets (default ON; OFF = do it in Canon's menu) |
 | Data rate | (info) | lossless estimate at 100 / 119.88 fps and the card speed measured in the last clip |
 
-Camera results (one body, PNY X-Pro 90, scenes: a white wall and normal rooms; v5.33, the recorder code of v5.34):
+Camera results (one body, PNY X-Pro 90 128 GB, December 2026, v5.103-v5.105):
 
-| Canon HFR | Clip length | Frames kept | Lossless data | Card writes during the clip |
-|---|---|---|---|---|
-| 100 fps (PAL) | 10-11 s | 99.3-99.5 % (7 of 1074, 5 of 990 lost) | 1.9-2.6 bits/px, 41-56 MiB/s | 123-134 MiB/s |
-| 119.88 fps | 8 s | 95.8 % (942/983) | 1.9 bits/px, 50 MiB/s | 57 MiB/s |
-| 119.88 fps | 16 s | 89 % (1670/1873), mostly lost after ~4 s | 1.9 bits/px, 49 MiB/s | 48 MiB/s |
-| 119.88 fps | 9-13 s, bright white wall | 75-79 % | 3.0-3.1 bits/px, 76-80 MiB/s | 61-67 MiB/s |
+| Canon recording | HFR rows, rate | Depth | Clips | Frames kept | Card writes during the clip |
+|---|---|---|---|---|---|
+| Raw only | Canon 3 of 5, 119.88 | 10-bit | 5 clips, 60 s-2:21 | 99.8-99.9 % (e.g. 16909/16933 in 2:21) | 151-156 MiB/s |
+| Raw only | Canon 3 of 5, 119.88 | 12-bit | 4 clips, 6 s-64 s | 98.9-99.7 % (7591/7615 in 64 s) | 143-152 MiB/s |
+| Raw only | Canon 3 of 5, 100 (PAL) | 12-bit | 32 s, 63 s | 99.9 % (3194/3198, 6303/6310) | ~170 MiB/s |
+| Raw only | 3x3 top, 100 (PAL) | 12-bit | 20 s | 99.7 % (2050/2056) | 168 MiB/s |
+| Raw only | 3x3 top / centred, 119.88, detailed scene | 12-bit | 24 s each | 94 % (card limit: 6.1-6.4 bits/px needs ~160 MiB/s) | 155-160 MiB/s |
+| Raw only | 3x3 1080p, 89.18 | 12-bit / 10-bit | 7 s, 66 s / 30 s | 99.9 % (5911/5917; 2692/2695) | 176-180 MiB/s |
+| Raw only | 3x3 full, 77.70 | 12-bit / 10-bit | 31 s each | 99.9 % (2400/2403; 2386/2389) | 179-183 MiB/s |
+| Canon MP4 + raw | Canon 3 of 5, 119.88 | 12-bit | 12 s | 77 % (1100/1426) | 75 MiB/s |
+| Canon MP4 + raw | 3x3 top, 100 (PAL) | 12-bit | 7 s | 69 % (542/788) | 69 MiB/s |
 
-- A frame the recorder can't keep is a gap in the frame numbers (the clip says FRAMES LOST). The sampled frames of every
-  clip (4-8 per clip) decoded bit-exact; no tear check has been run on HFR clips. Lost frames come in runs of 13-27 frames about every 0.3 s once the memory buffer (about 3-4 s)
-  is used up.
-- **Noisy or bright scenes need more data** (a white wall took 3.1 bits/px, a normal room 1.9): use 100 fps or short
-  clips for those.
-- At 119.88 the card writes about 2.5x slower while recording than at 100 fps or after the clip ends (cause not
-  found); the card is not the limit at 100 fps.
-- The raw clip starts about 3 s after Canon's: the first seconds of Canon's clip have no raw.
+- Lost frames are gaps in the frame numbers (the clip's end message says how many). Raw only clips lost 3-24
+  frames each, starting within ~25 ms of the clip start. No clip had a repeated frame (checked: no two consecutive frames
+  identical in ~14,000 frames of 1080p / full).
+- **Detailed or noisy scenes need more data**: a flat wall is ~3.6 bits/px at 12-bit, a busy room 5.8-6.5. At 119.88
+  fps and 12-bit a busy scene reaches the card's ~160 MiB/s; use 10-bit (about 20 % less) for those.
+- With Canon MP4 + raw, Canon's clip roughly halves the card speed left for raw; use Raw only unless you need the MP4.
+- The first ~2.5-3 s after the REC press have no raw (with Canon MP4 + raw, the start of Canon's clip has no raw).
 
 ## Camera-tested modes
 Tested on one body, PNY X-Pro 90 (V90) and Lexar 1667x cards. "Clean" = all frames recorded, PC check found no torn
@@ -157,4 +178,4 @@ metadata copied), which MLV App, mlv_dump and other MLV tools open.
 - Pre-record clips have no audio.
 - FHD Full frame 10-bit 29.97p uncompressed is at the limit of most cards: use 23.98p or 1920x1080 for long clips.
 - ML can't see Canon's own (H.264) recording; with RAW video (R) or 4K tall/wide (R) ON, REC always records raw. With
-  HFR raw (R), REC goes to Canon and ML follows it.
+  HFR raw (R), REC records raw only (Canon recording: Raw only) or goes to Canon and ML follows it (Canon MP4 + raw).
