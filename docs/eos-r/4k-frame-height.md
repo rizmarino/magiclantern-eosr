@@ -72,6 +72,9 @@ pixels beyond each screen edge (e.g. "L/R +0 T/B +4" in Wide, "L/R +132 T/B +64"
 Audio and Pre-record in this submenu are the same settings as in RAW video (R). Fewer frames fit in memory for
 pre-record at these sizes (~0.5 s).
 
+**Readout** shows the sensor readout time of the chosen picture (e.g. Tall 38.2 ms, 14.44 us per row); it starts with
+`~` (an estimate) until that height is held. See [Readout](raw-video.md#readout-rolling-shutter).
+
 ## Notes per mode
 - **Wide** keeps Canon's 4K window start and adds all 216 extra columns on the right of the picture, because Canon's
   dual-pixel AF assumes that start (a centred window broke AF). So Wide's picture is not centred on the lens axis:

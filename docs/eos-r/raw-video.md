@@ -43,6 +43,7 @@ Turning one ON while another is ON is refused with a short message on the menu l
 | Audio meters | OFF / ON | L/R bars while recording |
 | Crop marker | OFF / ON | frame around the recorded area (needs Global Draw ON) |
 | Data rate | (info) | rate the current setting needs, and the card speed measured in the last clip |
+| Readout | (info) | sensor readout time of the recorded picture and the row time, read from live view (see [Readout](#readout-rolling-shutter)) |
 | Advanced... | | shows the entries marked "under Advanced..." above (an entry set to something other than its default is always shown) |
 
 ## High frame rate (100 / 119.88 fps)
@@ -91,6 +92,7 @@ fine horizontal detail.
 | Canon MP4 (HFR) | Keep / Delete after REC | Canon MP4 + raw only (greyed with Raw only). Delete removes Canon's 1280x720 MP4 after a clip whose MLV had no errors. Canon playback lists the deleted clip as unplayable until the next power-on |
 | Auto Canon HFR | OFF / ON | under **Advanced...**: ML switches Canon's HFR off and on itself for the taller sets (default ON; OFF = do it in Canon's menu) |
 | Data rate | (info) | lossless estimate at 100 / 119.88 fps and the card speed measured in the last clip |
+| Readout | (info) | readout time of the recorded rows during HFR REC (9.00 us per row) |
 
 Camera results (one body, PNY X-Pro 90 128 GB, December 2026, v5.103-v5.105):
 
@@ -113,6 +115,24 @@ Camera results (one body, PNY X-Pro 90 128 GB, December 2026, v5.103-v5.105):
   fps and 12-bit a busy scene reaches the card's ~160 MiB/s; use 10-bit (about 20 % less) for those.
 - With Canon MP4 + raw, Canon's clip roughly halves the card speed left for raw; use Raw only unless you need the MP4.
 - The first ~2.5-3 s after the REC press have no raw (with Canon MP4 + raw, the start of Canon's clip has no raw).
+
+## Readout (rolling shutter)
+The sensor reads the picture row by row, so in a pan vertical lines lean. The **Readout** line in each Movie submenu
+shows how long the recorded picture takes from top to bottom, and the time per row (it reads Canon's line time in movie
+live view; close the ML menu once in the mode you want). Each clip also logs the figure next to ML's own measurement
+in `ML/LOGS/RECTEST.TXT` (`readout:` line).
+
+| Mode | Time per row | Picture top to bottom |
+|---|---|---|
+| Canon 4K, ML 4K 3840x2160 / Full frame | 14.44 us | 31.2 / 31.3 ms |
+| 4K tall/wide: 16:9 / Open gate / Tall | 14.44 us | 33.4 / 37.0 / 38.2 ms |
+| 4K tall/wide: Wide / Wide 16:9 | 15.00 us | 32.5 / 36.5 ms |
+| FHD (3 sensor rows per row) | 12.10 us | 15.3 ms |
+| HFR 119.88 / 100 (786 rows) | 9.00 us | 6.9 ms |
+
+Measured on the camera (ML's survey of 225 clips and an independent flicker test agree with Canon's timing table
+within 1 ms). The lean depends on the time per sensor row, not on the picture height: the taller 4K modes take longer
+but lean like normal 4K (Wide ~4 % more); 4K 1:1 leans ~3.6x more than FHD for the same lens and pan.
 
 ## Camera-tested modes
 Tested on one body, PNY X-Pro 90 (V90) and Lexar 1667x cards. "Clean" = all frames recorded, PC check found no torn

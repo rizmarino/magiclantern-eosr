@@ -1278,6 +1278,7 @@ CONFIG_INT("t4.mode", t4_pmode, 0);       /* 0 OFF, 1 +200 (4256x2414, 16:9 in p
 static int t4_persist_run;              /* the running t4_task was started by the watcher */
 static int t4_pmode_run;
 int tall4k_open_gate(void) { return t4_holding && t4_pmode_run == 5; }   /* v5.70: rectest_r.c records the 3840x2560 crop */
+int tall4k_held_mode(void) { return t4_holding ? t4_pmode_run : 0; }     /* v5.107: rectest_r.c readout figure (mode held now) */
 static int t4_wlv_run;                  /* v5.06 */                /* the mode value the running switch was started for */
 /* v5.18: the recorded picture (MLV active area) of the running 4K frame height, for messages: same names as the menu */
 static const char *t4_picname(void)

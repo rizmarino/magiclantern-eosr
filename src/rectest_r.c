@@ -204,7 +204,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.106"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.107"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -935,6 +935,7 @@ extern int tall4k_active(void);          /* v4.75 tall4k_r.c: taller 4K frame he
 extern int tall4k_width(void);           /* v5.03 tall4k_r.c: held frame width (4256, or 4480 when Wide is held) */
 extern int tall4k_wfield(void);          /* v5.03: its 10-bit width field (3040 / 3200) */
 extern int tall4k_open_gate(void);       /* v5.70: 4K tall/wide Open gate 3:2 held (Tall frame, record 3840x2560) */
+extern int tall4k_held_mode(void);       /* v5.107: t4.mode value of the frame held now, 0 = none (readout figure) */
 static int rt_m1_4k(uint32_t w, uint32_t h) { return (w == 4256 || (w == 4480 && (h == 2214 || h == 2478))) && h >= 2214 && h <= 3098; }   /* v4.75: 4K incl. taller; v5.03 wide */
 
 static int rt_pack_apply(int bpp, int ml_order)
@@ -3404,6 +3405,17 @@ static void rt_task(void *unused)
     /* frame-end IRQ hook + survey */
     rt_hook();
     rt_survey();
+    {   /* v5.107 (card t_6215ae9b stage A, read-only): sensor readout of this clip, ROM model vs the survey. Row time =
+         * SensorDrive HD x 10 ns (one HD = 2 output rows in 20 ns units; ghidra notes readout-desk.md). The survey times
+         * the probe rows r_top..r_bot (1 ms samples, so ~1 ms quantised), scaled here to the crop and to MEM1. */
+        uint32_t hd = RR_HD(), span = r_bot > r_top ? r_bot - r_top : 0;
+        uint32_t s100 = span ? sv_readout * 100 / span : 0;   /* survey us per row x 100 */
+        rt_printf("readout: HD %d = %d.%02d us/row (mode %d slot %d); model: crop %d rows %d us, MEM1 %d rows %d us; "
+                  "survey: rows %d..%d in %d us = %d.%02d us/row -> crop %d us, MEM1 %d us\n",
+                  hd, hd / 100, hd % 100, RR_SMODE(), RR_SLOT(), c_ch, (int)((uint64_t)c_ch * hd / 100),
+                  m1_h, (int)((uint64_t)m1_h * hd / 100), r_top, r_bot, sv_readout, s100 / 100, s100 % 100,
+                  (int)((uint64_t)c_ch * s100 / 100), (int)((uint64_t)m1_h * s100 / 100));
+    }
     rt_flush();
     /* IRQ sync needs: one IRQ per frame, a new bottom row each time, and (if the
      * HPTimer samples exist) the frame already complete when the IRQ comes */
@@ -4785,6 +4797,58 @@ static void rr_mark_draw(int color, int x, int y, int w, int h)
 }
 
 extern void tall4k_guide_tick(void);
+
+/* ---- v5.107 Readout line (card t_6215ae9b stage A, read-only: RAM reads only, nothing written) ----
+ * Sensor readout of the recorded picture, top to bottom (rolling shutter). Row time = SensorDrive HD x 10 ns (one HD =
+ * 2 output rows in 20 ns units, ROM table 0xE1C75CE0): 4K 1444 = 14.44 us/row, Wide 1500 (ML's line), FHD / photo LV
+ * 1210, HFR REC 900. ROM model = ML's survey in 225 clips = a1ex's flicker test, within 1 ms (readout-desk.md): Canon
+ * 4K 31.2 ms, Tall 38.2, FHD 15.3. HD and MEM1 rows are sampled in movie LiveView with the ML menu closed (Canon may
+ * change live state while the menu is open), so the menus show the last LiveView value. */
+static uint32_t rd_hd, rd_m1h;          /* last sample: SensorDrive HD, MEM1 rows (0 = no sample yet) */
+static int rd_t4;                       /* 4K tall/wide mode held at that sample (tall4k_held_mode), 0 = none */
+static void rr_readout_sample(void)
+{
+    uint32_t hd = RR_HD(), w = MEM(RT_PATH + 0x10), h = MEM(RT_PATH + 0x14);
+    if (hd < 500 || hd > 4000 || h < 64 || h > 4000 || w == 3520) return;   /* 3520: Canon's magnify (not recordable) */
+    rd_hd = hd; rd_m1h = h; rd_t4 = tall4k_held_mode();
+}
+static void rr_readout_show(struct menu_display_info *info, uint32_t rows, uint32_t hd, int est)
+{
+    uint32_t r = (uint32_t)(((uint64_t)rows * hd + 5000) / 10000);   /* rows x HD x 10 ns, in 0.1 ms */
+    MENU_SET_VALUE("%s%d.%d ms", est ? "~" : "", r / 10, r % 10);
+    MENU_SET_RINFO("%d.%02d us/row", hd / 100, hd % 100);
+}
+static MENU_UPDATE_FUNC(rr_readout_raw_update)
+{
+    if (!rd_hd || rd_t4)
+    {
+        MENU_SET_VALUE("not read yet");
+        MENU_SET_WARNING(MENU_WARN_INFO, "Read in movie LiveView: close the ML menu there once.");
+        return;
+    }
+    int sel = rt_crop_sel;
+    if (sel < 0 || sel >= COUNT(rt_crop_wh)) sel = 0;
+    uint32_t obt = rd_m1h >= 2214 ? 46 : rd_m1h == 1290 ? RT_OB_TOP : 0;   /* 4K / FHD top OB rows (as the recorder) */
+    uint32_t act = rd_m1h - obt;
+    uint32_t rows = sel == RT_CROP_FULL ? act : MIN((uint32_t)rt_crop_wh[sel][1], act);
+    rr_readout_show(info, rows, rd_hd, 0);
+}
+static MENU_UPDATE_FUNC(rr_readout_hfr_update)
+{
+    uint32_t rows = RR_HFR_ROWS();
+    rr_readout_show(info, rows > RR_OB_TOP_HFR ? rows - RR_OB_TOP_HFR : rows, 900, 0);   /* HFR REC line, ROM 0xE1C75CE0 */
+    MENU_SET_WARNING(MENU_WARN_INFO, "During HFR REC. HFR standby reads on FHD's slower line.");
+}
+static const uint16_t rr_t4_rows[6] = { 0, 2312, 2648, 2168, 2430, 2560 };   /* recorded picture rows per t4.mode */
+static MENU_UPDATE_FUNC(rr_readout_t4_update)
+{
+    int m = t4_pmode;
+    if (m < 1 || m > 5) { MENU_SET_VALUE("OFF"); return; }
+    int live = rd_hd && rd_t4 == m;
+    uint32_t hd = live ? rd_hd : (m == 3 || m == 4) ? 1500 : 1444;   /* model: Wide runs ML's 30.0 us line */
+    rr_readout_show(info, rr_t4_rows[m], hd, !live);
+    if (!live) MENU_SET_WARNING(MENU_WARN_INFO, "~ = estimate until this height is held (menu closed).");
+}
 static void rr_mark_task(void *unused)
 {
     int drawn = 0, dx = 0, dy = 0, dw = 0, dh = 0, tick = 0;
@@ -4793,6 +4857,7 @@ static void rr_mark_task(void *unused)
         msleep(250);
         tick++;
         tall4k_guide_tick();            /* v5.09: frame guide of the taller / wide heights (no task of its own) */
+        if (lv && lv_movie_select == LVMS_ENABLE_MOVIE && !gui_menu_shown()) rr_readout_sample();   /* v5.107 */
         int want = rr_mark && rr_on && lv && lv_movie_select == LVMS_ENABLE_MOVIE && get_global_draw()
                    && !gui_menu_shown() && DISPLAY_IS_ON;
         int x = 0, y = 0, w = 0, h = 0;
@@ -4911,6 +4976,12 @@ static struct menu_entry rr_menu[] = {
                 .help    = "Needed at 23.98p / 29.97p. Card: write speed measured during the last clip.",
                 .help2   = "Hardware-tested: 2560x1440 10-bit 23.98p, 2560x1080 10-bit 29.97p (40 s each).",
             },
+            {
+                .name    = "Readout",           /* v5.107, read-only */
+                .update  = rr_readout_raw_update,
+                .help    = "Sensor read time of the recorded picture, top to bottom.",
+                .help2   = "Rolling shutter: pans lean in step with the us/row figure.",
+            },
             MENU_ADVANCED_TOGGLE,               /* v5.60: copy-out / source under Advanced... */
             MENU_EOL,
         },
@@ -5001,6 +5072,12 @@ static struct menu_entry rr_menu[] = {
                 .update  = rr_hfr_rate_update,   /* v5.67 */
                 .help    = "Lossless estimate at 100 / 119.88 fps (scene dependent). Card: speed measured in the last clip.",
             },
+            {
+                .name    = "Readout",           /* v5.107, read-only */
+                .update  = rr_readout_hfr_update,
+                .help    = "Sensor read time of the recorded picture, top to bottom.",
+                .help2   = "Rolling shutter: pans lean in step with the us/row figure.",
+            },
             MENU_ADVANCED_TOGGLE,               /* tall screen + Auto Canon HFR under Advanced... */
             MENU_EOL,
         },
@@ -5046,6 +5123,12 @@ static struct menu_entry rr_menu[] = {
                 .choices = CHOICES("OFF", "0.5 s", "1 s", "2 s"),
                 .help    = "Same setting as RAW video (R) > Pre-record. Fewer frames fit at these sizes (~0.5 s).",
                 .help2   = "REC a 3rd time stops. Trash (ML menu) cancels while PRE-REC. No audio in these clips.",
+            },
+            {
+                .name    = "Readout",           /* v5.107, read-only */
+                .update  = rr_readout_t4_update,
+                .help    = "Sensor read time of the recorded picture, top to bottom.",
+                .help2   = "Taller takes longer but leans like normal 4K (Wide 4 % more).",
             },
 #ifdef RT_RESEARCH  /* v5.68 research A/B (tall4k_r.c doesn't see R_TESTS, so it lives here) */
             {
