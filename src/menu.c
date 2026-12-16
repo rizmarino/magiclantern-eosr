@@ -50,6 +50,13 @@
 static int mui_active(void);
 static int mui_last_frame;
 static void mui_menu_init(void);
+/* v5.113 Touch style: touch input acts through these (defined further down) */
+struct menu;
+static void menu_move(struct menu * menu, int direction);
+static void menu_entry_move(struct menu * menu, int direction);
+static void menu_entry_select(struct menu * menu, int mode);
+static void menu_redraw_full();
+static int mui_touch_event(struct event * ev);
 #endif
 
 #ifdef FEATURE_VRAM_RGBA
@@ -4092,6 +4099,7 @@ void menus_display(
         give_semaphore( menu_sem );
         return;
     }
+    mui_hm.valid = 0;   /* v5.113: Classic draws this frame, so there are no Touch tap targets */
 #endif
 
     // how many tabs should we display? we should know in order to adjust the spacing between them
@@ -5211,6 +5219,13 @@ int handle_ml_menu_touch(struct event * event)
 int
 handle_ml_menu_keys(struct event * event) 
 {
+#ifdef MENU_SIDEBAR_UI
+    /* v5.113: touch events (taken while the ML menu is open; taps act in the Touch style) */
+    int touch = mui_touch_event(event);
+    if (touch >= 0)
+        return touch;
+#endif
+
     if (menu_shown || arrow_keys_shortcuts_active())
         handle_ml_menu_keyrepeat(event);
 

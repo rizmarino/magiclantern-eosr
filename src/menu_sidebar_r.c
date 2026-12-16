@@ -1,27 +1,43 @@
-/* menu_sidebar_r.c - "Sidebar" ML menu style for the EOS R (riz fork, v5.61, kanban t_38ba6126)
+/* menu_sidebar_r.c - "Sidebar" and "Touch" ML menu styles for the EOS R (riz fork; Sidebar v5.61, kanban t_38ba6126;
+ * Touch v5.113, kanban t_5ca034e0)
  *
  * NOT a separate object: #included by menu.c (it uses menu.c's static helpers). Only drawing changes: the menu
  * tree, entry names, keys and settings are the same as the Classic style (Prefs > Menu style switches between them).
  *
- * Layout (720x480 ML layer):
+ * Sidebar layout (720x480 ML layer):
  *   - left: named tabs, one per line, the current tab filled with the accent colour;
  *   - right: header (TAB or TAB > SUBMENU, n/count), then the entries, two lines each (name, value under it),
  *     an on/off switch for ON/OFF entries and a ">" for entries with a submenu;
  *   - bottom, full width: help line, then the warning (or the second help line);
  *   - SET on a multiple-choice entry: a choice panel with radio marks on the right.
- * Colours: 16 palette slots (MUI_COLOR_FIRST.. in bmp.h) that only this style draws with; Prefs > Menu colours picks
+ * Touch layout (same parts, sized for a fingertip; 0.0925 mm per pixel on the 3.15" panel):
+ *   - header bar: Close / Back / Done button (= MENU), title, n/count, INFO button;
+ *   - 6 tabs of 61 px (5.6 mm) in the left column, the rest scroll; 5 rows of 73 px (6.8 mm);
+ *   - 64x34 switches (tap area 86x73), a separate ">" strip for submenus, choice panel rows of 64 px,
+ *     big - / + buttons while a number is edited in place.
+ *   Taps (Prefs > Touch in menu): tab = go there, row = select + SET, switch = SET, ">" = submenu (PLAY),
+ *   choice = pick it and close, outside the panel = close, drag = scroll (tabs, rows, choices).
+ * While the ML menu is open (any style) touches never reach Canon (touch AF / touch shutter behind the menu); a
+ * touch that started with the menu closed stays Canon's until the finger lifts, so Canon's own down/up pairs stay
+ * whole. Debug > Touch log writes every touch event (raw words around the event's data) to ML/LOGS/TOUCH.TXT.
+ * Touch position: x = s16 at rec+0x10, y = s16 at rec+0x12 with rec = *(event->obj + 4), from the decompiled
+ * RealTouchPos filter (FUN_e03d0590) and gui_massive_event_loop case 0xA4 (ghidra/notes/touch); NOT camera-confirmed
+ * (the Touch log shows the real layout).
+ * Colours: 16 palette slots (MUI_COLOR_FIRST.. in bmp.h) that only these styles draw with; Prefs > Menu colours picks
  * one of the schemes below (Teal = the Quick tiles mock-up colours, riz's pick on t_f6c31c52; default Amber since v5.62,
  * his pick on the camera). Display > Color scheme does not apply to these slots (bmp.c r_build_lut, v5.62).
  * Falls back to the Classic drawing for customize mode, LV transparent mode, junkie mode and for entries that draw
  * their own full page (Debug > Show tasks, free memory map).
- * Crash guard: ML/SETTINGS/MENUUI.PND exists only while the first Sidebar frame of a power-on is drawn; if it is still
- * there at the next power-on, that frame never finished, so the menu goes back to Classic and says so.
+ * Crash guard: ML/SETTINGS/MENUUI.PND exists only while the first Sidebar/Touch frame of a power-on is drawn; if it is
+ * still there at the next power-on, that frame never finished, so the menu goes back to Classic and says so.
  *
  * LLM-written (Claude, via Hermes) and far over upstream's ~15-line LLM_POLICY limit: fork only.
  */
 
-static CONFIG_INT("menu.style", menu_style, 1);     /* 0 = Classic, 1 = Sidebar */
+static CONFIG_INT("menu.style", menu_style, 1);     /* 0 = Classic, 1 = Sidebar, 2 = Touch (v5.113) */
 static CONFIG_INT("menu.colors", menu_colors, 1);   /* index into mui_schemes; v5.62: default Amber (riz's pick) */
+static CONFIG_INT("menu.touch", menu_touch, 1);     /* v5.113: taps act in the Touch style */
+static int mui_touch_log = 0;                       /* v5.113: Debug > Touch log (OFF at every power-on) */
 
 /* palette slots (index = MUI_COLOR_FIRST + slot) */
 #define MUI_BG          (MUI_COLOR_FIRST + 0)   /* list background */
@@ -51,25 +67,68 @@ static const uint32_t mui_schemes[MUI_NSCHEMES][MUI_NCOLORS] = {
     { 0x000000, 0x000000, 0xffffff, 0xffffff, 0xd0d0d0, 0xffff00, 0x000000, 0x000000, 0x404040, 0x000000, 0xff9900, 0x606060, 0xffffff, 0x000000, 0x909090, 0xffffff }, /* High contrast */
 };
 
-#define MUI_SB_W        168     /* sidebar width */
+/* layout: Sidebar values, or Touch values when Menu style = Touch */
+#define MUI_T           (menu_style == 2)
+#define MUI_SB_W        (MUI_T ? 170 : 168) /* sidebar width */
 #define MUI_LIST_X      (MUI_SB_W + 16)
-#define MUI_LIST_R      704     /* right edge of the row text area */
-#define MUI_HDR_H       38
-#define MUI_ROW_H       54      /* name (28 px font) + value (23 px font) */
-#define MUI_ROWS        7
-#define MUI_FOOT_Y      422     /* full-width help area below this line */
-#define MUI_SW_W        44      /* on/off switch */
-#define MUI_SW_H        24
+#define MUI_LIST_R      (MUI_T ? 650 : 704) /* right edge of the row text area (Touch: of the switch) */
+#define MUI_HDR_H       (MUI_T ? 58 : 38)
+#define MUI_ROW_H       (MUI_T ? 73 : 54)   /* name (28 px font) + value (23 px font) */
+#define MUI_ROWS        (MUI_T ? 5 : 7)
+#define MUI_FOOT_Y      (MUI_T ? 424 : 422) /* full-width help area below this line */
+#define MUI_SW_W        (MUI_T ? 64 : 44)   /* on/off switch */
+#define MUI_SW_H        (MUI_T ? 34 : 24)
+/* Touch only */
+#define MUI_TAB_H       61                  /* tab height, 6 tabs shown */
+#define MUI_SUB_X       662                 /* ">" strip: MUI_SUB_X .. 719 */
+#define MUI_SW_HIT_X    576                 /* switch tap area: MUI_SW_HIT_X .. MUI_SUB_X */
+#define MUI_BACK_X      6
+#define MUI_BACK_W      146
+#define MUI_INFO_X      614
+#define MUI_INFO_W      98
+#define MUI_BTN_Y       6
+#define MUI_BTN_H       46
+#define MUI_OPT_H       64                  /* choice panel row */
+#define MUI_OPTS        5                   /* choice panel rows shown */
 
 #define MUI_PND "ML/SETTINGS/MENUUI.PND"
+
+static void mui_round(int x, int y, int w, int h, int around);
 
 static int mui_prev_colors = -1;
 static int mui_boot_state = 0;      /* 0 = PND not checked yet, 1 = first frame running, 2 = done */
 /* mui_last_frame (declared at the top of menu.c): 1 if the last menus_display() frame was drawn by this style */
 
+/* ---- tap targets of the last Touch frame (written by the menu task while drawing, read by the GUI task) ---- */
+struct mui_rect { int x, y, w, h; };
+struct mui_hitmap
+{
+    int valid;                      /* last frame drawn in the Touch style */
+    int edit;                       /* edit_mode when drawn */
+    int ntabs, tab_h;
+    struct menu * tab_m[8];
+    int tab_y[8];
+    int nrows;
+    struct menu_entry * row_e[5];
+    int row_y[5];
+    int row_flags[5];               /* 1 = switch, 2 = submenu strip */
+    int panel;                      /* choice panel open */
+    struct mui_rect pan;
+    int nopt;
+    int opt_v[MUI_OPTS];
+    int opt_y[MUI_OPTS];
+    int pm;                         /* - / + buttons shown */
+    struct mui_rect minus, plus;
+};
+static struct mui_hitmap mui_hm, mui_hm_next;
+
+enum { MH_NONE, MH_BACK, MH_INFO, MH_TAB, MH_ROW, MH_SWITCH, MH_SUB, MH_CHOICE, MH_PANEL, MH_OUTSIDE, MH_MINUS,
+       MH_PLUS, MH_LIST };
+struct mui_hit { int kind; int v; void * p; };
+
 static int mui_active(void)
 {
-    return menu_style == 1 && !customize_mode && !menu_lv_transparent_mode && !junkie_mode;
+    return menu_style >= 1 && !customize_mode && !menu_lv_transparent_mode && !junkie_mode;
 }
 
 /* copy str into buf, clipped to maxw pixels (".." at the end if cut) */
@@ -100,13 +159,30 @@ static void mui_switch(int x, int y, int on)
     fill_circle(on ? x + MUI_SW_W - r : x + r, y + r, r - 4, on ? MUI_ACC_TEXT : MUI_KNOB_OFF);
 }
 
+/* ">" (dir 1) or "<" (dir -1): half = half height = width, t = thickness */
+static void mui_chev(int x, int y, int half, int t, int dir, int color)
+{
+    for (int i = 0; i < t; i++)
+    {
+        int xa = dir > 0 ? x + i : x + half + i;
+        int xb = dir > 0 ? x + half + i : x + i;
+        draw_line(xa, y, xb, y + half, color);
+        draw_line(xb, y + half, xa, y + 2 * half, color);
+    }
+}
+
 static void mui_chevron(int x, int y, int color)
 {
-    /* ">" 7 px wide, 14 px tall, 2 px thick */
-    for (int t = 0; t < 2; t++)
+    mui_chev(x, y, 7, 2, 1, color);     /* ">" 7 px wide, 14 px tall, 2 px thick */
+}
+
+/* small filled triangle, 11 px wide, 6 px tall, pointing up (dir -1) or down (dir 1) */
+static void mui_tri(int x, int y, int dir, int color)
+{
+    for (int i = 0; i < 6; i++)
     {
-        draw_line(x + t, y, x + 7 + t, y + 7, color);
-        draw_line(x + 7 + t, y + 7, x + t, y + 14, color);
+        int half = dir > 0 ? 5 - i : i;
+        bmp_fill(color, x + 5 - half, y + i, 2 * half + 1, 1);
     }
 }
 
@@ -148,6 +224,12 @@ static int mui_entry_info(struct menu * menu, struct menu_entry * entry, struct 
     return info->custom_drawing;
 }
 
+/* the tabs the tab column lists (same filter as menu_move: no submenus, no empty menus) */
+static int mui_tab_listed(struct menu * m)
+{
+    return !IS_SUBMENU(m) && (menu_has_visible_items(m) || m->selected);
+}
+
 static void mui_draw_tabs(struct menu * root, int in_submenu)
 {
     bmp_fill(MUI_SIDE, 0, 0, MUI_SB_W, MUI_FOOT_Y);
@@ -155,8 +237,7 @@ static void mui_draw_tabs(struct menu * root, int in_submenu)
     int n = 0, sel = 0;
     for (struct menu * m = root; m; m = m->next)
     {
-        if (IS_SUBMENU(m)) continue;
-        if (!menu_has_visible_items(m) && !m->selected) continue;
+        if (!mui_tab_listed(m)) continue;
         if (m->selected) sel = n;
         n++;
     }
@@ -175,8 +256,7 @@ static void mui_draw_tabs(struct menu * root, int in_submenu)
     int i = 0;
     for (struct menu * m = root; m; m = m->next)
     {
-        if (IS_SUBMENU(m)) continue;
-        if (!menu_has_visible_items(m) && !m->selected) continue;
+        if (!mui_tab_listed(m)) continue;
         if (i >= first && i < first + shown)
         {
             int bg = MUI_SIDE, fg = MUI_MUTED;
@@ -196,26 +276,115 @@ static void mui_draw_tabs(struct menu * root, int in_submenu)
     }
 }
 
-/* choice panel (edit mode on an entry with a short list of choices) */
-static void mui_draw_choices(struct menu_entry * entry, int row_y)
+/* Touch: tab column below the header, 6 tabs of 61 px, a window around the current tab if there are more */
+static void mui_draw_tabs_touch(struct menu * root, int in_submenu, struct mui_hitmap * hm)
 {
+    int top = MUI_HDR_H, bot = MUI_FOOT_Y, th = MUI_TAB_H;
+    bmp_fill(MUI_SIDE, 0, top, MUI_SB_W, bot - top);
+    hm->tab_h = th;
+
+    int n = 0, sel = 0;
+    for (struct menu * m = root; m; m = m->next)
+    {
+        if (!mui_tab_listed(m)) continue;
+        if (m->selected) sel = n;
+        n++;
+    }
+    if (!n) return;
+
+    int shown = MIN(n, (bot - top) / th);
+    shown = MIN(shown, COUNT(hm->tab_m));
+    int first = n > shown ? COERCE(sel - (shown - 1) / 2, 0, n - shown) : 0;
+    int name_h = fontspec_font(FONT_MED_LARGE)->height;
+
+    int i = 0, y = top;
+    for (struct menu * m = root; m; m = m->next)
+    {
+        if (!mui_tab_listed(m)) continue;
+        if (i >= first && i < first + shown)
+        {
+            int bg = MUI_SIDE, fg = MUI_MUTED;
+            if (m->selected)
+            {
+                bg = in_submenu ? MUI_SEL : MUI_ACCENT;
+                fg = in_submenu ? MUI_SEL_TEXT : MUI_ACC_TEXT;
+                bmp_fill(bg, 0, y, MUI_SB_W, th);
+            }
+            else if (i < first + shown - 1)
+            {
+                draw_line(12, y + th - 1, MUI_SB_W - 12, y + th - 1, MUI_LINE);
+            }
+            char buf[40];
+            int fnt = FONT(FONT_MED_LARGE, fg, bg);
+            mui_clip(buf, sizeof(buf), fnt, m->name, MUI_SB_W - 44);
+            bmp_printf(fnt, 16, y + (th - name_h) / 2, "%s", buf);
+
+            hm->tab_m[hm->ntabs] = m;
+            hm->tab_y[hm->ntabs] = y;
+            hm->ntabs++;
+            y += th;
+        }
+        i++;
+    }
+
+    /* more tabs above / below: drag the column */
+    if (first > 0)
+        mui_tri(MUI_SB_W - 20, top + 5, -1, first == sel ? MUI_ACC_TEXT : MUI_MUTED);
+    if (first + shown < n)
+        mui_tri(MUI_SB_W - 20, top + shown * th - 11, 1, first + shown - 1 == sel ? MUI_ACC_TEXT : MUI_MUTED);
+}
+
+/* Touch: header button with a "<" (back) or a centred label */
+static void mui_button(int x, int y, int w, int h, const char * label, int back)
+{
+    bmp_fill(MUI_LINE, x, y, w, h);
+    bmp_fill(MUI_SIDE, x + 2, y + 2, w - 4, h - 4);
+    mui_round(x, y, w, h, MUI_BG);
+    int fnt = FONT(FONT_MED_LARGE, MUI_TEXT, MUI_SIDE);
+    int th = fontspec_font(FONT_MED_LARGE)->height;
+    if (back)
+    {
+        mui_chev(x + 14, y + (h - 20) / 2, 10, 3, -1, MUI_TEXT);
+        bmp_printf(fnt, x + 38, y + (h - th) / 2, "%s", label);
+    }
+    else
+    {
+        fnt = FONT(FONT_MED, MUI_TEXT, MUI_SIDE);
+        bmp_printf(fnt, x + (w - bmp_string_width(fnt, label)) / 2, y + (h - (int)font_med.height) / 2, "%s", label);
+    }
+}
+
+/* choice panel (edit mode on an entry with a short list of choices) */
+static void mui_draw_choices(struct menu_entry * entry, int row_y, struct mui_hitmap * hm)
+{
+    int T = MUI_T;
     int lo = entry->min;
     int hi = entry->max;
     int sel = SELECTED_INDEX(entry) + lo;
 
-    if (hi - lo > 9)    /* at most 10 choices on screen, as Classic's pickbox */
+    if (T)
+    {
+        if (hi - lo > MUI_OPTS - 1)     /* Touch: 5 choices, the current one in the middle when it can be */
+        {
+            lo = COERCE(sel - MUI_OPTS / 2, lo, hi - (MUI_OPTS - 1));
+            hi = lo + MUI_OPTS - 1;
+        }
+    }
+    else if (hi - lo > 9)    /* at most 10 choices on screen, as Classic's pickbox */
     {
         lo = MAX(lo, sel - (sel < hi ? 8 : 9));
         hi = MIN(hi, lo + 9);
     }
 
-    int fnt_w = FONT(FONT_MED, MUI_TEXT, MUI_PANEL);
-    int w = 220;
+    int ofont = T ? FONT_MED_LARGE : FONT_MED;
+    int ofh = fontspec_font(ofont)->height;
+    int fnt_w = FONT(ofont, MUI_TEXT, MUI_PANEL);
+    int w = T ? 300 : 220;
     for (int i = lo; i <= hi; i++)
-        w = MAX(w, bmp_string_width(fnt_w, pickbox_string(entry, i)) + 64);
-    w = MIN(w, 400);
+        w = MAX(w, bmp_string_width(fnt_w, pickbox_string(entry, i)) + (T ? 80 : 64));
+    w = MIN(w, T ? 470 : 400);
 
-    int oh = 34;
+    int oh = T ? MUI_OPT_H : 34;
     int h = 34 + oh * (hi - lo + 1) + 6;
     int x = 712 - w;
     int y = COERCE(row_y, MUI_HDR_H, MUI_FOOT_Y - 4 - h);
@@ -226,9 +395,18 @@ static void mui_draw_choices(struct menu_entry * entry, int row_y)
 
     char buf[MENU_MAX_NAME_LEN + 4];
     int fnt_t = FONT(FONT_MED, MUI_MUTED, MUI_PANEL);
-    mui_clip(buf, sizeof(buf), fnt_t, entry->name, w - 32);
-    mui_upper(buf);
+    mui_clip(buf, sizeof(buf), fnt_t, entry->name, w - (T ? 72 : 32));
+    if (!T) mui_upper(buf);
     bmp_printf(fnt_t, x + 16, y + 6, "%s", buf);
+
+    if (T)
+    {
+        hm->panel = 1;
+        hm->pan = (struct mui_rect) { x, y, w + 1, h + 1 };
+        hm->nopt = 0;
+        if (lo > entry->min) mui_tri(x + w - 46, y + 14, -1, MUI_MUTED);
+        if (hi < entry->max) mui_tri(x + w - 26, y + 14, 1, MUI_MUTED);
+    }
 
     for (int i = lo; i <= hi; i++)
     {
@@ -239,15 +417,23 @@ static void mui_draw_choices(struct menu_entry * entry, int row_y)
             bg = MUI_SEL; fg = MUI_SEL_TEXT; ring = MUI_SEL_VALUE;
             bmp_fill(bg, x + 2, oy, w - 4, oh);
         }
-        int cx = x + 24, cy = oy + oh / 2;
-        draw_circle(cx, cy, 8, ring);
-        draw_circle(cx, cy, 7, ring);
+        int r = T ? 11 : 8;
+        int cx = x + (T ? 28 : 24), cy = oy + oh / 2;
+        draw_circle(cx, cy, r, ring);
+        draw_circle(cx, cy, r - 1, ring);
         if (i == sel)
-            fill_circle(cx, cy, 4, ring);
+            fill_circle(cx, cy, T ? 6 : 4, ring);
 
-        int fnt = FONT(FONT_MED, fg, bg);
-        mui_clip(buf, sizeof(buf), fnt, pickbox_string(entry, i), w - 64);
-        bmp_printf(fnt, x + 44, oy + (oh - (int)font_med.height) / 2, "%s", buf);
+        int fnt = FONT(ofont, fg, bg);
+        mui_clip(buf, sizeof(buf), fnt, pickbox_string(entry, i), w - (T ? 72 : 64));
+        bmp_printf(fnt, x + (T ? 54 : 44), oy + (oh - ofh) / 2, "%s", buf);
+
+        if (T && hm->nopt < MUI_OPTS)
+        {
+            hm->opt_v[hm->nopt] = i;
+            hm->opt_y[hm->nopt] = oy;
+            hm->nopt++;
+        }
     }
 }
 
@@ -272,24 +458,55 @@ static void mui_round(int x, int y, int w, int h, int around)
     }
 }
 
-/* one entry: name, value under it (or name centred if there's no value), switch / submenu mark on the right */
-static void mui_draw_row(struct menu_entry * entry, struct menu_display_info * info, int y)
+/* Touch: - / + button while a number is edited in place */
+static void mui_pm_button(int x, int y, int w, int h, int plus)
 {
+    bmp_fill(MUI_ACCENT, x, y, w, h);
+    mui_round(x, y, w, h, MUI_SEL);
+    int cx = x + w / 2, cy = y + h / 2;
+    bmp_fill(MUI_ACC_TEXT, cx - 11, cy - 2, 22, 4);
+    if (plus)
+        bmp_fill(MUI_ACC_TEXT, cx - 2, cy - 11, 4, 22);
+}
+
+/* one entry: name, value under it (or name centred if there's no value), switch / submenu mark on the right;
+ * returns 1 if it drew a switch, + 2 if it has a submenu */
+static int mui_draw_row(struct menu_entry * entry, struct menu_display_info * info, int y, struct mui_hitmap * hm)
+{
+    int T = MUI_T;
     int sel = entry->selected;
     int bad = info->warning_level == MENU_WARN_NOT_WORKING;
     int row_bg = sel ? MUI_SEL : MUI_BG;
+    int row_r = T ? 712 : 708;
+    int flags = 0;
 
     if (sel)
     {
-        bmp_fill(MUI_SEL, MUI_SB_W + 6, y + 1, 708 - MUI_SB_W - 6, MUI_ROW_H - 2);
-        mui_round(MUI_SB_W + 6, y + 1, 708 - MUI_SB_W - 6, MUI_ROW_H - 2, MUI_BG);
+        bmp_fill(MUI_SEL, MUI_SB_W + 6, y + 1, row_r - MUI_SB_W - 6, MUI_ROW_H - 2);
+        mui_round(MUI_SB_W + 6, y + 1, row_r - MUI_SB_W - 6, MUI_ROW_H - 2, MUI_BG);
+    }
+    else if (T)
+    {
+        draw_line(MUI_LIST_X, y + MUI_ROW_H - 1, row_r, y + MUI_ROW_H - 1, MUI_LINE);
     }
 
     /* right side: submenu mark (its column is kept for every row, so the switches line up), on/off switch */
-    int x_right = MUI_LIST_R - 22;
+    int x_right = T ? MUI_LIST_R : MUI_LIST_R - 22;
     int has_sub = entry->children || entry->icon_type == IT_SUBMENU;
     if (has_sub)
-        mui_chevron(MUI_LIST_R - 12, y + (MUI_ROW_H - 14) / 2, sel ? MUI_SEL_MUTED : MUI_MUTED);
+    {
+        int c = sel ? MUI_SEL_MUTED : MUI_MUTED;
+        if (T)
+        {
+            draw_line(MUI_SUB_X, y + 16, MUI_SUB_X, y + MUI_ROW_H - 17, sel ? MUI_SEL_MUTED : MUI_LINE);
+            mui_chev(MUI_SUB_X + 22, y + (MUI_ROW_H - 20) / 2, 10, 3, 1, c);
+        }
+        else
+        {
+            mui_chevron(MUI_LIST_R - 12, y + (MUI_ROW_H - 14) / 2, c);
+        }
+        flags |= 2;
+    }
 
     int offish = mui_offish(entry);
     int is_switch = IS_BOOL(entry) && offish && entry->icon_type != IT_DICE && entry->icon_type != IT_ACTION;
@@ -297,6 +514,20 @@ static void mui_draw_row(struct menu_entry * entry, struct menu_display_info * i
     {
         mui_switch(x_right - MUI_SW_W, y + (MUI_ROW_H - MUI_SW_H) / 2, info->enabled && !bad);
         x_right -= MUI_SW_W + 12;
+        flags |= 1;
+    }
+
+    int editing = sel && edit_mode;
+    if (T && editing && !CAN_HAVE_PICKBOX(entry))
+    {
+        /* Touch: number edited in place, - and + buttons */
+        int bw = 62, bh = MUI_ROW_H - 20;
+        hm->pm = 1;
+        hm->minus = (struct mui_rect) { x_right - 2 * bw - 10, y + 10, bw, bh };
+        hm->plus  = (struct mui_rect) { x_right - bw, y + 10, bw, bh };
+        mui_pm_button(hm->minus.x, hm->minus.y, bw, bh, 0);
+        mui_pm_button(hm->plus.x, hm->plus.y, bw, bh, 1);
+        x_right -= 2 * bw + 22;
     }
 
     /* values in the accent colour, except "off" values (muted) */
@@ -316,18 +547,17 @@ static void mui_draw_row(struct menu_entry * entry, struct menu_display_info * i
     if (info->rinfo[0])
         STR_APPEND(val, "%s%s", val[0] ? "  " : "", info->rinfo);
 
-    int editing = sel && edit_mode;
     int two_lines = val[0] || editing;
     int name_h = fontspec_font(FONT_MED_LARGE)->height;
-    int y_name = two_lines ? y + 2 : y + (MUI_ROW_H - name_h) / 2;
+    int y_name = two_lines ? y + (T ? 8 : 2) : y + (MUI_ROW_H - name_h) / 2;
 
     mui_clip(buf, sizeof(buf), fnt_n, info->name, maxw);
     bmp_printf(fnt_n, MUI_LIST_X, y_name, "%s", buf);
 
     if (!two_lines)
-        return;
+        return flags;
 
-    int y_val = y + 2 + name_h;
+    int y_val = y_name + name_h;
     if (editing && !CAN_HAVE_PICKBOX(entry))
     {
         /* editing in place: value on an accent pill, caret underlined */
@@ -361,23 +591,26 @@ static void mui_draw_row(struct menu_entry * entry, struct menu_display_info * i
         mui_clip(buf, sizeof(buf), fnt_v, val, maxw);
         bmp_printf(fnt_v, MUI_LIST_X, y_val, "%s", buf);
     }
+    return flags;
 }
 
 /* draws the whole menu; 0 = not drawn (caller draws Classic) */
 static int mui_display(struct menu * root, struct menu * submenu)
 {
     mui_last_frame = 0;
+    /* mui_hm stays valid while this frame is drawn (taps meanwhile use the last one); menu.c clears it when Classic
+     * draws instead */
 
     if (mui_boot_state == 0)
     {
         uint32_t sz;
         if (FIO_GetFileSize(MUI_PND, &sz) == 0)
         {
-            /* the first Sidebar frame of the previous power-on never finished */
+            /* the first Sidebar / Touch frame of the previous power-on never finished */
             FIO_RemoveFile(MUI_PND);
             menu_style = 0;
             mui_boot_state = 2;
-            NotifyBox(6000, "Sidebar menu stopped last time.\nBack to Classic (Prefs > Menu style).");
+            NotifyBox(6000, "The new menu stopped last time.\nBack to Classic (Prefs > Menu style).");
             return 0;
         }
         FILE * f = FIO_CreateFile(MUI_PND);
@@ -409,12 +642,29 @@ static int mui_display(struct menu * root, struct menu * submenu)
         mui_prev_colors = c;
     }
 
+    int T = MUI_T;
+    struct mui_hitmap * hm = &mui_hm_next;
+    memset(hm, 0, sizeof(*hm));
+    hm->edit = edit_mode;
+
     /* background */
-    bmp_fill(MUI_BG, MUI_SB_W, 0, 720 - MUI_SB_W, MUI_FOOT_Y);
+    if (T)
+    {
+        bmp_fill(MUI_BG, 0, 0, 720, MUI_HDR_H);
+        draw_line(0, MUI_HDR_H - 1, 719, MUI_HDR_H - 1, MUI_LINE);
+        bmp_fill(MUI_BG, MUI_SB_W, MUI_HDR_H, 720 - MUI_SB_W, MUI_FOOT_Y - MUI_HDR_H);
+    }
+    else
+    {
+        bmp_fill(MUI_BG, MUI_SB_W, 0, 720 - MUI_SB_W, MUI_FOOT_Y);
+    }
     bmp_fill(MUI_BG, 0, MUI_FOOT_Y, 720, 480 - MUI_FOOT_Y);
     draw_line(0, MUI_FOOT_Y, 719, MUI_FOOT_Y, MUI_LINE);
 
-    mui_draw_tabs(root, submenu != 0);
+    if (T)
+        mui_draw_tabs_touch(root, submenu != 0, hm);
+    else
+        mui_draw_tabs(root, submenu != 0);
 
     /* header: TAB or TAB > SUBMENU */
     char hdr[80];
@@ -430,15 +680,25 @@ static int mui_display(struct menu * root, struct menu * submenu)
     char buf[90];
     int fnt_h = FONT(FONT_MED, MUI_MUTED, MUI_BG);
     int pos_w = 0;
+    int hdr_y = T ? (MUI_HDR_H - (int)font_med.height) / 2 : 8;
+    int hdr_r = T ? MUI_INFO_X - 14 : MUI_LIST_R;
     if (count > MUI_ROWS)
     {
         char p[20];
         snprintf(p, sizeof(p), "%d/%d", pos, count);
         pos_w = bmp_string_width(fnt_h, p);
-        bmp_printf(fnt_h, MUI_LIST_R - pos_w, 8, "%s", p);
+        bmp_printf(fnt_h, hdr_r - pos_w, hdr_y, "%s", p);
     }
-    mui_clip(buf, sizeof(buf), fnt_h, hdr, MUI_LIST_R - MUI_LIST_X - pos_w - 16);
-    bmp_printf(fnt_h, MUI_LIST_X, 8, "%s", buf);
+    mui_clip(buf, sizeof(buf), fnt_h, hdr, hdr_r - MUI_LIST_X - pos_w - 16);
+    bmp_printf(fnt_h, MUI_LIST_X, hdr_y, "%s", buf);
+
+    if (T)
+    {
+        /* Back button = MENU: closes the choice panel / submenu, or the ML menu at the top level */
+        const char * back = edit_mode ? "Done" : submenu_level ? "Back" : "Close";
+        mui_button(MUI_BACK_X, MUI_BTN_Y, MUI_BACK_W, MUI_BTN_H, back, 1);
+        mui_button(MUI_INFO_X, MUI_BTN_Y, MUI_INFO_W, MUI_BTN_H, "INFO", 0);
+    }
 
     /* scroll window (same field as Classic, so switching styles keeps the place) */
     int sp = menu->scroll_pos;
@@ -467,7 +727,14 @@ static int mui_display(struct menu * root, struct menu * submenu)
         if (cd == CUSTOM_DRAW_DO_NOT_DRAW)
             menu_redraw_cancel = 1;
 
-        mui_draw_row(entry, &info, y);
+        int flags = mui_draw_row(entry, &info, y, hm);
+        if (T && hm->nrows < COUNT(hm->row_e))
+        {
+            hm->row_e[hm->nrows] = entry;
+            hm->row_y[hm->nrows] = y;
+            hm->row_flags[hm->nrows] = flags;
+            hm->nrows++;
+        }
 
         if (entry->selected)
         {
@@ -509,28 +776,38 @@ static int mui_display(struct menu * root, struct menu * submenu)
         int top_y = MUI_HDR_H, h = MUI_ROWS * MUI_ROW_H;
         int th = MAX(h * MUI_ROWS / count, 16);
         int ty = top_y + (h - th) * sp / MAX(count - MUI_ROWS, 1);
-        bmp_fill(MUI_LINE, 714, top_y, 3, h);
-        bmp_fill(MUI_MUTED, 714, ty, 3, th);
+        int sx = T ? 715 : 714;
+        bmp_fill(MUI_LINE, sx, top_y, 3, h);
+        bmp_fill(MUI_MUTED, sx, ty, 3, th);
     }
 
     /* footer: help, then warning (or the second help line) */
     if (sel_entry)
     {
-        if (help1[0])
-            mui_footer_line(MUI_TEXT, MUI_FOOT_Y + 5, help1);
+        if (T && edit_mode)
+        {
+            /* Touch: say what the taps do while editing */
+            snprintf(help1, sizeof(help1), "%s", CAN_HAVE_PICKBOX(sel_entry)
+                ? "Tap a choice. Done or MENU closes the panel."
+                : "Tap - or + to change it. Done or SET finishes.");
+        }
 
+        if (help1[0])
+            mui_footer_line(MUI_TEXT, MUI_FOOT_Y + (T ? 3 : 5), help1);
+
+        int y2 = MUI_FOOT_Y + (T ? 3 : 5) + font_med.height + 2;
         if (warning[0])
         {
             int wc = warning_level == MENU_WARN_INFO ? MUI_ACCENT : MUI_WARN;
-            mui_footer_line(wc, MUI_FOOT_Y + 5 + font_med.height + 2, warning);
+            mui_footer_line(wc, y2, warning);
         }
         else if (help2[0] && !audio_meters_are_drawn())
         {
-            mui_footer_line(MUI_MUTED, MUI_FOOT_Y + 5 + font_med.height + 2, help2);
+            mui_footer_line(MUI_MUTED, y2, help2);
         }
 
         if (edit_mode && CAN_HAVE_PICKBOX(sel_entry))
-            mui_draw_choices(sel_entry, sel_row_y);
+            mui_draw_choices(sel_entry, sel_row_y, hm);
     }
 
     if (mui_boot_state == 1)
@@ -538,25 +815,454 @@ static int mui_display(struct menu * root, struct menu * submenu)
         FIO_RemoveFile(MUI_PND);
         mui_boot_state = 2;
     }
+    hm->valid = T;
+    mui_hm = *hm;
     mui_last_frame = 1;
     return 1;
 }
 
+/* ---------------------------------------------------------------- touch input (v5.113) */
+
+static int mui_in(struct mui_rect r, int x, int y)
+{
+    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+}
+
+/* what is under (x, y) in the last Touch frame */
+static struct mui_hit mui_hit_test(int x, int y)
+{
+    struct mui_hit hit = { MH_NONE, 0, 0 };
+    struct mui_hitmap * h = &mui_hm;
+    if (!h->valid)
+        return hit;
+
+    struct mui_rect back = { MUI_BACK_X, 0, MUI_BACK_W + 10, MUI_HDR_H };     /* a bit larger than drawn */
+    struct mui_rect info = { MUI_INFO_X - 6, 0, 720 - MUI_INFO_X + 6, MUI_HDR_H };
+    if (mui_in(back, x, y)) { hit.kind = MH_BACK; return hit; }
+    if (mui_in(info, x, y)) { hit.kind = MH_INFO; return hit; }
+
+    if (h->panel)
+    {
+        if (!mui_in(h->pan, x, y)) { hit.kind = MH_OUTSIDE; return hit; }
+        hit.kind = MH_PANEL;
+        for (int i = 0; i < h->nopt; i++)
+        {
+            if (y >= h->opt_y[i] && y < h->opt_y[i] + MUI_OPT_H)
+            {
+                hit.kind = MH_CHOICE;
+                hit.v = h->opt_v[i];
+                return hit;
+            }
+        }
+        return hit;
+    }
+
+    if (h->pm)
+    {
+        /* - / + with 6 px of slack around them */
+        struct mui_rect m = { h->minus.x - 6, h->minus.y - 6, h->minus.w + 8, h->minus.h + 12 };
+        struct mui_rect p = { h->plus.x - 2, h->plus.y - 6, h->plus.w + 8, h->plus.h + 12 };
+        if (mui_in(m, x, y)) { hit.kind = MH_MINUS; return hit; }
+        if (mui_in(p, x, y)) { hit.kind = MH_PLUS; return hit; }
+    }
+
+    if (y < MUI_HDR_H || y >= MUI_FOOT_Y)
+        return hit;
+
+    if (x < MUI_SB_W)
+    {
+        for (int i = 0; i < h->ntabs; i++)
+        {
+            if (y >= h->tab_y[i] && y < h->tab_y[i] + h->tab_h)
+            {
+                hit.kind = MH_TAB;
+                hit.p = h->tab_m[i];
+                hit.v = i;
+                return hit;
+            }
+        }
+        return hit;
+    }
+
+    hit.kind = MH_LIST;
+    for (int i = 0; i < h->nrows; i++)
+    {
+        if (y >= h->row_y[i] && y < h->row_y[i] + MUI_ROW_H)
+        {
+            hit.p = h->row_e[i];
+            hit.v = i;
+            if ((h->row_flags[i] & 2) && x >= MUI_SUB_X)
+                hit.kind = MH_SUB;
+            else if ((h->row_flags[i] & 1) && x >= MUI_SW_HIT_X && x < MUI_SUB_X)
+                hit.kind = MH_SWITCH;
+            else
+                hit.kind = MH_ROW;
+            return hit;
+        }
+    }
+    return hit;
+}
+
+#define MUI_EV_TOUCH_DOWN   0xA4    /* GUICMD_SINGLETOUCH_TOUCH (R camera key logs + ROM) */
+#define MUI_EV_TOUCH_UP     0xA5    /* GUICMD_SINGLETOUCH_RELEASE */
+#define MUI_EV_TOUCH_MOVE   0xA6    /* repeats while the finger moves */
+#define MUI_DRAG_PX         14      /* movement that turns a tap into a drag */
+
+static struct
+{
+    int owner;                      /* 0 = no touch, 1 = ML (taken), 2 = Canon (passed) */
+    int ok;                         /* this touch acts on the menu */
+    int drag;
+    int x0, y0, ly;
+    struct mui_hit hit;
+} mt;
+
+/* touch log ring (allocated when Debug > Touch log is first turned on) */
+struct mui_tlog
+{
+    uint32_t t;
+    int16_t param, x, y, gmode;
+    uint8_t menu, take, act, style, evf, lv, xy_ok, disp;
+    uint32_t obj, arg, rec;
+    uint32_t wo[8];
+    uint32_t wr[10];
+};
+#define MUI_TLOG_N  64
+static struct mui_tlog * mui_tlog_buf;
+static volatile uint32_t mui_tlog_n;            /* total logged; ring index = n % MUI_TLOG_N */
+static uint32_t mui_tlog_flushed;
+
+static void mui_key(int code)
+{
+    struct event e;
+    memset(&e, 0, sizeof(e));
+    e.param = code;
+    handle_ml_menu_keys(&e);
+}
+
+#ifndef MUI_HOST
+static int mui_ptr_ok(uint32_t p, uint32_t len)
+{
+    /* cached RAM or its uncached alias, word aligned */
+    if (p & 3) return 0;
+    if (p >= 0x1000 && p + len < 0x40000000) return 1;
+    if (p >= 0x40001000 && p + len < 0x7F000000) return 1;
+    return 0;
+}
+
+/* Canon's touch record: rec = *(obj + 4), x = s16 at rec+0x10, y = s16 at rec+0x12 (hypothesis, see the top) */
+static int mui_touch_xy(struct event * ev, int * x, int * y)
+{
+    uint32_t obj = (uint32_t) ev->obj;
+    if (!mui_ptr_ok(obj, 8)) return 0;
+    uint32_t rec = *(volatile uint32_t *)(obj + 4);
+    if (!mui_ptr_ok(rec, 0x20)) return 0;
+    *x = *(volatile int16_t *)(rec + 0x10);
+    *y = *(volatile int16_t *)(rec + 0x12);
+    return *x >= 0 && *x < 720 && *y >= 0 && *y < 480;
+}
+
+static int mui_evf_active(void)
+{
+    return DISP_VRAM_STRUCT_PTR && R_DISP_IS_EVF();
+}
+
+static void mui_tlog_add(struct event * ev, int take, int act, int x, int y, int xy_ok)
+{
+    struct mui_tlog * b = mui_tlog_buf;
+    if (!mui_touch_log || !b) return;
+    uint32_t n = mui_tlog_n;
+    struct mui_tlog * k = &b[n % MUI_TLOG_N];
+    memset(k, 0, sizeof(*k));
+    k->t = get_ms_clock();
+    k->param = ev->param; k->x = x; k->y = y; k->xy_ok = xy_ok;
+    k->gmode = CURRENT_GUI_MODE;
+    k->menu = menu_shown ? 1 : 0; k->take = take; k->act = act; k->style = menu_style;
+    k->evf = mui_evf_active(); k->lv = lv ? 1 : 0; k->disp = DISPLAY_IS_ON ? 1 : 0;
+    k->obj = (uint32_t) ev->obj; k->arg = ev->arg;
+    if (mui_ptr_ok(k->obj, 32))
+    {
+        for (int i = 0; i < 8; i++) k->wo[i] = ((volatile uint32_t *) k->obj)[i];
+        k->rec = k->wo[1];
+        if (mui_ptr_ok(k->rec, 40))
+            for (int i = 0; i < 10; i++) k->wr[i] = ((volatile uint32_t *) k->rec)[i];
+    }
+    mui_tlog_n = n + 1;
+}
+
+/* writes what was logged since the last flush to ML/LOGS/TOUCH.TXT (from the touch_log task, not the GUI task) */
+static void mui_tlog_flush(const char * head)
+{
+    uint32_t n = mui_tlog_n;
+    int lost = 0;
+    if (n - mui_tlog_flushed > MUI_TLOG_N) { lost = n - mui_tlog_flushed - MUI_TLOG_N; mui_tlog_flushed = n - MUI_TLOG_N; }
+    if (n == mui_tlog_flushed && !head && !lost) return;
+
+    const int cap = 16384;
+    char * b = malloc(cap);
+    if (!b) return;
+    int len = 0;
+    if (head)
+        len += snprintf(b + len, cap - len, "%s", head);
+    if (lost)
+        len += snprintf(b + len, cap - len, "(%d events lost: ring full)\n", lost);
+    for ( ; mui_tlog_flushed != n && len < cap - 400; mui_tlog_flushed++)
+    {
+        struct mui_tlog * k = &mui_tlog_buf[mui_tlog_flushed % MUI_TLOG_N];
+        const char * ev = k->param == MUI_EV_TOUCH_DOWN ? "DOWN" : k->param == MUI_EV_TOUCH_UP ? "UP  " : "MOVE";
+        len += snprintf(b + len, cap - len,
+            "%d %s menu %d style %d take %d act %d evf %d lv %d disp %d gm %d xy %d %d ok %d obj %x arg %x\n"
+            "  obj: %x %x %x %x %x %x %x %x\n"
+            "  rec %x: %x %x %x %x %x %x %x %x %x %x\n",
+            k->t, ev, k->menu, k->style, k->take, k->act, k->evf, k->lv, k->disp, k->gmode, k->x, k->y, k->xy_ok,
+            k->obj, k->arg,
+            k->wo[0], k->wo[1], k->wo[2], k->wo[3], k->wo[4], k->wo[5], k->wo[6], k->wo[7],
+            k->rec, k->wr[0], k->wr[1], k->wr[2], k->wr[3], k->wr[4], k->wr[5], k->wr[6], k->wr[7], k->wr[8], k->wr[9]);
+    }
+    FILE * f = FIO_CreateFileOrAppend("ML/LOGS/TOUCH.TXT");
+    if (f) { FIO_WriteFile(f, b, len); FIO_CloseFile(f); }
+    free(b);
+}
+
+static volatile int mui_tlog_running;
+static void mui_tlog_task(void * unused)
+{
+    char head[160];
+    snprintf(head, sizeof(head), "=== Touch log on: %s, menu style %d, touch in menu %d, t %d ms\n",
+             build_version, menu_style, menu_touch, get_ms_clock());
+    mui_tlog_flush(head);
+    while (mui_touch_log)
+    {
+        msleep(300);
+        mui_tlog_flush(0);
+    }
+    mui_tlog_flush("=== Touch log off\n");
+    mui_tlog_running = 0;
+}
+
+static void mui_touch_log_toggle(void * priv, int delta)
+{
+    mui_touch_log = !mui_touch_log;
+    if (mui_touch_log && !mui_tlog_buf)
+        mui_tlog_buf = malloc(MUI_TLOG_N * sizeof(struct mui_tlog));
+    if (!mui_tlog_buf)
+    {
+        mui_touch_log = 0;
+        NotifyBox(2000, "Touch log: no memory");
+        return;
+    }
+    if (mui_touch_log && !mui_tlog_running)
+    {
+        mui_tlog_running = 1;
+        mui_tlog_flushed = mui_tlog_n;
+        task_create("touch_log", 0x1e, 0x1000, mui_tlog_task, 0);
+    }
+}
+#endif /* MUI_HOST */
+
+/* select entry e in menu (moves the selection as the arrow keys do); 1 = done */
+static int mui_select_entry(struct menu * menu, struct menu_entry * e)
+{
+    if (!menu || !e) return 0;
+    int n = get_menu_visible_count(menu);
+    for (int i = 0; i <= n && get_selected_menu_entry(menu) != e; i++)
+        menu_entry_move(menu, 1);
+    return get_selected_menu_entry(menu) == e;
+}
+
+static void mui_goto_tab(struct menu * m)
+{
+    submenu_level = 0;
+    edit_mode = 0;
+    menu_help_active = 0;
+    for (int i = 0; i < 40 && get_selected_toplevel_menu() != m; i++)
+        menu_move(get_selected_toplevel_menu(), 1);
+    menu_redraw_full();
+}
+
+/* list scroll by d rows (+1 = show later entries); the selection stays inside the window */
+static void mui_scroll_list(struct menu * menu, int d)
+{
+    int count = get_menu_visible_count(menu);
+    if (count <= MUI_ROWS) return;
+    int sp = COERCE(menu->scroll_pos + d, 0, count - MUI_ROWS);
+    if (sp == menu->scroll_pos) return;
+    menu->scroll_pos = sp;
+    int pos = get_menu_selected_pos(menu);
+    for (int i = 0; i < count && pos <= sp; i++, pos++)
+        menu_entry_move(menu, 1);
+    for (int i = 0; i < count && pos > sp + MUI_ROWS; i++, pos--)
+        menu_entry_move(menu, -1);
+}
+
+/* choice panel: set the value to v (wheel steps toward it), then close the panel */
+static void mui_pick(int v)
+{
+    struct menu * menu = get_current_menu_or_submenu();
+    struct menu_entry * e = get_selected_menu_entry(menu);
+    if (!e || !edit_mode || !IS_ML_PTR(e->priv)) return;
+    int n = e->max - e->min + 1;
+    for (int i = 0; i < n && MENU_INT(e) != v; i++)
+        menu_entry_select(menu, MENU_INT(e) < v ? 0 : 1);     /* 0 = increment, 1 = decrement */
+    mui_key(BGMT_PRESS_SET);                                    /* closes the panel */
+}
+
+/* a tap (finger down and up on the same target, no drag) */
+static void mui_touch_act(struct mui_hit hit)
+{
+    if (menu_help_active)
+    {
+        mui_key(BGMT_PRESS_SET);    /* help page: any tap closes it */
+        return;
+    }
+
+    struct menu * menu = get_current_menu_or_submenu();
+    switch (hit.kind)
+    {
+        case MH_BACK:   mui_key(BGMT_MENU); break;
+        case MH_INFO:   mui_key(BGMT_INFO); break;
+        case MH_TAB:    mui_goto_tab(hit.p); break;
+        case MH_ROW:
+        case MH_SWITCH:
+        case MH_SUB:
+            if (edit_mode)
+            {
+                mui_key(BGMT_PRESS_SET);    /* editing: a tap on the list finishes */
+                break;
+            }
+            if (!mui_select_entry(menu, hit.p))
+                break;
+            mui_key(hit.kind == MH_SUB ? BGMT_PLAY : BGMT_PRESS_SET);
+            break;
+        case MH_CHOICE: mui_pick(hit.v); break;
+        case MH_OUTSIDE: mui_key(BGMT_PRESS_SET); break;
+        case MH_MINUS:  mui_key(BGMT_WHEEL_UP); break;      /* edit mode: WHEEL_UP decrements */
+        case MH_PLUS:   mui_key(BGMT_WHEEL_DOWN); break;
+        default: break;
+    }
+}
+
+/* drag: one step per tab / row / choice height the finger moved */
+static void mui_touch_drag(int y)
+{
+    int kind = mt.hit.kind;
+    int panel = kind == MH_CHOICE || kind == MH_PANEL;
+    int step = kind == MH_TAB ? MUI_TAB_H : panel ? MUI_OPT_H : MUI_ROW_H;
+    int d = 0;
+    while (y - mt.ly >= step) { d--; mt.ly += step; }   /* finger down: earlier items */
+    while (mt.ly - y >= step) { d++; mt.ly -= step; }   /* finger up: later items */
+    if (!d) return;
+
+    struct menu * menu = get_current_menu_or_submenu();
+    if (kind == MH_TAB)
+    {
+        submenu_level = 0;
+        edit_mode = 0;
+        for (int i = 0; i < ABS(d); i++)
+            menu_move(get_selected_toplevel_menu(), d);
+        menu_redraw_full();
+    }
+    else if (panel && edit_mode)
+    {
+        for (int i = 0; i < ABS(d); i++)
+            menu_entry_select(menu, d > 0 ? 0 : 1);
+        menu_redraw();
+    }
+    else if ((kind == MH_ROW || kind == MH_SWITCH || kind == MH_SUB || kind == MH_LIST) && !edit_mode)
+    {
+        mui_scroll_list(menu, d);
+        menu_redraw();
+    }
+}
+
+/* every touch event comes here first (top of handle_ml_menu_keys); -1 = not a touch event, 0 = taken, 1 = to Canon */
+static int mui_touch_event(struct event * ev)
+{
+    int p = ev->param;
+    if (p != MUI_EV_TOUCH_DOWN && p != MUI_EV_TOUCH_UP && p != MUI_EV_TOUCH_MOVE)
+        return -1;
+
+    /* a touch belongs to whoever had it when the finger went down (keeps Canon's own down/up pairs whole) */
+    if (p == MUI_EV_TOUCH_DOWN || mt.owner == 0)
+        mt.owner = menu_shown ? 1 : 2;
+    int take = mt.owner == 1;
+
+    int x = -1, y = -1;
+    int can_act = take && MUI_T && menu_touch && mui_hm.valid && DISPLAY_IS_ON && !mui_evf_active();
+    int xy_ok = (can_act || mui_touch_log) ? mui_touch_xy(ev, &x, &y) : 0;   /* Canon's record is read only when needed */
+    int act = 0;
+
+    if (take)
+    {
+        if (p == MUI_EV_TOUCH_DOWN)
+        {
+            mt.ok = can_act && xy_ok;
+            mt.drag = 0;
+            mt.x0 = x; mt.y0 = y; mt.ly = y;
+            mt.hit = mt.ok ? mui_hit_test(x, y) : (struct mui_hit) { MH_NONE, 0, 0 };
+            act = mt.hit.kind;
+        }
+        else if (p == MUI_EV_TOUCH_MOVE)
+        {
+            if (mt.ok && xy_ok)
+            {
+                if (!mt.drag && (ABS(x - mt.x0) > MUI_DRAG_PX || ABS(y - mt.y0) > MUI_DRAG_PX))
+                {
+                    mt.drag = 1;
+                    mt.ly = mt.y0;
+                }
+                if (mt.drag)
+                {
+                    mui_touch_drag(y);
+                    act = 100 + mt.hit.kind;
+                }
+            }
+        }
+        else
+        {
+            if (mt.ok && !mt.drag)
+            {
+                /* a tap counts if the finger lifts on the same target (or the up event has no position) */
+                struct mui_hit up = xy_ok ? mui_hit_test(x, y) : mt.hit;
+                if (up.kind == mt.hit.kind && up.p == mt.hit.p && up.v == mt.hit.v)
+                {
+                    act = 200 + mt.hit.kind;
+                    mui_touch_act(mt.hit);
+                }
+            }
+            mt.ok = 0;
+        }
+    }
+
+    mui_tlog_add(ev, take, act, x, y, xy_ok);
+
+    if (p == MUI_EV_TOUCH_UP)
+        mt.owner = 0;
+    return take ? 0 : 1;
+}
+
 static MENU_UPDATE_FUNC(mui_colors_update)
 {
-    if (menu_style != 1)
-        MENU_SET_WARNING(MENU_WARN_ADVICE, "Only the Sidebar menu style uses these colours.");
+    if (menu_style == 0)
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "Only the Sidebar and Touch menu styles use these colours.");
+}
+
+static MENU_UPDATE_FUNC(mui_touch_update)
+{
+    if (menu_style != 2)
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "Only the Touch menu style reacts to taps.");
 }
 
 static struct menu_entry mui_prefs_menu[] = {
     {
         .name       = "Menu style",
         .priv       = &menu_style,
-        .max        = 1,
-        .choices    = CHOICES("Classic", "Sidebar"),
-        .help       = "How the ML menu looks. Keys and settings are the same in both.",
+        .max        = 2,
+        .choices    = CHOICES("Classic", "Sidebar", "Touch"),
+        .help       = "How the ML menu looks. Keys and settings are the same in all.",
         .help2      = "Classic: icon tabs on top, one line per setting.\n"
-                      "Sidebar: named tabs on the left, each value under its name.",
+                      "Sidebar: named tabs on the left, each value under its name.\n"
+                      "Touch: big rows, tabs and buttons for the touch screen.",
     },
     {
         .name       = "Menu colours",
@@ -564,16 +1270,40 @@ static struct menu_entry mui_prefs_menu[] = {
         .max        = MUI_NSCHEMES - 1,
         .choices    = CHOICES("Teal", "Amber", "Blue", "Night red", "High contrast"),
         .update     = mui_colors_update,
-        .help       = "Colours of the Sidebar menu (Display > Color scheme leaves them as they are).",
+        .help       = "Sidebar / Touch menu colours. Display > Color scheme skips them.",
         .help2      = "Teal: black with teal and a white highlight.\n"
                       "Amber: warm dark grey with amber.\n"
                       "Blue: cool dark grey with blue.\n"
                       "Night red: dim red only, keeps your eyes used to the dark.\n"
                       "High contrast: black, white and yellow, for bright sun.",
     },
+    {
+        .name       = "Touch in menu",
+        .priv       = &menu_touch,
+        .max        = 1,
+        .update     = mui_touch_update,
+        .help       = "Touch style: tap a tab, row, switch or >. Drag to scroll.",
+        .help2      = "Touches stay in ML while the menu is open. EVF: taps ignored.",
+    },
 };
+
+#ifndef MUI_HOST
+static struct menu_entry mui_debug_menu[] = {
+    {
+        .name       = "Touch log",
+        .priv       = &mui_touch_log,
+        .max        = 1,
+        .select     = mui_touch_log_toggle,
+        .help       = "Logs every touch event to ML/LOGS/TOUCH.TXT (test tool).",
+        .help2      = "OFF at every power-on. Turn it off before you pull the card.",
+    },
+};
+#endif
 
 static void mui_menu_init(void)
 {
     menu_add("Prefs", mui_prefs_menu, COUNT(mui_prefs_menu));
+#ifndef MUI_HOST
+    menu_add("Debug", mui_debug_menu, COUNT(mui_debug_menu));
+#endif
 }
