@@ -24,6 +24,10 @@
  *     ns (exposure unchanged). Kept (asserted): SetP 969, ROD 1110, Cartridge / Setter, AE frame_us. Canon's same
  *     route carried the camera-proven 4K HD 1460 / 1500 clock changes (tall4k_r.c v4.96-v5.03). If the fps slot
  *     leaves 4 while held, everything is put back at once.
+ *     v5.109 camera: HD 1110 froze at the first frame (all values in Canon's state, LV picture never updated, body
+ *     hung ~220 ms later, LED solid). v5.110: Debug > 4K AF-off line picks the HD for stage 4 (1400 / 1330 / 1270 /
+ *     1200 / 1110, or 1444 = Canon's values written through the same path); every clock value is computed from it
+ *     at exactly 23.976p (a4_clk_calc; reproduces the table's 1110 column and Canon's 1444 values, checked at arm).
  * Every patched list is used by m_SensorMode 12 only [ROM, desk section 4]; written into the RAM list blob while
  * magnify (mode 13, its own list indices) runs, sent by Canon's own 13 -> 12 mode change (as the camera-proven 4K
  * HD 1460/1500 changes), and put back only in magnify. Never written live.
@@ -122,6 +126,27 @@ static const struct a4_h a4_sd[] = {
 #define A4_ROD      0xE1C76216u         /* kept: ROD 1110 */
 #define A4_AELINE   0x022EDEF8u         /* A1 AE line ns, mode 11 (RAM-code data, ROM 0xE139A1B4): 28880 -> 22200 */
 #define A4_AELINE_ROM 0xE139A1B4u
+#define A4_CLK0  A4_NC                  /* first clock row in a4_tab (S12 0x51, S13 0xd3, S14 0xd4, T1, T2) */
+
+/* v5.110 line sweep: stage-4 clock values for any HD, 23.976p exact (frame = VD * HD + FA28 / 3 ticks of 20 ns =
+ * 6256250 / 3 ticks). 0x51 = 0x2000 | (HD/2 - 1); d3 n = smallest n with n * HD * 20 ns >= 202 us; d4 = (n+1) << 11 |
+ * (n+1); TG = HD-1; VD = floor(6256250 / 3HD); RPS = VD - round(50500 / HD) (~1.01 ms, Canon 4K: 35 lines);
+ * FA28 = 6256250 - 3 * VD * HD; AE line = 20 * HD ns. */
+static const int a4_hds[] = { 1400, 1330, 1270, 1200, 1110, 1444 };
+static int a4_hdsel = 0;                /* plain int: 1400 at every power-on */
+struct a4_clkv { uint32_t w[5]; uint16_t sd[4]; uint32_t ae; };   /* w: rows A4_CLK0.. ; sd: a4_sd order HD, VD, RPS, FA28 */
+static void a4_clk_calc(int hd, struct a4_clkv *c)
+{
+    uint32_t n = (10100 + hd - 1) / hd, vd = 6256250 / (3 * hd);
+    c->w[0] = 0x14400000 | 0x2000 | (hd / 2 - 1);
+    c->w[1] = 0x34C00000 | n;
+    c->w[2] = 0x35000000 | ((n + 1) << 11) | (n + 1);
+    c->w[3] = c->w[4] = hd - 1;
+    c->sd[0] = hd; c->sd[1] = vd; c->sd[2] = vd - (50500 + hd / 2) / hd; c->sd[3] = 6256250 - 3 * vd * hd;
+    c->ae = 20 * hd;
+}
+static struct a4_clkv a4_cv;            /* values of the running stage 4 */
+static int a4_hd_run;
 
 static volatile int a4_state;           /* 0 idle, 1 armed (wait magnify), 2 applied (wait 4K), 3 held, 4 ending (wait magnify), 5 restored (wait 4K) */
 static volatile int a4_req_end, a4_alive, a4_flag_on, a4_applied, a4_led_run;
@@ -158,6 +183,7 @@ static void a4_put32(uint32_t rom, uint32_t v)
     if (*unc != v) *unc = v;
 }
 
+static uint32_t a4_new(int i) { return i >= A4_CLK0 ? a4_cv.w[i - A4_CLK0] : a4_tab[i].nw; }
 static uint16_t a4_ram16(uint32_t rom) { return *(volatile uint16_t *)(a4_base + (rom - A4_FROM)); }
 static void a4_put16(uint32_t rom, uint16_t v)
 {
@@ -236,6 +262,14 @@ static int a4_check(void)
         { bad++; a4_log("  CHECK sdrv %x: RAM %d, ROM %d, expected %d\n", (int)a4_sd[i].rom, a4_ram16(a4_sd[i].rom), *(volatile uint16_t *)a4_sd[i].rom, a4_sd[i].old); }
     if (a4_ram16(A4_SETP) != 969 || a4_ram16(A4_ROD) != 1110) { bad++; a4_log("  CHECK SetP %d ROD %d, expected 969 / 1110\n", a4_ram16(A4_SETP), a4_ram16(A4_ROD)); }
     if (MEM(A4_AELINE) != 28880 || MEM(A4_AELINE_ROM) != 28880) { bad++; a4_log("  CHECK AE line %d (ROM %d), expected 28880\n", (int)MEM(A4_AELINE), (int)MEM(A4_AELINE_ROM)); }
+    {   /* v5.110: the formula must reproduce the desk's 1110 column and Canon's 1444 values */
+        struct a4_clkv c1, c0; int cb = 0;
+        a4_clk_calc(1110, &c1); a4_clk_calc(1444, &c0);
+        for (int i = 0; i < 5; i++) { cb += c1.w[i] != a4_tab[A4_CLK0 + i].nw; cb += c0.w[i] != a4_tab[A4_CLK0 + i].old; }
+        for (int i = 0; i < A4_NSD; i++) { cb += c1.sd[i] != a4_sd[i].nw; cb += c0.sd[i] != a4_sd[i].old; }
+        cb += c1.ae != 22200; cb += c0.ae != 28880;
+        if (cb) { snprintf(a4_result, sizeof(a4_result), "clock formula self-check: %d", cb); return -7; }
+    }
     if (a4_stage == 4 && MEM(A4_SDRV + 0x70) != 4) { snprintf(a4_result, sizeof(a4_result), "stage 4: 23.98p only (slot %d)", (int)MEM(A4_SDRV + 0x70)); return -6; }
     if (bad) { snprintf(a4_result, sizeof(a4_result), "%d values differ (see log)", bad); return -3; }
     if (romremap_init()) { snprintf(a4_result, sizeof(a4_result), "ROM remap: %s", romremap_stage()); a4_log("  romremap failed: %s\n", romremap_stage()); return -4; }
@@ -277,21 +311,26 @@ static int a4_apply(void)
     a4_flag_on = 1;
     if (a4_stage == 1) { a4_log("  stage 1: flag fn only\n"); a4_nw = 0; return 0; }
     a4_nw = a4_stage >= 4 ? A4_N : a4_stage == 3 ? A4_NC : A4_NCORE;
+    a4_hd_run = a4_hds[a4_hdsel];
+    a4_clk_calc(a4_hd_run, &a4_cv);
     a4_applied = 1;
-    for (int i = 0; i < a4_nw; i++) a4_put32(a4_tab[i].rom, a4_tab[i].nw);
+    for (int i = 0; i < a4_nw; i++) a4_put32(a4_tab[i].rom, a4_new(i));
     for (int i = 0; i < a4_nw; i++)
-        if (a4_ram(a4_tab[i].rom) != a4_tab[i].nw)
-        { a4_log("  VERIFY %x: %x != %x\n", (int)a4_tab[i].rom, (int)a4_ram(a4_tab[i].rom), (int)a4_tab[i].nw); a4_restore(); return -2; }
+        if (a4_ram(a4_tab[i].rom) != a4_new(i))
+        { a4_log("  VERIFY %x: %x != %x\n", (int)a4_tab[i].rom, (int)a4_ram(a4_tab[i].rom), (int)a4_new(i)); a4_restore(); return -2; }
     if (a4_stage >= 4)
     {
         /* slot 4 (23.98) was checked in 4K at arm (magnify itself shows slot 2) */
         a4_clk = 1;
-        for (int i = 0; i < A4_NSD; i++) a4_put16(a4_sd[i].rom, a4_sd[i].nw);
-        a4_put_ae(22200);
+        for (int i = 0; i < A4_NSD; i++) a4_put16(a4_sd[i].rom, a4_cv.sd[i]);
+        a4_put_ae(a4_cv.ae);
         for (int i = 0; i < A4_NSD; i++)
-            if (a4_ram16(a4_sd[i].rom) != a4_sd[i].nw)
-            { a4_log("  VERIFY sdrv %x: %d != %d\n", (int)a4_sd[i].rom, a4_ram16(a4_sd[i].rom), a4_sd[i].nw); a4_restore(); return -3; }
-        if (MEM(A4_AELINE) != 22200) { a4_log("  VERIFY AE line %d\n", (int)MEM(A4_AELINE)); a4_restore(); return -3; }
+            if (a4_ram16(a4_sd[i].rom) != a4_cv.sd[i])
+            { a4_log("  VERIFY sdrv %x: %d != %d\n", (int)a4_sd[i].rom, a4_ram16(a4_sd[i].rom), a4_cv.sd[i]); a4_restore(); return -3; }
+        if (MEM(A4_AELINE) != a4_cv.ae) { a4_log("  VERIFY AE line %d\n", (int)MEM(A4_AELINE)); a4_restore(); return -3; }
+        a4_log("  line %d (%d %% shorter, 2160 rows %d.%d ms): frame %d.%03d us\n", a4_hd_run, (1444 - a4_hd_run) * 100 / 1444,
+               a4_hd_run * 2160 / 2 / 50 / 1000, a4_hd_run * 2160 / 2 / 50 / 100 % 10,
+               (int)(((uint32_t)a4_cv.sd[1] * a4_hd_run * 3 + a4_cv.sd[3]) / 150), (int)(((uint32_t)a4_cv.sd[1] * a4_hd_run * 3 + a4_cv.sd[3]) % 150 * 1000 / 150));
         a4_log("  clock: HD %d VD %d RPS %d FA28 %d (SetP %d ROD %d kept), AE %d ns, TG %x, 0x51 %x, d3 %x d4 %x\n",
                a4_ram16(0xE1C76626), a4_ram16(0xE1C75E06), a4_ram16(0xE1C7641E), a4_ram16(0xE1C7682E), a4_ram16(A4_SETP), a4_ram16(A4_ROD),
                (int)MEM(A4_AELINE), (int)a4_ram(A4_TG_ROM), (int)a4_ram(0xE1C62058), (int)a4_ram(0xE1C620FC), (int)a4_ram(0xE1C62100));
@@ -451,7 +490,7 @@ static void a4_task(void *unused)
 {
     uint32_t t0 = get_ms_clock(), tstop = 0, lastm = 12, t12 = 0, tsec = 0, tslot = 0;
     int dumped = 0, nsec = 0;
-    a4_log("=== 4K AF-off test (card t_6215ae9b stages C/D) v5.109 stage %d at %d ms\n", a4_stage, (int)t0);
+    a4_log("=== 4K AF-off test (card t_6215ae9b stages C/D) v5.110 stage %d line %d at %d ms\n", a4_stage, a4_stage == 4 ? a4_hds[a4_hdsel] : 1444, (int)t0);
     a4_result[0] = 0; a4_vh_chg = 0; a4_vh_last = 0;
     for (int k = 0; k < 100 && gui_menu_shown(); k++) msleep(100);
     if (gui_menu_shown() || !lv) { snprintf(a4_result, sizeof(a4_result), "menu open or no LV"); goto out; }
@@ -583,7 +622,15 @@ static struct menu_entry a4_menu[] = {
         .max     = 4,
         .choices = CHOICES("0 control", "1 AF flag only", "2 C-core (AF data off)", "3 C (+ pulse schedule)", "4 D (faster line)"),
         .help    = "0 nothing, 1 AF flag, 2 AF off, 3 + pulses, 4 + faster line.",
-        .help2   = "One stage per power-on, 0 at power-on. 4: 23.98p only.",
+        .help2   = "0 at power-on. 4: 23.98p only, line from 4K AF-off line.",
+    },
+    {
+        .name    = "4K AF-off line",
+        .priv    = &a4_hdsel,
+        .max     = 5,
+        .choices = CHOICES("1400 (30.2 ms)", "1330 (28.7 ms)", "1270 (27.4 ms)", "1200 (25.9 ms)", "1110 (24.0 ms, froze)", "1444 (Canon's, write test)"),
+        .help    = "Stage 4 line (Canon 1444 = 31.2 ms). Frame kept at 23.976p.",
+        .help2   = "1400 at power-on. After a clean end, the next can run.",
     },
     {
         .name    = "4K AF-off test",
