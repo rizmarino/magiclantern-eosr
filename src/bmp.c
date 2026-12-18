@@ -485,8 +485,26 @@ void r_menu_draw_begin(void)
         msleep(10);
     }
 }
+uint32_t r_menu_sync_pushes;                    /* v5.116: frames pushed by the menu task itself */
 void r_menu_draw_end(void)
 {
+    /* v5.116: during a Touch-style scroll the menu task draws frames back to back (draw ~25-30 ms, 10 ms apart) and
+     * redraw_task, polling between them, got in for only 0-19 of 5-134 frames per scroll (v5.115 camera
+     * 2026-12-18: "far from smooth, low FPS and lag"). Push each scroll frame from here, still under the hold, so
+     * redraw_task can't run a conversion at the same time. */
+    extern volatile int r_refresh_hold;
+    if (r_menu_fast && !r_in_refresh && DISPLAY_IS_ON && !ml_shutdown_requested && !r_refresh_hold)
+    {
+        uint64_t t0 = get_us_clock();
+        refresh_yuv_from_rgb();                 /* clears ml_refresh_display_needed */
+        uint32_t dt = (uint32_t)(get_us_clock() - t0);
+        r_refresh_us_last = dt;
+        if (dt > r_refresh_us_max) r_refresh_us_max = dt;
+        r_refresh_count++;
+        r_menu_sync_pushes++;
+        r_menu_hold = 0;
+        return;
+    }
     r_menu_hold = 0;
     ml_refresh_display_needed = 1;
 }

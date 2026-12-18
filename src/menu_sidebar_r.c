@@ -294,6 +294,7 @@ struct mui_scroll
     int st[4], sy[4], sn;           /* last finger samples (ms, y) for the flick speed */
     int unit, max;                  /* row / tab height; largest px (set when drawn) */
     void * owner;                   /* list: the menu it shows; tabs: set once placed */
+    int last_sel;                   /* tabs: current tab at the last settled frame (v5.116) */
 };
 static struct mui_scroll mui_ls, mui_ts;
 
@@ -397,7 +398,7 @@ static int mui_scroll_release(struct mui_scroll * s)
 }
 
 /* v5.115 touch log: frames drawn per scroll (drag + glide), to measure how smooth it is on the camera */
-static struct { int on, what, t0, frames, us_sum, us_max, ref0, push_max; } mui_ss;
+static struct { int on, what, t0, frames, us_sum, us_max, ref0, push_max, rows_us, tabs_us; } mui_ss;
 static char mui_ss_note[200];
 static volatile int mui_ss_seq;
 
@@ -434,9 +435,16 @@ static void mui_draw_tabs_touch(struct menu * root, int in_submenu, struct mui_h
         {
             s->owner = root;
             s->px = centred * th;
+            s->last_sel = sel;
         }
-        else if (!s->drag && !s->anim && (sel * th < s->px || (sel + 1) * th > s->px + shown * th))
-            mui_glide(s, centred * th, 180);
+        else if (!s->drag && !s->anim)
+        {
+            /* v5.116: only when the tab CHANGED (v5.115 did it on every frame, so a column scrolled away from the
+             * current tab glided back to it: riz 2026-12-18) */
+            if (sel != s->last_sel && (sel * th < s->px || (sel + 1) * th > s->px + shown * th))
+                mui_glide(s, centred * th, 180);
+            s->last_sel = sel;
+        }
         int px = COERCE(mui_scroll_now(s), 0, s->max);
         first = px / th;
         off = px % th;
@@ -871,10 +879,12 @@ static int mui_display(struct menu * root, struct menu * submenu)
         draw_line(0, MUI_FOOT_Y, 719, MUI_FOOT_Y, MUI_LINE);
     }
 
+    uint32_t t_tabs = (uint32_t) get_us_clock();
     if (T)
         mui_draw_tabs_touch(root, submenu != 0, hm);
     else
         mui_draw_tabs(root, submenu != 0);
+    t_tabs = (uint32_t) get_us_clock() - t_tabs;
 
     int count = get_menu_visible_count(menu);
     int pos = get_menu_selected_pos(menu);
@@ -920,6 +930,7 @@ static int mui_display(struct menu * root, struct menu * submenu)
 
     int y = MUI_HDR_H - lpx % MUI_ROW_H;
     int skipped = 0, drawn = 0;
+    uint32_t t_rows = (uint32_t) get_us_clock();
     for (struct menu_entry * entry = menu->children; entry && y < list_bot && drawn < MUI_ROWS + 1; entry = entry->next)
     {
         if (!is_visible(entry)) continue;
@@ -949,6 +960,7 @@ static int mui_display(struct menu * root, struct menu * submenu)
         drawn++;
     }
 
+    t_rows = (uint32_t) get_us_clock() - t_rows;
     if (!drawn)
     {
         int fnt = FONT(FONT_MED_LARGE, MUI_MUTED, MUI_BG);
@@ -1041,15 +1053,18 @@ static int mui_display(struct menu * root, struct menu * submenu)
         mui_ss.frames++;
         mui_ss.us_sum += dt;
         mui_ss.us_max = MAX(mui_ss.us_max, (int) dt);
+        mui_ss.rows_us += t_rows;
+        mui_ss.tabs_us += t_tabs;
         mui_ss.push_max = MAX(mui_ss.push_max, (int) push);
         if (!mui_scroll_busy())
         {
             int ms = MAX(get_ms_clock() - mui_ss.t0, 1);
             snprintf(mui_ss_note, sizeof(mui_ss_note),
-                     "%d scroll %s: %d ms, %d frames (%d fps), draw avg %d max %d ms, pushes %d, push max %d ms\n",
+                     "%d scroll %s: %d ms, %d frames (%d fps), draw avg %d max %d ms (rows %d, tabs %d), pushes %d, push max %d ms\n",
                      get_ms_clock(), mui_ss.what == 3 ? "list+tabs" : mui_ss.what == 2 ? "tabs" : "list", ms,
                      mui_ss.frames, mui_ss.frames * 1000 / ms, mui_ss.us_sum / mui_ss.frames / 1000,
-                     mui_ss.us_max / 1000, (int)(refs - mui_ss.ref0), mui_ss.push_max / 1000);
+                     mui_ss.us_max / 1000, mui_ss.rows_us / mui_ss.frames / 1000, mui_ss.tabs_us / mui_ss.frames / 1000,
+                     (int)(refs - mui_ss.ref0), mui_ss.push_max / 1000);
             mui_ss_seq++;
             mui_ss.on = 0;
         }
