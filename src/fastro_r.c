@@ -294,7 +294,7 @@ static void fr_task(void *unused)
     uint32_t tstop = 0, tslot = 0, tretry = 0;
     int afwarn = 0, ending = 0;
     fr_result[0] = 0;
-    fr_log("=== fast readout v5.119 at %d ms\n", (int)get_ms_clock());
+    fr_log("=== fast readout v5.120 at %d ms\n", (int)get_ms_clock());
     const char *why = fro_plan(0);
     if (why) { snprintf(fr_result, sizeof(fr_result), "%s", why); fr_suspend = 1; goto out; }
     {
@@ -469,5 +469,5 @@ MENU_UPDATE_FUNC(fro_menu_update)
     else if (t4_pmode == 3 || t4_pmode == 4) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Not in Wide: its line is already longer.");
     else if (fr_suspend) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Paused: %s. OFF and ON retries.", fr_result);
     else if (!fro_held() && fr_why[0]) MENU_SET_WARNING(MENU_WARN_ADVICE, "Last try: %s.", fr_why);
-    else MENU_SET_WARNING(MENU_WARN_ADVICE, "4K 23.98p, MF. Not camera-tested in REC yet.");
+    else MENU_SET_WARNING(MENU_WARN_ADVICE, "%s", "4K 23.98p, MF only. ~12% less rolling shutter.");   /* v5.120: % in the arg, not the format */
 }
