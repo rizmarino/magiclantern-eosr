@@ -5774,6 +5774,9 @@ static void menu_close()
 { 
     if (!menu_shown)
         return;
+#ifdef MENU_SIDEBAR_UI
+    mui_menu_closing(1);    /* v5.114: touches meanwhile and just after stay ML's (menu_sidebar_r.c) */
+#endif
     menu_shown = false;
 
     customize_mode = 0;
@@ -5797,6 +5800,9 @@ static void menu_close()
 
     if (lv)
         bmp_on();
+#ifdef MENU_SIDEBAR_UI
+    mui_menu_closing(0);
+#endif
 }
 
 /*

@@ -19,7 +19,8 @@
  *   choice = pick it and close, outside the panel = close, drag = scroll (tabs, rows, choices).
  * While the ML menu is open (any style) touches never reach Canon (touch AF / touch shutter behind the menu); a
  * touch that started with the menu closed stays Canon's until the finger lifts, so Canon's own down/up pairs stay
- * whole. Debug > Touch log writes every touch event (raw words around the event's data) to ML/LOGS/TOUCH.TXT.
+ * whole. v5.114: touches that start while the menu closes or up to 1 s after it closed are kept from Canon too, and
+ * do nothing (v5.113 froze after such a touch reached Canon 0.4 s after a Close tap). Debug > Touch log writes every touch event (raw words around the event's data) to ML/LOGS/TOUCH.TXT.
  * Touch position: x = s16 at rec+0x10, y = s16 at rec+0x12 with rec = *(event->obj + 4), from the decompiled
  * RealTouchPos filter (FUN_e03d0590) and gui_massive_event_loop case 0xA4 (ghidra/notes/touch); NOT camera-confirmed
  * (the Touch log shows the real layout).
@@ -149,14 +150,16 @@ static void mui_upper(char * s)
         if (*s >= 'a' && *s <= 'z') *s -= 'a' - 'A';
 }
 
-static void mui_switch(int x, int y, int on)
+/* on/off switch; dim = the entry can't work right now (v5.114: an ON value still shows ON, in grey, instead of
+ * looking OFF, so a tap visibly flips it even while e.g. Global Draw is off) */
+static void mui_switch(int x, int y, int on, int dim)
 {
     int r = MUI_SW_H / 2;
-    int track = on ? MUI_ACCENT : MUI_TRACK_OFF;
+    int track = !on ? MUI_TRACK_OFF : dim ? MUI_DIM : MUI_ACCENT;
     bmp_fill(track, x + r, y, MUI_SW_W - 2 * r, MUI_SW_H);
     fill_circle(x + r, y + r, r - 1, track);
     fill_circle(x + MUI_SW_W - r, y + r, r - 1, track);
-    fill_circle(on ? x + MUI_SW_W - r : x + r, y + r, r - 4, on ? MUI_ACC_TEXT : MUI_KNOB_OFF);
+    fill_circle(on ? x + MUI_SW_W - r : x + r, y + r, r - 4, on && !dim ? MUI_ACC_TEXT : MUI_KNOB_OFF);
 }
 
 /* ">" (dir 1) or "<" (dir -1): half = half height = width, t = thickness */
@@ -512,7 +515,7 @@ static int mui_draw_row(struct menu_entry * entry, struct menu_display_info * in
     int is_switch = IS_BOOL(entry) && offish && entry->icon_type != IT_DICE && entry->icon_type != IT_ACTION;
     if (is_switch)
     {
-        mui_switch(x_right - MUI_SW_W, y + (MUI_ROW_H - MUI_SW_H) / 2, info->enabled && !bad);
+        mui_switch(x_right - MUI_SW_W, y + (MUI_ROW_H - MUI_SW_H) / 2, info->enabled, bad);
         x_right -= MUI_SW_W + 12;
         flags |= 1;
     }
@@ -907,15 +910,41 @@ static struct mui_hit mui_hit_test(int x, int y)
 #define MUI_EV_TOUCH_UP     0xA5    /* GUICMD_SINGLETOUCH_RELEASE */
 #define MUI_EV_TOUCH_MOVE   0xA6    /* repeats while the finger moves */
 #define MUI_DRAG_PX         14      /* movement that turns a tap into a drag */
+#define MUI_CLOSE_GRACE_MS  1000    /* v5.114: touches that start this soon after the ML menu closed stay ML's */
 
 static struct
 {
-    int owner;                      /* 0 = no touch, 1 = ML (taken), 2 = Canon (passed) */
+    int owner;                      /* 0 = no touch, 1 = ML (taken), 2 = Canon (passed), 3 = ML, menu just closed */
     int ok;                         /* this touch acts on the menu */
     int drag;
     int x0, y0, ly;
     struct mui_hit hit;
 } mt;
+
+/* v5.114: menu close tracking (menu.c menu_close() calls mui_menu_closing(1) first and mui_menu_closing(0) when done).
+ * v5.113 camera (2026-12-18): a finger-down that reached Canon 0.4 s after a Close tap, while Canon's live view was
+ * coming back, was followed by a freeze. Until MUI_CLOSE_GRACE_MS after the close finished, new touches are kept
+ * from Canon and do nothing. */
+static volatile int mui_closing;            /* menu_close() running */
+static volatile int mui_close_t;            /* get_ms_clock() when the last close finished */
+static volatile int mui_close_n;            /* closes so far (0 = none yet: no grace after power-on) */
+
+static void mui_menu_closing(int start)
+{
+    if (start)
+        mui_closing = 1;
+    else
+    {
+        mui_close_t = get_ms_clock();
+        mui_close_n++;
+        mui_closing = 0;
+    }
+}
+
+static int mui_close_grace(void)
+{
+    return mui_closing || (mui_close_n && get_ms_clock() - mui_close_t < MUI_CLOSE_GRACE_MS);
+}
 
 /* touch log ring (allocated when Debug > Touch log is first turned on) */
 struct mui_tlog
@@ -1031,10 +1060,24 @@ static void mui_tlog_task(void * unused)
     snprintf(head, sizeof(head), "=== Touch log on: %s, menu style %d, touch in menu %d, t %d ms\n",
              build_version, menu_style, menu_touch, get_ms_clock());
     mui_tlog_flush(head);
+    int seen_n = mui_close_n, hb_until = 0;
     while (mui_touch_log)
     {
         msleep(300);
-        mui_tlog_flush(0);
+        char line[120];
+        line[0] = 0;
+        int now = get_ms_clock();
+        if (mui_close_n != seen_n)
+        {
+            /* v5.114: mark each menu close, then 2 s of heartbeat lines (shows when the camera stopped) */
+            seen_n = mui_close_n;
+            hb_until = now + 2000;
+            snprintf(line, sizeof(line), "=== menu closed at %d ms\n", mui_close_t);
+        }
+        else if (hb_until && now < hb_until)
+            snprintf(line, sizeof(line), "%d hb menu %d gm %d lv %d disp %d\n", now, menu_shown ? 1 : 0,
+                     CURRENT_GUI_MODE, lv ? 1 : 0, DISPLAY_IS_ON ? 1 : 0);
+        mui_tlog_flush(line[0] ? line : 0);
     }
     mui_tlog_flush("=== Touch log off\n");
     mui_tlog_running = 0;
@@ -1182,13 +1225,15 @@ static int mui_touch_event(struct event * ev)
     if (p != MUI_EV_TOUCH_DOWN && p != MUI_EV_TOUCH_UP && p != MUI_EV_TOUCH_MOVE)
         return -1;
 
-    /* a touch belongs to whoever had it when the finger went down (keeps Canon's own down/up pairs whole) */
+    /* a touch belongs to whoever had it when the finger went down (keeps Canon's own down/up pairs whole);
+     * one that starts while the menu is closing or just closed is ML's too, but does nothing (owner 3) */
     if (p == MUI_EV_TOUCH_DOWN || mt.owner == 0)
-        mt.owner = menu_shown ? 1 : 2;
-    int take = mt.owner == 1;
+        mt.owner = menu_shown && !mui_closing ? 1 : mui_close_grace() ? 3 : 2;
+    int take = mt.owner == 1 || mt.owner == 3;
 
     int x = -1, y = -1;
-    int can_act = take && MUI_T && menu_touch && mui_hm.valid && DISPLAY_IS_ON && !mui_evf_active();
+    int can_act = mt.owner == 1 && menu_shown && MUI_T && menu_touch && mui_hm.valid && DISPLAY_IS_ON &&
+                  !mui_evf_active();
     int xy_ok = (can_act || mui_touch_log) ? mui_touch_xy(ev, &x, &y) : 0;   /* Canon's record is read only when needed */
     int act = 0;
 
@@ -1234,7 +1279,7 @@ static int mui_touch_event(struct event * ev)
         }
     }
 
-    mui_tlog_add(ev, take, act, x, y, xy_ok);
+    mui_tlog_add(ev, mt.owner == 3 ? 2 : take, act, x, y, xy_ok);    /* log: take 2 = kept after a close */
 
     if (p == MUI_EV_TOUCH_UP)
         mt.owner = 0;
