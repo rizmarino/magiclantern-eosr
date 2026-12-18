@@ -38,6 +38,7 @@
 static CONFIG_INT("menu.style", menu_style, 1);     /* 0 = Classic, 1 = Sidebar, 2 = Touch (v5.113) */
 static CONFIG_INT("menu.colors", menu_colors, 1);   /* index into mui_schemes; v5.62: default Amber (riz's pick) */
 static CONFIG_INT("menu.touch", menu_touch, 1);     /* v5.113: taps act in the Touch style */
+static CONFIG_INT("menu.smooth", menu_smooth, 1);   /* v5.115: Touch style lists / tabs follow the finger and glide */
 static int mui_touch_log = 0;                       /* v5.113: Debug > Touch log (OFF at every power-on) */
 
 /* palette slots (index = MUI_COLOR_FIRST + slot) */
@@ -70,6 +71,7 @@ static const uint32_t mui_schemes[MUI_NSCHEMES][MUI_NCOLORS] = {
 
 /* layout: Sidebar values, or Touch values when Menu style = Touch */
 #define MUI_T           (menu_style == 2)
+#define MUI_SMOOTH      (MUI_T && menu_smooth)
 #define MUI_SB_W        (MUI_T ? 170 : 168) /* sidebar width */
 #define MUI_LIST_X      (MUI_SB_W + 16)
 #define MUI_LIST_R      (MUI_T ? 650 : 704) /* right edge of the row text area (Touch: of the switch) */
@@ -109,10 +111,10 @@ struct mui_hitmap
     int ntabs, tab_h;
     struct menu * tab_m[8];
     int tab_y[8];
-    int nrows;
-    struct menu_entry * row_e[5];
-    int row_y[5];
-    int row_flags[5];               /* 1 = switch, 2 = submenu strip */
+    int nrows;                      /* up to 6: a scrolling list shows parts of 6 rows */
+    struct menu_entry * row_e[6];
+    int row_y[6];
+    int row_flags[6];               /* 1 = switch, 2 = submenu strip */
     int panel;                      /* choice panel open */
     struct mui_rect pan;
     int nopt;
@@ -279,6 +281,126 @@ static void mui_draw_tabs(struct menu * root, int in_submenu)
     }
 }
 
+/* ---------------------------------------------------------------- v5.115: smooth scrolling (Touch style)
+ * The list and the tab column each keep a position in pixels. A drag moves it with the finger; letting go glides it
+ * (ease-out, starting at the finger's speed) to a whole row / tab, further along after a flick. A key press that
+ * moves the window glides too. While a glide runs, menu_redraw_task draws a frame every ~10 ms (mui_scroll_gliding)
+ * and redraw_task pushes every 10 ms instead of 50 (r_menu_fast). A touch on a gliding list / column stops it. */
+struct mui_scroll
+{
+    int px;                         /* pixels from the top of the list / column */
+    int anim, from, to, t0, dur;    /* glide */
+    int drag, grab_px, grab_y;      /* finger moving it */
+    int st[4], sy[4], sn;           /* last finger samples (ms, y) for the flick speed */
+    int unit, max;                  /* row / tab height; largest px (set when drawn) */
+    void * owner;                   /* list: the menu it shows; tabs: set once placed */
+};
+static struct mui_scroll mui_ls, mui_ts;
+
+#ifndef MUI_HOST
+extern volatile int r_menu_fast;    /* bmp.c */
+#define MUI_SET_FAST(v) (r_menu_fast = (v))
+#else
+#define MUI_SET_FAST(v) ((void)(v))
+#endif
+
+static int mui_scroll_now(struct mui_scroll * s)
+{
+    if (s->anim)
+    {
+        int t = get_ms_clock() - s->t0;
+        if (t >= s->dur || t < 0)
+        {
+            s->px = s->to;
+            s->anim = 0;
+        }
+        else
+        {
+            int r = 1024 - t * 1024 / s->dur;           /* 1 - progress, in 1/1024 */
+            int k = r * r / 1024 * r / 1024;            /* (1 - progress)^3: ease-out cubic */
+            s->px = s->to - (s->to - s->from) * k / 1024;
+        }
+    }
+    return s->px;
+}
+
+static void mui_glide(struct mui_scroll * s, int to, int dur)
+{
+    int from = mui_scroll_now(s);
+    s->anim = 0;
+    s->from = from; s->to = to; s->t0 = get_ms_clock(); s->dur = MAX(dur, 1);
+    if (to == from) s->px = to;
+    else s->anim = 1;
+}
+
+static int mui_scroll_gliding(void)
+{
+    if (!MUI_T) return 0;
+    mui_scroll_now(&mui_ls);            /* a glide that ran out ends here too, even if no frame was drawn */
+    mui_scroll_now(&mui_ts);
+    return mui_ls.anim || mui_ts.anim;
+}
+
+static int mui_scroll_busy(void)
+{
+    return MUI_T && (mui_ls.anim || mui_ts.anim || mui_ls.drag || mui_ts.drag);
+}
+
+/* finger takes it at y (a glide stops where it is) */
+static void mui_scroll_grab(struct mui_scroll * s, int y)
+{
+    s->px = mui_scroll_now(s);
+    s->anim = 0;
+    s->grab_px = s->px;
+    s->grab_y = y;
+    s->sn = 0;
+    s->drag = 1;
+}
+
+static int mui_scroll_follow(struct mui_scroll * s, int y)
+{
+    s->px = COERCE(s->grab_px - (y - s->grab_y), 0, s->max);
+    int i = s->sn % 4;
+    s->st[i] = get_ms_clock();
+    s->sy[i] = y;
+    s->sn++;
+    return s->px;
+}
+
+/* finger lifted: glide to a whole row / tab, further along after a flick; returns where it stops (px) */
+static int mui_scroll_release(struct mui_scroll * s)
+{
+    s->drag = 0;
+    int v = 0;                                      /* px per second, + = toward later rows */
+    if (s->sn >= 2)
+    {
+        int last = (s->sn - 1) % 4, old = last;
+        for (int k = 1; k < MIN(s->sn, 4); k++)
+        {
+            int i = (s->sn - 1 - k) % 4;
+            if (s->st[last] - s->st[i] > 100) break;
+            old = i;
+        }
+        int dt = s->st[last] - s->st[old];
+        if (dt > 0 && get_ms_clock() - s->st[last] < 60)    /* a finger that stopped before lifting: no flick */
+            v = COERCE((s->sy[old] - s->sy[last]) * 1000 / dt, -4000, 4000);
+    }
+    int u = MAX(s->unit, 1);
+    int px = s->px;
+    int flick = ABS(v) >= 300;
+    int proj = flick ? px + v * 3 / 10 : px;        /* a flick carries on ~0.3 s at the finger's speed */
+    int to = COERCE((MAX(proj, 0) + u / 2) / u * u, 0, s->max / u * u);
+    int dist = ABS(to - px);
+    int dur = flick ? COERCE(dist * 3000 / ABS(v), 180, 700) : COERCE(dist * 3, 80, 220);
+    mui_glide(s, to, dur);
+    return to;
+}
+
+/* v5.115 touch log: frames drawn per scroll (drag + glide), to measure how smooth it is on the camera */
+static struct { int on, what, t0, frames, us_sum, us_max, ref0, push_max; } mui_ss;
+static char mui_ss_note[200];
+static volatile int mui_ss_seq;
+
 /* Touch: tab column below the header, 6 tabs of 61 px, a window around the current tab if there are more */
 static void mui_draw_tabs_touch(struct menu * root, int in_submenu, struct mui_hitmap * hm)
 {
@@ -296,15 +418,37 @@ static void mui_draw_tabs_touch(struct menu * root, int in_submenu, struct mui_h
     if (!n) return;
 
     int shown = MIN(n, (bot - top) / th);
-    shown = MIN(shown, COUNT(hm->tab_m));
-    int first = n > shown ? COERCE(sel - (shown - 1) / 2, 0, n - shown) : 0;
+    shown = MIN(shown, COUNT(hm->tab_m) - 1);
+    int centred = n > shown ? COERCE(sel - (shown - 1) / 2, 0, n - shown) : 0;
+    int first = centred, off = 0, more_up = first > 0, more_down = first + shown < n;
     int name_h = fontspec_font(FONT_MED_LARGE)->height;
 
-    int i = 0, y = top;
+    if (MUI_SMOOTH)
+    {
+        /* v5.115: the column has its own position; a drag scrolls it without changing the tab. It moves by itself
+         * only to bring the current tab into view (keys, or a tab picked elsewhere). */
+        struct mui_scroll * s = &mui_ts;
+        s->unit = th;
+        s->max = (n - shown) * th;
+        if (!s->owner)
+        {
+            s->owner = root;
+            s->px = centred * th;
+        }
+        else if (!s->drag && !s->anim && (sel * th < s->px || (sel + 1) * th > s->px + shown * th))
+            mui_glide(s, centred * th, 180);
+        int px = COERCE(mui_scroll_now(s), 0, s->max);
+        first = px / th;
+        off = px % th;
+        more_up = px > 0;
+        more_down = px < s->max;
+    }
+
+    int i = 0, y = top - off;
     for (struct menu * m = root; m; m = m->next)
     {
         if (!mui_tab_listed(m)) continue;
-        if (i >= first && i < first + shown)
+        if (i >= first && y < bot)
         {
             int bg = MUI_SIDE, fg = MUI_MUTED;
             if (m->selected)
@@ -313,7 +457,7 @@ static void mui_draw_tabs_touch(struct menu * root, int in_submenu, struct mui_h
                 fg = in_submenu ? MUI_SEL_TEXT : MUI_ACC_TEXT;
                 bmp_fill(bg, 0, y, MUI_SB_W, th);
             }
-            else if (i < first + shown - 1)
+            else if (y + th < bot)
             {
                 draw_line(12, y + th - 1, MUI_SB_W - 12, y + th - 1, MUI_LINE);
             }
@@ -331,10 +475,10 @@ static void mui_draw_tabs_touch(struct menu * root, int in_submenu, struct mui_h
     }
 
     /* more tabs above / below: drag the column */
-    if (first > 0)
-        mui_tri(MUI_SB_W - 20, top + 5, -1, first == sel ? MUI_ACC_TEXT : MUI_MUTED);
-    if (first + shown < n)
-        mui_tri(MUI_SB_W - 20, top + shown * th - 11, 1, first + shown - 1 == sel ? MUI_ACC_TEXT : MUI_MUTED);
+    if (more_up)
+        mui_tri(MUI_SB_W - 20, top + 5, -1, first == sel && !off ? MUI_ACC_TEXT : MUI_MUTED);
+    if (more_down)
+        mui_tri(MUI_SB_W - 20, top + shown * th - 11, 1, first + shown - 1 == sel && !off ? MUI_ACC_TEXT : MUI_MUTED);
 }
 
 /* Touch: header button with a "<" (back) or a centred label */
@@ -597,6 +741,67 @@ static int mui_draw_row(struct menu_entry * entry, struct menu_display_info * in
     return flags;
 }
 
+/* footer lines of the selected entry (help, second help line or the list of choices, warning) */
+static void mui_footer_info(struct menu_entry * entry, struct menu_display_info * info, char * help1, char * help2,
+                            char * warning, int * warning_level)
+{
+    char tmp[MENU_MAX_HELP_LEN];
+    const char * h1 = entry->help ? menu_help_get_line(entry->help, SELECTED_INDEX(entry), tmp) : info->help;
+    snprintf(help1, MENU_MAX_HELP_LEN, "%s", h1 ? h1 : "");
+    if (info->help[0] && h1 != info->help)
+        snprintf(help2, MENU_MAX_HELP_LEN, "%s", info->help);
+    else if (entry->help2)
+        snprintf(help2, MENU_MAX_HELP_LEN, "%s", menu_help_get_line(entry->help2, SELECTED_INDEX(entry), tmp));
+    if (!help2[0] && NUM_CHOICES(entry) > 2 && NUM_CHOICES(entry) < 10)
+    {
+        /* default second line: the list of choices, as Classic */
+        for (int i = entry->min; i <= entry->max; i++)
+        {
+            if (bmp_string_width(FONT_MED, help2) > 700) break;
+            int len = strlen(help2);
+            snprintf(help2 + len, MENU_MAX_HELP_LEN - len, "%s%s", pickbox_string(entry, i), i < entry->max ? " / " : ".");
+        }
+    }
+    snprintf(warning, MENU_MAX_WARNING_LEN, "%s", info->warning);
+    *warning_level = info->warning_level;
+}
+
+/* header: TAB or TAB > SUBMENU, position, Touch buttons */
+static void mui_draw_header(struct menu * menu, struct menu * submenu, int count, int pos)
+{
+    int T = MUI_T;
+    char hdr[80];
+    struct menu * top = get_selected_toplevel_menu();
+    if (submenu)
+        snprintf(hdr, sizeof(hdr), "%s > %s", top ? top->name : "", submenu->name);
+    else
+        snprintf(hdr, sizeof(hdr), "%s", menu->name);
+    mui_upper(hdr);
+
+    char buf[90];
+    int fnt_h = FONT(FONT_MED, MUI_MUTED, MUI_BG);
+    int pos_w = 0;
+    int hdr_y = T ? (MUI_HDR_H - (int)font_med.height) / 2 : 8;
+    int hdr_r = T ? MUI_INFO_X - 14 : MUI_LIST_R;
+    if (count > MUI_ROWS)
+    {
+        char p[20];
+        snprintf(p, sizeof(p), "%d/%d", pos, count);
+        pos_w = bmp_string_width(fnt_h, p);
+        bmp_printf(fnt_h, hdr_r - pos_w, hdr_y, "%s", p);
+    }
+    mui_clip(buf, sizeof(buf), fnt_h, hdr, hdr_r - MUI_LIST_X - pos_w - 16);
+    bmp_printf(fnt_h, MUI_LIST_X, hdr_y, "%s", buf);
+
+    if (T)
+    {
+        /* Back button = MENU: closes the choice panel / submenu, or the ML menu at the top level */
+        const char * back = edit_mode ? "Done" : submenu_level ? "Back" : "Close";
+        mui_button(MUI_BACK_X, MUI_BTN_Y, MUI_BACK_W, MUI_BTN_H, back, 1);
+        mui_button(MUI_INFO_X, MUI_BTN_Y, MUI_INFO_W, MUI_BTN_H, "INFO", 0);
+    }
+}
+
 /* draws the whole menu; 0 = not drawn (caller draws Classic) */
 static int mui_display(struct menu * root, struct menu * submenu)
 {
@@ -650,58 +855,31 @@ static int mui_display(struct menu * root, struct menu * submenu)
     memset(hm, 0, sizeof(*hm));
     hm->edit = edit_mode;
 
-    /* background */
+    /* scroll stats (touch log): a frame of a drag or glide */
+    int busy = MUI_SMOOTH && mui_scroll_busy();
+    uint32_t t_us = (uint32_t) get_us_clock();
+
+    /* background (Touch: header and footer are painted after the list and tabs, over rows scrolled under them) */
     if (T)
     {
-        bmp_fill(MUI_BG, 0, 0, 720, MUI_HDR_H);
-        draw_line(0, MUI_HDR_H - 1, 719, MUI_HDR_H - 1, MUI_LINE);
         bmp_fill(MUI_BG, MUI_SB_W, MUI_HDR_H, 720 - MUI_SB_W, MUI_FOOT_Y - MUI_HDR_H);
     }
     else
     {
         bmp_fill(MUI_BG, MUI_SB_W, 0, 720 - MUI_SB_W, MUI_FOOT_Y);
+        bmp_fill(MUI_BG, 0, MUI_FOOT_Y, 720, 480 - MUI_FOOT_Y);
+        draw_line(0, MUI_FOOT_Y, 719, MUI_FOOT_Y, MUI_LINE);
     }
-    bmp_fill(MUI_BG, 0, MUI_FOOT_Y, 720, 480 - MUI_FOOT_Y);
-    draw_line(0, MUI_FOOT_Y, 719, MUI_FOOT_Y, MUI_LINE);
 
     if (T)
         mui_draw_tabs_touch(root, submenu != 0, hm);
     else
         mui_draw_tabs(root, submenu != 0);
 
-    /* header: TAB or TAB > SUBMENU */
-    char hdr[80];
-    struct menu * top = get_selected_toplevel_menu();
-    if (submenu)
-        snprintf(hdr, sizeof(hdr), "%s > %s", top ? top->name : "", submenu->name);
-    else
-        snprintf(hdr, sizeof(hdr), "%s", menu->name);
-    mui_upper(hdr);
-
     int count = get_menu_visible_count(menu);
     int pos = get_menu_selected_pos(menu);
-    char buf[90];
-    int fnt_h = FONT(FONT_MED, MUI_MUTED, MUI_BG);
-    int pos_w = 0;
-    int hdr_y = T ? (MUI_HDR_H - (int)font_med.height) / 2 : 8;
-    int hdr_r = T ? MUI_INFO_X - 14 : MUI_LIST_R;
-    if (count > MUI_ROWS)
-    {
-        char p[20];
-        snprintf(p, sizeof(p), "%d/%d", pos, count);
-        pos_w = bmp_string_width(fnt_h, p);
-        bmp_printf(fnt_h, hdr_r - pos_w, hdr_y, "%s", p);
-    }
-    mui_clip(buf, sizeof(buf), fnt_h, hdr, hdr_r - MUI_LIST_X - pos_w - 16);
-    bmp_printf(fnt_h, MUI_LIST_X, hdr_y, "%s", buf);
-
-    if (T)
-    {
-        /* Back button = MENU: closes the choice panel / submenu, or the ML menu at the top level */
-        const char * back = edit_mode ? "Done" : submenu_level ? "Back" : "Close";
-        mui_button(MUI_BACK_X, MUI_BTN_Y, MUI_BACK_W, MUI_BTN_H, back, 1);
-        mui_button(MUI_INFO_X, MUI_BTN_Y, MUI_INFO_W, MUI_BTN_H, "INFO", 0);
-    }
+    if (!T)
+        mui_draw_header(menu, submenu, count, pos);
 
     /* scroll window (same field as Classic, so switching styles keeps the place) */
     int sp = menu->scroll_pos;
@@ -711,6 +889,27 @@ static int mui_display(struct menu * root, struct menu * submenu)
     sp = MAX(sp, 0);
     menu->scroll_pos = sp;
 
+    /* where the list is drawn, in pixels: whole rows at sp, or (v5.115 smooth) wherever the finger / glide has it */
+    int lmax = MAX(count - MUI_ROWS, 0) * MUI_ROW_H;
+    int lpx = sp * MUI_ROW_H;
+    if (MUI_SMOOTH)
+    {
+        struct mui_scroll * ls = &mui_ls;
+        ls->unit = MUI_ROW_H;
+        ls->max = lmax;
+        if (ls->owner != menu)
+        {
+            ls->owner = menu;
+            ls->anim = ls->drag = 0;
+            ls->px = lpx;
+        }
+        else if (!ls->drag && !ls->anim && ls->px != lpx)
+            mui_glide(ls, lpx, 150);                    /* keys moved the window: glide there */
+        lpx = COERCE(mui_scroll_now(ls), 0, lmax);
+    }
+    int first = lpx / MUI_ROW_H;
+    int list_bot = MUI_HDR_H + MUI_ROWS * MUI_ROW_H;
+
     /* footer data of the selected entry, kept while the static info buffers get reused */
     char help1[MENU_MAX_HELP_LEN] = "";
     char help2[MENU_MAX_HELP_LEN] = "";
@@ -719,12 +918,12 @@ static int mui_display(struct menu * root, struct menu * submenu)
     int sel_row_y = -1;
     struct menu_entry * sel_entry = 0;
 
-    int y = MUI_HDR_H;
+    int y = MUI_HDR_H - lpx % MUI_ROW_H;
     int skipped = 0, drawn = 0;
-    for (struct menu_entry * entry = menu->children; entry && drawn < MUI_ROWS; entry = entry->next)
+    for (struct menu_entry * entry = menu->children; entry && y < list_bot && drawn < MUI_ROWS + 1; entry = entry->next)
     {
         if (!is_visible(entry)) continue;
-        if (skipped < sp) { skipped++; continue; }
+        if (skipped < first) { skipped++; continue; }
 
         int cd = mui_entry_info(menu, entry, &info, 0, y);
         if (cd == CUSTOM_DRAW_DO_NOT_DRAW)
@@ -743,24 +942,7 @@ static int mui_display(struct menu * root, struct menu * submenu)
         {
             sel_entry = entry;
             sel_row_y = y;
-            char tmp[MENU_MAX_HELP_LEN];
-            const char * h1 = entry->help ? menu_help_get_line(entry->help, SELECTED_INDEX(entry), tmp) : info.help;
-            snprintf(help1, sizeof(help1), "%s", h1 ? h1 : "");
-            if (info.help[0] && h1 != info.help)
-                snprintf(help2, sizeof(help2), "%s", info.help);
-            else if (entry->help2)
-                snprintf(help2, sizeof(help2), "%s", menu_help_get_line(entry->help2, SELECTED_INDEX(entry), tmp));
-            if (!help2[0] && NUM_CHOICES(entry) > 2 && NUM_CHOICES(entry) < 10)
-            {
-                /* default second line: the list of choices, as Classic */
-                for (int i = entry->min; i <= entry->max; i++)
-                {
-                    if (bmp_string_width(FONT_MED, help2) > 700) break;
-                    STR_APPEND(help2, "%s%s", pickbox_string(entry, i), i < entry->max ? " / " : ".");
-                }
-            }
-            snprintf(warning, sizeof(warning), "%s", info.warning);
-            warning_level = info.warning_level;
+            mui_footer_info(entry, &info, help1, help2, warning, &warning_level);
         }
 
         y += MUI_ROW_H;
@@ -773,12 +955,37 @@ static int mui_display(struct menu * root, struct menu * submenu)
         bmp_printf(fnt, MUI_LIST_X, MUI_HDR_H + 10, "%s", "(empty)");
     }
 
+    if (!sel_entry && T)
+    {
+        /* the selection is outside the rows shown (list still gliding): its help in the footer all the same */
+        struct menu_entry * e = get_selected_menu_entry(menu);
+        if (e && is_visible(e))
+        {
+            mui_entry_info(menu, e, &info, 0, 0);
+            sel_entry = e;
+            mui_footer_info(e, &info, help1, help2, warning, &warning_level);
+        }
+    }
+
+    if (T)
+    {
+        /* header and footer over the rows / tabs scrolled under them */
+        bmp_fill(MUI_BG, 0, 0, 720, MUI_HDR_H);
+        draw_line(0, MUI_HDR_H - 1, 719, MUI_HDR_H - 1, MUI_LINE);
+        mui_draw_header(menu, submenu, count, pos);
+        bmp_fill(MUI_BG, 0, MUI_FOOT_Y, 720, 480 - MUI_FOOT_Y);
+        draw_line(0, MUI_FOOT_Y, 719, MUI_FOOT_Y, MUI_LINE);
+        /* parts of rows / tabs below or above the 720x480 screen (the layer is 960x540): back to empty */
+        bmp_fill(0, 0, MUI_HDR_H - MUI_ROW_H, 720, MUI_ROW_H - MUI_HDR_H);
+        bmp_fill(0, 0, 480, 720, MUI_FOOT_Y + MUI_ROW_H - 480);
+    }
+
     /* scroll bar */
     if (count > MUI_ROWS)
     {
         int top_y = MUI_HDR_H, h = MUI_ROWS * MUI_ROW_H;
         int th = MAX(h * MUI_ROWS / count, 16);
-        int ty = top_y + (h - th) * sp / MAX(count - MUI_ROWS, 1);
+        int ty = top_y + (h - th) * lpx / MAX(lmax, 1);
         int sx = T ? 715 : 714;
         bmp_fill(MUI_LINE, sx, top_y, 3, h);
         bmp_fill(MUI_MUTED, sx, ty, 3, th);
@@ -812,6 +1019,42 @@ static int mui_display(struct menu * root, struct menu * submenu)
         if (edit_mode && CAN_HAVE_PICKBOX(sel_entry))
             mui_draw_choices(sel_entry, sel_row_y, hm);
     }
+
+    /* v5.115 scroll stats: one touch log line per scroll (drag and / or glide) */
+    if (busy || mui_ss.on)
+    {
+        uint32_t dt = (uint32_t) get_us_clock() - t_us;
+#ifndef MUI_HOST
+        extern uint32_t r_refresh_count, r_refresh_us_last;
+        uint32_t refs = r_refresh_count, push = r_refresh_us_last;
+#else
+        uint32_t refs = 0, push = 0;
+#endif
+        if (!mui_ss.on)
+        {
+            memset(&mui_ss, 0, sizeof(mui_ss));
+            mui_ss.on = 1;
+            mui_ss.t0 = get_ms_clock();
+            mui_ss.ref0 = refs;
+        }
+        mui_ss.what |= (mui_ls.drag || mui_ls.anim ? 1 : 0) | (mui_ts.drag || mui_ts.anim ? 2 : 0);
+        mui_ss.frames++;
+        mui_ss.us_sum += dt;
+        mui_ss.us_max = MAX(mui_ss.us_max, (int) dt);
+        mui_ss.push_max = MAX(mui_ss.push_max, (int) push);
+        if (!mui_scroll_busy())
+        {
+            int ms = MAX(get_ms_clock() - mui_ss.t0, 1);
+            snprintf(mui_ss_note, sizeof(mui_ss_note),
+                     "%d scroll %s: %d ms, %d frames (%d fps), draw avg %d max %d ms, pushes %d, push max %d ms\n",
+                     get_ms_clock(), mui_ss.what == 3 ? "list+tabs" : mui_ss.what == 2 ? "tabs" : "list", ms,
+                     mui_ss.frames, mui_ss.frames * 1000 / ms, mui_ss.us_sum / mui_ss.frames / 1000,
+                     mui_ss.us_max / 1000, (int)(refs - mui_ss.ref0), mui_ss.push_max / 1000);
+            mui_ss_seq++;
+            mui_ss.on = 0;
+        }
+    }
+    MUI_SET_FAST(MUI_SMOOTH && mui_scroll_busy());
 
     if (mui_boot_state == 1)
     {
@@ -917,6 +1160,7 @@ static struct
     int owner;                      /* 0 = no touch, 1 = ML (taken), 2 = Canon (passed), 3 = ML, menu just closed */
     int ok;                         /* this touch acts on the menu */
     int drag;
+    int caught;                     /* v5.115: it stopped a glide, so it isn't a tap */
     int x0, y0, ly;
     struct mui_hit hit;
 } mt;
@@ -932,7 +1176,14 @@ static volatile int mui_close_n;            /* closes so far (0 = none yet: no g
 static void mui_menu_closing(int start)
 {
     if (start)
+    {
         mui_closing = 1;
+        /* v5.115: a closing menu stops its scrolls where they are */
+        if (mui_ls.anim) mui_ls.px = mui_ls.to;
+        if (mui_ts.anim) mui_ts.px = mui_ts.to;
+        mui_ls.anim = mui_ts.anim = mui_ls.drag = mui_ts.drag = 0;
+        MUI_SET_FAST(0);
+    }
     else
     {
         mui_close_t = get_ms_clock();
@@ -1060,13 +1311,21 @@ static void mui_tlog_task(void * unused)
     snprintf(head, sizeof(head), "=== Touch log on: %s, menu style %d, touch in menu %d, t %d ms\n",
              build_version, menu_style, menu_touch, get_ms_clock());
     mui_tlog_flush(head);
-    int seen_n = mui_close_n, hb_until = 0;
+    int seen_n = mui_close_n, hb_until = 0, seen_ss = mui_ss_seq;
     while (mui_touch_log)
     {
         msleep(300);
-        char line[120];
+        char line[200];
         line[0] = 0;
         int now = get_ms_clock();
+        if (mui_ss_seq != seen_ss)
+        {
+            /* v5.115: frames per scroll (only the newest if several ended within 300 ms) */
+            seen_ss = mui_ss_seq;
+            snprintf(line, sizeof(line), "%s", mui_ss_note);
+            mui_tlog_flush(line);
+            line[0] = 0;
+        }
         if (mui_close_n != seen_n)
         {
             /* v5.114: mark each menu close, then 2 s of heartbeat lines (shows when the camera stopped) */
@@ -1123,19 +1382,46 @@ static void mui_goto_tab(struct menu * m)
     menu_redraw_full();
 }
 
-/* list scroll by d rows (+1 = show later entries); the selection stays inside the window */
-static void mui_scroll_list(struct menu * menu, int d)
+/* list window starts at row sp; the selection moves inside it (as the arrow keys would) */
+static void mui_set_list_window(struct menu * menu, int sp)
 {
     int count = get_menu_visible_count(menu);
     if (count <= MUI_ROWS) return;
-    int sp = COERCE(menu->scroll_pos + d, 0, count - MUI_ROWS);
-    if (sp == menu->scroll_pos) return;
+    sp = COERCE(sp, 0, count - MUI_ROWS);
     menu->scroll_pos = sp;
     int pos = get_menu_selected_pos(menu);
     for (int i = 0; i < count && pos <= sp; i++, pos++)
         menu_entry_move(menu, 1);
     for (int i = 0; i < count && pos > sp + MUI_ROWS; i++, pos--)
         menu_entry_move(menu, -1);
+}
+
+/* list scroll by d rows (+1 = show later entries) */
+static void mui_scroll_list(struct menu * menu, int d)
+{
+    int count = get_menu_visible_count(menu);
+    if (count <= MUI_ROWS) return;
+    int sp = COERCE(menu->scroll_pos + d, 0, count - MUI_ROWS);
+    if (sp == menu->scroll_pos) return;
+    mui_set_list_window(menu, sp);
+}
+
+/* v5.115: the smooth scroller a touch on this target moves (0 = none: choice panel, buttons, editing) */
+static struct mui_scroll * mui_hit_scroller(int kind)
+{
+    if (!MUI_SMOOTH || menu_help_active) return 0;
+    if (kind == MH_TAB) return &mui_ts;
+    if ((kind == MH_ROW || kind == MH_SWITCH || kind == MH_SUB || kind == MH_LIST) && !edit_mode && !mui_hm.edit)
+        return &mui_ls;
+    return 0;
+}
+
+/* v5.115: the list moved to px: the window (scroll_pos, selection) follows, to the nearest whole row */
+static void mui_list_follow(int px)
+{
+    struct menu * menu = get_current_menu_or_submenu();
+    if (menu && menu == mui_ls.owner)
+        mui_set_list_window(menu, (px + MUI_ROW_H / 2) / MUI_ROW_H);
 }
 
 /* choice panel: set the value to v (wheel steps toward it), then close the panel */
@@ -1243,29 +1529,63 @@ static int mui_touch_event(struct event * ev)
         {
             mt.ok = can_act && xy_ok;
             mt.drag = 0;
+            mt.caught = 0;
             mt.x0 = x; mt.y0 = y; mt.ly = y;
             mt.hit = mt.ok ? mui_hit_test(x, y) : (struct mui_hit) { MH_NONE, 0, 0 };
             act = mt.hit.kind;
+            struct mui_scroll * sc = mt.ok ? mui_hit_scroller(mt.hit.kind) : 0;
+            if (sc && sc->anim)
+            {
+                /* v5.115: a touch on a gliding list / column stops it there (not a tap) */
+                sc->px = mui_scroll_now(sc);
+                sc->anim = 0;
+                sc->sn = 0;
+                mt.caught = 1;
+                act = 20 + mt.hit.kind;
+                menu_redraw();
+            }
         }
         else if (p == MUI_EV_TOUCH_MOVE)
         {
             if (mt.ok && xy_ok)
             {
+                struct mui_scroll * sc = mui_hit_scroller(mt.hit.kind);
                 if (!mt.drag && (ABS(x - mt.x0) > MUI_DRAG_PX || ABS(y - mt.y0) > MUI_DRAG_PX))
                 {
                     mt.drag = 1;
                     mt.ly = mt.y0;
+                    /* v5.115: the content follows the finger from where the move passed the tap slack */
+                    if (sc) mui_scroll_grab(sc, mt.y0 + COERCE(y - mt.y0, -MUI_DRAG_PX, MUI_DRAG_PX));
                 }
                 if (mt.drag)
                 {
-                    mui_touch_drag(y);
+                    if (sc && sc->drag)
+                    {
+                        int px = mui_scroll_follow(sc, y);
+                        if (sc == &mui_ls) mui_list_follow(px);
+                        MUI_SET_FAST(1);
+                        menu_redraw();
+                    }
+                    else
+                        mui_touch_drag(y);
                     act = 100 + mt.hit.kind;
                 }
             }
         }
         else
         {
-            if (mt.ok && !mt.drag)
+            struct mui_scroll * sc = mt.ok ? mui_hit_scroller(mt.hit.kind) : 0;
+            if (sc && (sc->drag || mt.caught))
+            {
+                /* v5.115: let go of a dragged / caught list or column: it glides to a whole row / tab */
+                if (sc->drag && xy_ok) mui_scroll_follow(sc, y);
+                int to = mui_scroll_release(sc);
+                if (sc == &mui_ls) mui_list_follow(to);
+                MUI_SET_FAST(mui_scroll_busy());
+                menu_redraw();
+                act = 300 + mt.hit.kind;
+            }
+            else if (mt.ok && !mt.drag)
             {
                 /* a tap counts if the finger lifts on the same target (or the up event has no position) */
                 struct mui_hit up = xy_ok ? mui_hit_test(x, y) : mt.hit;
@@ -1296,6 +1616,12 @@ static MENU_UPDATE_FUNC(mui_touch_update)
 {
     if (menu_style != 2)
         MENU_SET_WARNING(MENU_WARN_ADVICE, "Only the Touch menu style reacts to taps.");
+}
+
+static MENU_UPDATE_FUNC(mui_smooth_update)
+{
+    if (menu_style != 2)
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "Only the Touch menu style scrolls this way.");
 }
 
 static struct menu_entry mui_prefs_menu[] = {
@@ -1329,6 +1655,14 @@ static struct menu_entry mui_prefs_menu[] = {
         .update     = mui_touch_update,
         .help       = "Touch style: tap a tab, row, switch or >. Drag to scroll.",
         .help2      = "Touches stay in ML while the menu is open. EVF: taps ignored.",
+    },
+    {
+        .name       = "Smooth scrolling",
+        .priv       = &menu_smooth,
+        .max        = 1,
+        .update     = mui_smooth_update,
+        .help       = "Touch style: lists and tabs follow the finger and glide.",
+        .help2      = "OFF: drags move whole rows; dragging the tabs changes tab.",
     },
 };
 

@@ -472,6 +472,7 @@ static int r_mute_step(void)
  * half-painted menu: tab bar and items flicker. menu.c wraps each redraw in begin/end: begin stops new conversions
  * and waits for a running one (r_in_refresh) to finish; end pushes the finished frame once. */
 volatile int r_menu_hold;
+volatile int r_menu_fast;   /* v5.115: a Touch-style menu scroll moves (menu_sidebar_r.c): push every 10 ms, not 50 */
 static volatile int r_in_refresh;
 uint32_t r_menu_hold_waits;                     /* redraws that had to wait for a running conversion */
 void r_menu_draw_begin(void)
@@ -532,7 +533,7 @@ void refresh_yuv_from_rgb_task(void *unused)
         // riz/eosr: poll faster for LV overlays; menu keeps the stock 50 ms (faster refreshes caught it mid-draw)
         // v4.5: a game/tool that blocks menu redraws (arkanoid) owns the screen: 20 ms, like LV overlays
         extern int menu_redraw_blocked;
-        msleep(gui_menu_shown() && !menu_redraw_blocked ? 50 : ml_refresh_display_needed ? 10 : 20);
+        msleep(gui_menu_shown() && !menu_redraw_blocked ? (r_menu_fast ? 10 : 50) : ml_refresh_display_needed ? 10 : 20);
         #else
         msleep(50); // max 20 fps refresh
         #endif

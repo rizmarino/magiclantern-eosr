@@ -4991,7 +4991,17 @@ menu_redraw_task()
     {
         /* this loop will only receive redraw messages */
         int msg;
+#ifdef MENU_SIDEBAR_UI
+        /* v5.115: while a Touch-style scroll glides, a frame every ~10 ms without waiting for a message */
+        int err = msg_queue_receive(menu_redraw_queue, (struct event**)&msg, mui_scroll_gliding() ? 10 : 500);
+        if (err && mui_scroll_gliding() && gui_menu_shown() && !menu_redraw_blocked)
+        {
+            menu_redraw_do();
+            continue;
+        }
+#else
         int err = msg_queue_receive(menu_redraw_queue, (struct event**)&msg, 500);
+#endif
         if (err) {
             #if defined(CONFIG_R) && defined(CONFIG_MENU_TIMEOUT_FIX)
             /* v4.6: with no key presses (e.g. a game blocking menu redraws) no redraw message arrives, so the
