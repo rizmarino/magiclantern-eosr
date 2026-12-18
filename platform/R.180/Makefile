@@ -73,6 +73,7 @@ ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrc1_r.o     # v5.101 Debug > HFR C1 stage / 
 endif
 endif
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/tall4k_r.o     # v4.61 taller 4K: Movie > RAW video (R) > 4K frame height + Debug > Taller 4K tests
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/fastro_r.o     # v5.119 Movie > RAW video (R) / 4K tall/wide (R) > Fast readout (4K AF-off line HD 1270, card t_6215ae9b stage E)
 # v4.88: test-only code in crxtest_r / silenttest_r / rectest_r / tall4k_r sits under #ifdef R_TESTS (not built)
 # v4.55: dualiso_r.o (Shoot > Dual ISO (test)) left out of the product build: no per-line ISO control found on the R
 # in stills (parked 2026-11-11). v5.97: back in research kits only (R_TESTS list above; skill references/dual-iso.md)

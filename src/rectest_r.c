@@ -309,7 +309,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.118"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.119"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -1041,6 +1041,11 @@ extern int tall4k_width(void);           /* v5.03 tall4k_r.c: held frame width (
 extern int tall4k_wfield(void);          /* v5.03: its 10-bit width field (3040 / 3200) */
 extern int tall4k_open_gate(void);       /* v5.70: 4K tall/wide Open gate 3:2 held (Tall frame, record 3840x2560) */
 extern int tall4k_held_mode(void);       /* v5.107: t4.mode value of the frame held now, 0 = none (readout figure) */
+extern int fro_on;                       /* v5.119 fastro_r.c: Movie > RAW video (R) / 4K tall/wide (R) > Fast readout */
+extern int fro_held(void);               /* v5.119: the fast line is up (normal 4K or with the taller frame) */
+extern int fro_keys(int k);
+extern void fro_tick(void);
+extern MENU_UPDATE_FUNC(fro_menu_update);
 static int rt_m1_4k(uint32_t w, uint32_t h) { return (w == 4256 || (w == 4480 && (h == 2214 || h == 2478))) && h >= 2214 && h <= 3098; }   /* v4.75: 4K incl. taller; v5.03 wide */
 
 static int rt_pack_apply(int bpp, int ml_order)
@@ -2531,7 +2536,7 @@ static uint32_t sp_swap(uint32_t unc, uint32_t n)
 /* ---- minimal DNG 1.4 header (little-endian TIFF, one raw CFA IFD, strip at SP_HDR) ---- */
 struct sp_tag { uint16_t tag, type; uint32_t count; const void *data; uint32_t v; };
 #define SP_MAXTAG 32
-static struct sp_tag sp_tags[SP_MAXTAG];
+static struct sp_tag *sp_tags;          /* v5.119 (Canon heap): SP_MAXTAG entries malloc'd at the first DNG header, was 512 B bss */
 static int sp_ntag;
 static void sp_add(uint16_t tag, uint16_t type, uint32_t count, const void *data, uint32_t v)
 {
@@ -2555,6 +2560,8 @@ static int sp_dng_header(uint8_t *h, const char *desc, const char *dt)
     uint32_t area[4] = { ay, ax, c_ch, c_cw }, corg[2] = { 0, 0 }, csz[2] = { c_cw - ax, c_ch - ay };
     int lsh = 14 - c_bpp;
     uint32_t black = (RT_BLACK14 + (lsh ? 1 << (lsh - 1) : 0)) >> lsh, white = RT_WHITE14 >> lsh;
+    if (!sp_tags) sp_tags = malloc(SP_MAXTAG * sizeof(struct sp_tag));
+    if (!sp_tags) return -1;
     sp_ntag = 0;
     sp_add(0x00FE, 4, 1, 0, 0);                          /* NewSubFileType: main image */
     sp_add(0x0100, 4, 1, 0, c_cw);
@@ -3541,9 +3548,9 @@ static void rt_task(void *unused)
          * the probe rows r_top..r_bot (1 ms samples, so ~1 ms quantised), scaled here to the crop and to MEM1. */
         uint32_t hd = RR_HD(), span = r_bot > r_top ? r_bot - r_top : 0;
         uint32_t s100 = span ? sv_readout * 100 / span : 0;   /* survey us per row x 100 */
-        rt_printf("readout: HD %d = %d.%02d us/row (mode %d slot %d); model: crop %d rows %d us, MEM1 %d rows %d us; "
+        rt_printf("readout: HD %d = %d.%02d us/row (mode %d slot %d%s); model: crop %d rows %d us, MEM1 %d rows %d us; "
                   "survey: rows %d..%d in %d us = %d.%02d us/row -> crop %d us, MEM1 %d us\n",
-                  hd, hd / 100, hd % 100, RR_SMODE(), RR_SLOT(), c_ch, (int)((uint64_t)c_ch * hd / 100),
+                  hd, hd / 100, hd % 100, RR_SMODE(), RR_SLOT(), fro_held() ? ", fast readout" : "", c_ch, (int)((uint64_t)c_ch * hd / 100),
                   m1_h, (int)((uint64_t)m1_h * hd / 100), r_top, r_bot, sv_readout, s100 / 100, s100 % 100,
                   (int)((uint64_t)c_ch * s100 / 100), (int)((uint64_t)m1_h * s100 / 100));
     }
@@ -4179,6 +4186,7 @@ static void rr_status_task(void *unused)
     {
         msleep(250);
         tall4k_tick();                     /* v4.81: Taller 4K mode watcher (no task of its own: DryOS task limit) */
+        fro_tick();                        /* v5.119: Fast readout watcher in normal 4K (same rule) */
 #if !defined(RT_RESEARCH) && !defined(RT_HOST)
         if (rr_hfr33 > RR_H33_MAX) rr_hfr33 = 0;   /* v5.60: product build: a test set saved by a research kit is not kept */
 #endif
@@ -4426,6 +4434,7 @@ static void sp_sim_select(void *priv, int delta)
 extern int tall4k_keys(int k);          /* v4.79 tall4k_r.c: Taller 4K mode key guard */
 extern int t4_pmode;                     /* v4.85 tall4k_r.c: 4K frame height (CONFIG_INT t4.mode); v5.67: Movie > 4K tall/wide (R) */
 int rawrec_on(void) { return rr_on || t4_pmode; }   /* v5.67: tall4k_r.c's "raw recorder on": 4K tall/wide (R) is its own switch */
+int rawvideo_on(void) { return rr_on; }               /* v5.119: fastro_r.c (Fast readout in normal 4K) */
 /* v5.29: REC events in Canon's HFR mode: 1 = HFR standby (the press arms an HFR clip), 2 = Canon's HFR REC runs or an HFR
  * clip is going (the press stops it), 0 = not HFR (REC as before). In HFR every REC event goes to Canon. */
 static int rr_hfr_keys(void)
@@ -4439,7 +4448,7 @@ static int rr_hfr_keys(void)
 int handle_rawrec_keys(struct event *event)
 {
     int p0 = event->param;
-    if (p0 != 0x9D && !tall4k_keys(p0)) return 0;
+    if (p0 != 0x9D && (!fro_keys(p0) || !tall4k_keys(p0))) return 0;   /* v5.119: Fast readout switch / hold first */
     if ((sp_mode || sp_active) && p0 != 0x9D)  /* v20: silent-picture keys first; every key is logged while it's on */
     {
         int r = sp_keys(p0);
@@ -5126,7 +5135,7 @@ static MENU_UPDATE_FUNC(rr_readout_t4_update)
     int m = t4_pmode;
     if (m < 1 || m > 5) { MENU_SET_VALUE("OFF"); return; }
     int live = rd_hd && rd_t4 == m;
-    uint32_t hd = live ? rd_hd : (m == 3 || m == 4) ? 1500 : 1444;   /* model: Wide runs ML's 30.0 us line */
+    uint32_t hd = live ? rd_hd : (m == 3 || m == 4) ? 1500 : fro_on ? 1270 : 1444;   /* model: Wide runs ML's 30.0 us line; v5.119 fast 1270 */
     rr_readout_show(info, rr_t4_rows[m], hd, !live);
     if (!live) MENU_SET_WARNING(MENU_WARN_INFO, "~ = estimate until this height is held (menu closed).");
 }
@@ -5264,6 +5273,15 @@ static struct menu_entry rr_menu[] = {
                 .update  = rr_rate_update,
                 .help    = "Needed at 23.98p / 29.97p. Card: write speed measured during the last clip.",
                 .help2   = "Hardware-tested: 2560x1440 10-bit 23.98p, 2560x1080 10-bit 29.97p (40 s each).",
+            },
+            {
+                .name    = "Fast readout",      /* v5.119 fastro_r.c, card t_6215ae9b stage E */
+                .priv    = &fro_on,
+                .max     = 1,
+                .choices = CHOICES("OFF", "ON (MF only)"),
+                .update  = fro_menu_update,
+                .help    = "Shorter sensor line, AF data off: ~10% less rolling shutter.",
+                .help2   = "MF only, 4K 23.98p. Zooms in/out once when it switches.",
             },
             {
                 .name    = "Readout",           /* v5.107, read-only */
@@ -5413,6 +5431,15 @@ static struct menu_entry rr_menu[] = {
                 .choices = CHOICES("OFF", "0.5 s", "1 s", "2 s"),
                 .help    = "Same setting as RAW video (R) > Pre-record. Fewer frames fit at these sizes (~0.5 s).",
                 .help2   = "REC a 3rd time stops. Trash (ML menu) cancels while PRE-REC. No audio in these clips.",
+            },
+            {
+                .name    = "Fast readout",      /* v5.119 fastro_r.c, card t_6215ae9b stage E */
+                .priv    = &fro_on,
+                .max     = 1,
+                .choices = CHOICES("OFF", "ON (MF only)"),
+                .update  = fro_menu_update,
+                .help    = "Shorter sensor line, AF data off: ~10% less rolling shutter.",
+                .help2   = "16:9, Tall, Open gate; not Wide. MF only. Same as RAW video.",
             },
             {
                 .name    = "Readout",           /* v5.107, read-only */

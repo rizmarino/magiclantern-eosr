@@ -449,8 +449,11 @@ void digic_dump_h264()
 #define VIGNETTING_MAX_INDEX 145 // 60D
 #endif
 
-static uint32_t vignetting_data[0x100];
-static uint32_t vignetting_data_prep[0x80];
+/* v5.119 (R, Canon heap): 0x100 + 0x80 words malloc'd in vignetting_correction_set_coeffs instead of 1.5 KB bss
+ * (ML's malloc serves them from AllocateMemory on the R); NULL = vignetting correction does nothing */
+static uint32_t *vignetting_data;
+static uint32_t *vignetting_data_prep;
+#define VIGNETTING_NPREP 0x80
 static int vignetting_correction_initialized = 0;
 
 static CONFIG_INT("digic.vignetting.corr", vignetting_correction_enable, 0);
@@ -464,12 +467,12 @@ static CONFIG_INT("digic.vignetting.c", vignetting_correction_c, 0);
 // indexes greater than VIGNETTING_MAX_INDEX fall outside the image area
 static void vignetting_correction_set(int index, int value)
 {
-    vignetting_data[index & 0xFF] = value;
+    if (vignetting_data) vignetting_data[index & 0xFF] = value;
 }
 
 static int vignetting_correction_get(int index)
 {
-    return vignetting_data[index & 0xFF];
+    return vignetting_data ? (int)vignetting_data[index & 0xFF] : 0;
 }
 
 static void vignetting_correction_set_coeffs(int a, int b, int c)
@@ -477,6 +480,12 @@ static void vignetting_correction_set_coeffs(int a, int b, int c)
     uint32_t index = 0;
     int min = 1023;
     int max = -1023;
+    if (!vignetting_data)
+    {
+        vignetting_data = malloc((0x100 + VIGNETTING_NPREP) * sizeof(uint32_t));
+        if (!vignetting_data) return;
+        vignetting_data_prep = vignetting_data + 0x100;
+    }
     for(index = 0; index < 0x100; index++)
     {
         int t = COERCE(index * 1024 / VIGNETTING_MAX_INDEX, 0, 1024);
@@ -531,7 +540,7 @@ static void vignetting_correction_set_coeffs(int a, int b, int c)
     
 #if defined(CONFIG_7D)
     /* send vignetting data to master */
-    ml_rpc_send_vignetting(vignetting_data_prep, vignetting_correction_enable ? sizeof(vignetting_data_prep) : 0);
+    ml_rpc_send_vignetting(vignetting_data_prep, vignetting_correction_enable ? VIGNETTING_NPREP * 4 : 0);
 #endif
 }
 
@@ -541,7 +550,7 @@ static void vignetting_correction_set_coeffs(int a, int b, int c)
 void vignetting_correction_apply_lvmgr(uint32_t *lvmgr)
 {
     uint32_t index = 0;
-    if(vignetting_correction_enable && lvmgr && is_movie_mode())
+    if(vignetting_correction_enable && lvmgr && is_movie_mode() && vignetting_data_prep)
     {
         uint32_t *vign = &lvmgr[0x83];
 
@@ -560,24 +569,24 @@ void vignetting_correction_apply_regs()
     if (!lv) return;
     if (lv_paused) return;
     
-    if (!vignetting_correction_initialized || !vignetting_correction_enable)
+    if (!vignetting_correction_initialized || !vignetting_correction_enable || !vignetting_data_prep)
     {
         return;
     }
     
     #ifdef CONFIG_DIGIC_V
-    for(uint32_t index = 0; index < COUNT(vignetting_data_prep); index++)
+    for(uint32_t index = 0; index < VIGNETTING_NPREP; index++)
     {
         *(volatile uint32_t*)(0xC0F08D1C) = vignetting_data_prep[index];
         *(volatile uint32_t*)(0xC0F08D24) = vignetting_data_prep[index];
     }
     #else
-    for(uint32_t index = 0; index < COUNT(vignetting_data_prep); index++)
+    for(uint32_t index = 0; index < VIGNETTING_NPREP; index++)
     {
         *(volatile uint32_t*)(0xC0F08578) = index * 2;
         *(volatile uint32_t*)(0xC0F0857C) = vignetting_data_prep[index];
     }
-    *(volatile uint32_t*)(0xC0F08578) = COUNT(vignetting_data_prep) * 2;
+    *(volatile uint32_t*)(0xC0F08578) = VIGNETTING_NPREP * 2;
     #endif
 
 }
@@ -591,7 +600,7 @@ static void vignetting_correction_toggle(void* priv, int delta)
     
     *state = !*state;
 #if defined(CONFIG_7D)
-    ml_rpc_send_vignetting(vignetting_data_prep, *state ? sizeof(vignetting_data_prep) : 0);
+    if (vignetting_data_prep) ml_rpc_send_vignetting(vignetting_data_prep, *state ? VIGNETTING_NPREP * 4 : 0);
 #endif
 }
 
@@ -602,8 +611,8 @@ static void vignetting_coeff_toggle(void* priv, int delta)
     vignetting_correction_set_coeffs(vignetting_correction_a, vignetting_correction_b, vignetting_correction_c);
 
 #if defined(CONFIG_7D)
-    if (vignetting_correction_enable)
-        ml_rpc_send_vignetting(vignetting_data_prep, sizeof(vignetting_data_prep));
+    if (vignetting_correction_enable && vignetting_data_prep)
+        ml_rpc_send_vignetting(vignetting_data_prep, VIGNETTING_NPREP * 4);
 #endif
 }
 
@@ -676,7 +685,7 @@ static MENU_UPDATE_FUNC(vignetting_graphs_update)
         bmp_fill(COLOR_BLACK, xb, yb-128, 216, 128);
         bmp_draw_rect(COLOR_WHITE, xb-1, yb-129, 218, 130);
         int max = 0;
-        for (int i = 0; i < VIGNETTING_MAX_INDEX; i++)
+        for (int i = 0; i < VIGNETTING_MAX_INDEX && vignetting_data; i++)
         {
             int x = xb + sqrtf(i) * 216 / sqrtf(VIGNETTING_MAX_INDEX);
             int y = yb - vignetting_data[i] / 8;

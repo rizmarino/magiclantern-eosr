@@ -750,13 +750,14 @@ big_bmp_printf(
                )
 {
     int ans = 0;
+    static char *bmp_printf_buf;    /* v5.119 (R, Canon heap): 1 KB malloc'd on first use instead of bss */
+    if (!bmp_printf_buf) bmp_printf_buf = malloc(1024);
+    if (!bmp_printf_buf) return 0;
     BMP_LOCK(
         va_list            ap;
 
-        static char bmp_printf_buf[1024];
-
         va_start( ap, fmt );
-        vsnprintf( bmp_printf_buf, sizeof(bmp_printf_buf)-1, fmt, ap );
+        vsnprintf( bmp_printf_buf, 1024-1, fmt, ap );
         va_end( ap );
 
         ans = bmp_puts( fontspec, &x, &y, bmp_printf_buf );

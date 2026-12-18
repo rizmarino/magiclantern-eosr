@@ -43,6 +43,7 @@ Turning one ON while another is ON is refused with a short message on the menu l
 | Audio meters | OFF / ON | L/R bars while recording |
 | Crop marker | OFF / ON | frame around the recorded area (needs Global Draw ON) |
 | Data rate | (info) | rate the current setting needs, and the card speed measured in the last clip |
+| Fast readout | **OFF** / ON (MF only) | 4K 23.98p: shorter sensor line with the dual-pixel AF data switched off, ~10 % less rolling shutter; manual focus only. Experimental (see [Fast readout](#fast-readout-experimental)) |
 | Readout | (info) | sensor readout time of the recorded picture and the row time, read from live view (see [Readout](#readout-rolling-shutter)) |
 | Advanced... | | shows the entries marked "under Advanced..." above (an entry set to something other than its default is always shown) |
 
@@ -155,6 +156,33 @@ in `ML/LOGS/RECTEST.TXT` (`readout:` line).
 Measured on the camera (ML's survey of 225 clips and an independent flicker test agree with Canon's timing table
 within 1 ms). The lean depends on the time per sensor row, not on the picture height: the taller 4K modes take longer
 but lean like normal 4K (Wide ~4 % more); 4K 1:1 leans ~3.6x more than FHD for the same lens and pan.
+
+## Fast readout (experimental)
+Movie > RAW video (R) > **Fast readout** (also in 4K tall/wide (R), same setting) reads Canon's 4K rows faster:
+Canon's 4K line carries the dual-pixel AF data next to the picture; with it switched off the line runs shorter
+(Canon 28.88 us per 2 rows, ML 25.40 us). Rolling shutter drops by about 10 %:
+
+| Mode | Normal (14.44 us per row) | Fast readout (12.85 us per row) |
+|---|---|---|
+| 4K 3840x2160 / Full frame | 31.2 / 31.3 ms | ~27.8 / ~27.9 ms |
+| 4K tall/wide: 16:9 / Open gate / Tall | 33.4 / 37.0 / 38.2 ms | ~29.7 / ~32.9 / ~34.0 ms |
+| Wide / Wide 16:9 | 32.5 / 36.5 ms | not available (their line is already longer, for the extra width) |
+
+12.85 us per row is ML's own measurement in a test build (normal 4K measured 14.34 the same way, so ~10-11 % less).
+
+- **Manual focus only**: with the AF data off Canon's autofocus has nothing to work with. Fast readout switches on only
+  while the lens (or Canon's focus mode) is on MF, and goes back to the normal readout when you switch to AF
+  (after the clip, if you are recording). The menu line says why it isn't on.
+- 4K 23.98p only (the faster line is timed for that frame rate). The frame rate stays exactly 23.976 fps.
+- Like 4K tall/wide, ML switches it on by itself ~2 s after the ML menu closes in 4K movie live view: the screen
+  zooms in and back out once. MENU / PLAY / Q go back to normal 4K first (the key then works as usual). Magnify for a
+  focus check should keep it on (Canon rebuilds 4K from the same settings on the way out; not camera-tested yet).
+- If the camera ever stops during that switch, Fast readout is OFF at the next power-on (with a message).
+- Status: the line speed ran clean in a camera test (one ~10 s hold, raw frame checked); recording with it, Tall /
+  16:9 / Open gate with it, and exposure with it are not camera-tested yet. A shorter line (HD 1240) froze the
+  camera in tests, so this is the fastest one offered.
+- Log: `ML/LOGS/FASTRO.TXT` (normal 4K) and `ML/LOGS/TALL4K.TXT` (with the taller frames); each clip's `readout:`
+  line in `RECTEST.TXT` says `fast readout` and has ML's own measurement.
 
 ## Camera-tested modes
 Tested on one body, PNY X-Pro 90 (V90) and Lexar 1667x cards. "Clean" = all frames recorded, PC check found no torn

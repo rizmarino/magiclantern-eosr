@@ -3,10 +3,11 @@
 #include "bmp.h"
 
 // precompute some parts of YUV to RGB computations
-int yuv2rgb_RV[256];
-int yuv2rgb_GU[256];
-int yuv2rgb_GV[256];
-int yuv2rgb_BU[256];
+// v5.119 (R, Canon heap): int16_t instead of int, -2 KB; every entry is within +-240 (|coef * 128| >> 10)
+int16_t yuv2rgb_RV[256];
+int16_t yuv2rgb_GU[256];
+int16_t yuv2rgb_GV[256];
+int16_t yuv2rgb_BU[256];
 
 /** http://www.martinreddy.net/gfx/faqs/colorconv.faq
  * BT 601:

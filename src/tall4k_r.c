@@ -220,6 +220,23 @@ static int t4_ogs_run;                  /* the stage the running switch was star
  * entries override it: Open gate view test set = that test (and the 3:2 stage only if set); 3:2 screen test set alone =
  * Fill + that stage. A mismatch / refused default falls back to the centre view until 4K tall/wide changes (t4_og_dbad). */
 extern int t4_pmode;                    /* CONFIG_INT t4.mode, below */
+/* v5.119 Fast readout (fastro_r.c, card t_6215ae9b stage E): 16:9 / Tall / Open gate can carry the 4K AF-off line
+ * (HD 1270) in the same switch: planned with the frame, written at the end of t4_apply_all (after the height words, so
+ * D041224C ends at the AF-off value for this height), checked with the cpu1 probe, put back first in t4_restore_all.
+ * Asked (t4_fast_req) = setting ON + one of those heights + lens on MF; a change of any of them while held re-switches,
+ * like a height change. Planned / applied (t4_fast) only if fro_plan's checks pass; otherwise the frame comes up at
+ * Canon's line and the log / menu say why. */
+extern int fro_on;
+extern const char *fro_plan(int drows);
+extern void fro_apply(void);
+extern int fro_verify(void);
+extern int fro_restore(void);
+extern void fro_marker(int on);
+extern int fro_busy(void);
+extern int is_manual_focus();
+static int t4_fast_req, t4_fast;
+static int t4_fast_want(void) { return fro_on && (t4_pmode == 1 || t4_pmode == 2 || t4_pmode == 5) && is_manual_focus(); }
+static const char *t4_fast_sfx(void) { return t4_fast ? ", fast" : t4_fast_req ? ", fast OFF" : ""; }   /* hold messages */
 /* v5.78 (riz): Tall (t4_pmode 2) is the same readout as Open gate, so it gets the same 3:2 LCD picture (Fill + S2):
  * develop 3840x2520 centred on the 4104x2648 Tall picture (cut x 272 = Canon's own, y 107), i.e. 132 px off each side
  * and 64 rows off top and bottom. Default only: the research tests stay Open gate only. */
@@ -894,6 +911,7 @@ static void t4_apply_all(void)
         MEM(T4_OS_PTR) = T4_OS_OURS;
         romremap_flush((void *)T4_OS_PTR, 4);
     }
+    if (t4_fast) fro_apply();                   /* v5.119: AF-off line last (D041224C after the height words) */
 }
 
 /* v5.76: camera v5.75: delivInit fetches the four display blobs again at every LV start, so the pointer set in magnify
@@ -1138,6 +1156,8 @@ static void t4_wl_restore(void)
 
 static void t4_restore_all(void)
 {
+    /* v5.119: the fast line first: its D041224C goes back to this height's value, then the height words to Canon's */
+    if (t4_fast && fro_restore()) t4_log("  fast readout: restore differs (see FASTRO.TXT)\n");
     /* v5.74 3:2 screen test: display H, screen y, then the resizer rows before its ratio (reverse apply order). Old
      * values only, so this is safe whatever stage ran. The display record is live: it goes back first. */
     t4_os_early = 0;                            /* v5.82 */
@@ -1304,6 +1324,7 @@ static void t4_marker(int on)
 {
     if (on) { FILE *f = FIO_CreateFile(T4_PND); if (f) { FIO_WriteFile(f, "t4", 2); FIO_CloseFile(f); } }
     else FIO_RemoveFile(T4_PND);
+    if (t4_fast) fro_marker(on);            /* v5.119: a freeze with the fast line also turns Fast readout OFF at boot */
 }
 /* v4.78: on the R PROP_LV_DISPSIZE is 8 bytes (camera v4.77: ML's length check asserted "correct:8 called:4" and
  * nothing was sent). Canon's LVGMT handler (FUN_e04b46b4, case 0x80050015) takes word 0 = zoom and stores word 1 at
@@ -1348,6 +1369,17 @@ static void t4_nomag_why(void)
     snprintf(t4_nomag, sizeof(t4_nomag), "%s", afseq ? (servo ? "Movie Servo AF is on" : "Canon AF is busy")
              : autok == 0 ? "Canon blocks zoom (AutoK)" : "Canon refused zoom");
 }
+/* v5.119 fastro_r.c (Fast readout in normal 4K) drives the same magnify detour */
+int tall4k_zoom(int z)
+{
+    if (t4_dz_len != 8 || !t4_dz_n) return -1;
+    uint32_t v[2] = { (uint32_t)z, t4_dz[1] };
+    prop_request_change(PROP_LV_DISPSIZE, v, 8);
+    return 0;
+}
+const char *tall4k_nomag(void) { t4_nomag_why(); return t4_nomag; }
+int tall4k_fast_held(void) { return t4_holding && t4_fast; }
+int tall4k_busy(void) { return t4_running; }
 /* v5.79 Wide view test: read-only log and dump (see t4_wlt) */
 extern int rawrec_running(void);
 #define T4_WL_RAW   0x658A0000u         /* MEMNAVI 0x10012 (uncached alias): the 12-bit cut, w * 12 / 8 B per row */
@@ -1444,6 +1476,7 @@ static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
                      || (T4_OGM(t4_pmode_run) && t4_ogs_eff() != t4_ogs_run)   /* v5.74 */
                      || (T4_OGM(t4_pmode_run) && t4_evft != t4_evft_run)       /* v5.93 */
                      || t4_wlt_eff() != t4_wlt_sel                             /* v5.79; v5.82 sel */
+                     || (t4_fast_want() != t4_fast_req && !rawrec_running())   /* v5.119: Fast readout / lens MF changed (after REC) */
                      || !rawrec_on();   /* v5.23: RAW video switched OFF ends it too (at menu close) */   /* v4.89: a preview change re-applies too; v5.10: zoom proof */
             if (ch != mchg)
             {
@@ -1632,6 +1665,11 @@ static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
                        b ? "MISMATCH" : "ok");
                 wfc1 |= b;
             }
+            if (t4_fast && !r1 && v1 == (uint32_t)(T4_H + T4_DROWS) && fro_verify())
+            {   /* v5.119: the fast line's words / flag patch not as planned: the whole switch is refused (restored below) */
+                t4_log("  fast readout: check failed (see FASTRO.TXT)\n");
+                wfc1 = 1;
+            }
             if (r1 || v1 != T4_H + T4_DROWS || wfc1)
             {
                 t4_restore_all(); t4_applied = 0; t4_apply_fail = 1;
@@ -1714,6 +1752,8 @@ static void t4_task(void *unused)
     if (!t4_persist_run) t4_ogs_run = 0;
     if (!t4_persist_run) t4_evft_run = 0;   /* v5.93 */
     if (!t4_persist_run) { t4_wlt_run = 0; t4_wlt_sel = 0; t4_wl_dflt_run = 0; t4_f1_run = 0; t4_f2_run = 0; t4_p1_run = 0; }
+    if (!t4_persist_run) t4_fast_req = 0;   /* v5.119: Fast readout rides on the 4K tall/wide mode only */
+    t4_fast = 0;
     t4_f2_on = 0;
     t4_log("=== taller 4K v5.96 %s at %d ms\n", t4_persist_run ? "mode (auto)" : "test", (int)get_ms_clock());
     if (t4_os_p0 && MEM(T4_OS_PTR) == T4_OS_OURS)
@@ -2139,6 +2179,12 @@ static void t4_task(void *unused)
            t4_preview ? 47 : 47 + 2 * t4_d68, t4_preview ? 2166 + (int)T4_DROWS : 2166, t4_preview == 2 ? (int)t4_fit_w() : 3840);
     t4_log("romremap %d (%s), record RAM %x\n", rc, romremap_stage(), (int)rec_ram);
     if (rc || !rec_ram) { snprintf(t4_result, sizeof(t4_result), "ROM remap failed (%d)", rc); goto out; }
+    if (t4_fast_req)
+    {   /* v5.119: read-only checks in running 4K; a refusal only drops the fast line, the frame still switches */
+        const char *fw = fro_plan(T4_DROWS);
+        t4_fast = !fw;
+        t4_log("fast readout plan (+%d rows): %s\n", T4_DROWS, fw ? fw : "ok, line 1270 with the frame");
+    }
 
     /* 2. raw tap + 10-bit (v4.66: skipped in the no-tap variant; MEM1 is then never written) */
     t4_log("variant: %s; tap flags 0x1311c+4 %d, Mem1Path +40 %d, +50 %d\n", t4_tap ? "raw tap + 10-bit" : "NO raw tap",
@@ -2435,7 +2481,7 @@ revert:
                 if (t4_persist_run && t4_og_dflt_run)   /* v5.77: Open gate default 3:2 screen; longest ~38 chars */
                 {
                     int ok32 = t4_og && !wf_bad && t4_os == 4 && !os_bad;
-                    if (ok32) NotifyBox(4000, "%s, 3:2 screen", t4_picname());
+                    if (ok32) NotifyBox(4000, "%s, 3:2 screen%s", t4_picname(), t4_fast_sfx());
                     else
                     {
                         NotifyBox(8000, "3:2 screen off: %s", !t4_og ? (t4_wf_why[0] ? t4_wf_why : "refused") : wf_bad ? "Fill differs" : !t4_os ? (t4_os_why[0] ? t4_os_why : "refused") : "differs");
@@ -2493,8 +2539,8 @@ revert:
                     else NotifyBox(8000, "Wide test %s refused: %s", t4_wl_name(t4_wlt_run), t4_wl_why);
                 }
                 else if (t4_persist_run && t4_view_run)    /* v5.14: say which view came up (<= ~40 chars) */
-                    NotifyBox(5000, "%s, %s", t4_picname(), !t4_wf ? "centre view" : wf_bad ? "view BAD" : "whole view");
-                else if (t4_persist_run) NotifyBox(4000, "%s", t4_picname());   /* v5.18: recorded size, as in the menu */
+                    NotifyBox(5000, "%s, %s%s", t4_picname(), !t4_wf ? "centre view" : wf_bad ? "view BAD" : "whole view", t4_fast_sfx());
+                else if (t4_persist_run) NotifyBox(4000, "%s%s", t4_picname(), t4_fast_sfx());   /* v5.18: recorded size, as in the menu */
                 else NotifyBox(10000, "Taller 4K %dx%d ON: record now (LL 10-bit). End: Debug > End taller 4K", T4_W, T4_H + T4_DROWS);
             }
             else
@@ -2814,7 +2860,7 @@ void tall4k_tick(void)
     if (t4_pmode != last_mode) { last_mode = t4_pmode; t4_suspend = 0; t4_c1retry = 0; idle_since = 0; }
     t4_soon = 0;
     if (t4_running) { t_end = get_ms_clock(); idle_since = 0; return; }
-    if (!t4_pmode || t4_suspend || t4_zt_running) { idle_since = 0; return; }
+    if (!t4_pmode || t4_suspend || t4_zt_running || fro_busy()) { idle_since = 0; return; }   /* v5.119: fast readout (normal 4K) still ending */
     if (get_ms_clock() - t_end < 1000) { idle_since = 0; t4_soon = !t4_holding; return; }
     int slot = (int)MEM(T4_SDRV + 0x70);
     int why = !lv ? 1 : MEM(T4_STATE + 0xc) != 12 ? 2 : (slot != 4 && (slot != 9 || t4_pmode == 3 || t4_pmode == 4)) ? 3 : CURRENT_GUI_MODE ? 100 + CURRENT_GUI_MODE
@@ -2850,6 +2896,7 @@ void tall4k_tick(void)
          * camera-verified 2026-11-27 (AF locks; centred 351..1430 broke dual-pixel AF, desk D5) */
     }
     t4_aft_run = t4_aft;
+    t4_fast_req = t4_fast_want(); t4_fast = 0;   /* v5.119: planned in t4_task */
     if (t4_pmode != 3) t4_wl_dbad = 0;      /* v5.82: leaving Wide retries the letterbox default */
     t4_wlt_sel = t4_wlt_eff();              /* v5.79; v5.82: F1 tests run as stage 1 / 7 with t4_f1_run */
     t4_f1_run = t4_wlt_sel == 10 || t4_wlt_sel == 11;

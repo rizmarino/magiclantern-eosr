@@ -1134,7 +1134,8 @@ static int srm_buffer_size = 0;
 static int max_shoot_malloc_mem = 0;
 static int max_shoot_malloc_frag_mem = 0;
 static char shoot_malloc_frag_desc[70] = "";
-static char memory_map[720];
+static char *memory_map;                /* v5.119 (R, Canon heap): 720 B malloc'd at the first Free Memory analysis, was bss */
+#define MEMORY_MAP_N 720
 
 #define MEMORY_MAP_ADDRESS_TO_INDEX(p) ((int)CACHEABLE(p)/1024 * 720 / 512/1024)
 #define MEMORY_MAP_INDEX_TO_ADDRESS(i) ALIGN32((i) * 512 * 1024 / 720 * 1024)
@@ -1158,6 +1159,10 @@ static void guess_free_mem_task(void *priv, int delta)
 #else
     bin_search(1, 1024, stack_size_crit);
 #endif
+
+    /* v5.119: the memory map buffer before mem_sem is taken (malloc takes it too) */
+    if (!memory_map) memory_map = __mem_malloc(MEMORY_MAP_N, 0, __FILE__, __LINE__);   /* mem.c sees no malloc macro */
+    if (!memory_map) { guess_mem_running = 0; return; }
 
     /* we won't keep these things allocated much, so we can pause malloc activity while running this (just so nothing will fail) */
     /* note: we use the _underlined routines here, but please don't do that in user code */
@@ -1196,7 +1201,7 @@ static void guess_free_mem_task(void *priv, int delta)
     currentChunk = GetFirstChunkFromSuite(shoot_suite);
 
     snprintf(shoot_malloc_frag_desc, sizeof(shoot_malloc_frag_desc), "");
-    memset(memory_map, 0, sizeof(memory_map));
+    memset(memory_map, 0, MEMORY_MAP_N);
 
     while(currentChunk)
     {
@@ -1211,13 +1216,13 @@ static void guess_free_mem_task(void *priv, int delta)
         uint32_t start = MEMORY_MAP_ADDRESS_TO_INDEX(chunkAddress);
         uint32_t width = MEMORY_MAP_ADDRESS_TO_INDEX(chunkAvail);
 
-        if ((start < sizeof(memory_map)) && (start + width < sizeof(memory_map)))
+        if ((start < MEMORY_MAP_N) && (start + width < MEMORY_MAP_N))
         {
             memset(memory_map + start, COLOR_GREEN1, width);
         }
         else
         {
-            DryosDebugMsg(0, 15, "[ML] g_f_m_t: green: OOB write memory_map[%d]: ", sizeof(memory_map));
+            DryosDebugMsg(0, 15, "[ML] g_f_m_t: green: OOB write memory_map[%d]: ", MEMORY_MAP_N);
             DryosDebugMsg(0, 15, "[ML] g_f_m_t: s=%d, w=%d, cAd=%X, cAv=%X", start, width, chunkAddress, chunkAvail);
         }
 
@@ -1255,13 +1260,13 @@ static void guess_free_mem_task(void *priv, int delta)
         uint32_t start = MEMORY_MAP_ADDRESS_TO_INDEX(chunkAddress);
         uint32_t width = MEMORY_MAP_ADDRESS_TO_INDEX(chunkAvail);
 
-        if ((start < sizeof(memory_map)) && (start + width < sizeof(memory_map)))
+        if ((start < MEMORY_MAP_N) && (start + width < MEMORY_MAP_N))
         {
             memset(memory_map + start, COLOR_CYAN, width);
         }
         else
         {
-            DryosDebugMsg(0, 15, "[ML] g_f_m_t: cyan: OOB write memory_map[%d]: ", sizeof(memory_map));
+            DryosDebugMsg(0, 15, "[ML] g_f_m_t: cyan: OOB write memory_map[%d]: ", MEMORY_MAP_N);
             DryosDebugMsg(0, 15, "[ML] g_f_m_t: s=%d, w=%d, cAd=%X, cAv=%X", start, width, chunkAddress, chunkAvail);
         }
 
@@ -1382,7 +1387,7 @@ static MENU_UPDATE_FUNC(meminfo_display)
             
             /* paint memory map */
             for (int i = 0; i < 720; i++)
-                if (memory_map[i])
+                if (memory_map && memory_map[i])
                     draw_line(i, 400, i, 410, memory_map[i]);
             
             /* show some common addresses on the memory map */

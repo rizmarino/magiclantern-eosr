@@ -27,9 +27,7 @@ extern void *_malloc(size_t size);
  * develop record (0xE123957C, 0xE1239C58, page 0xE1239000). Both sections are already split: 2 pages, no new L2 table */
 static const uint32_t rmp_pages[RR_NPAGES] = { 0xE0F16000, 0xE0B40000, 0xE0B41000, 0xE0B42000, 0xE0F2E000, 0xE1225000, 0xE11D3000,
                                                0xE11D4000, 0xE1239000
-#ifdef RR_P2
-                                               , 0xE06C2000      /* v5.36 research: FUN_e06c2842 (m_SensorMode -> DAF flag), new 1 MB section 0xE0600000 */
-#endif
+                                               , 0xE06C2000      /* v5.36 research, v5.119 every build (Fast readout): FUN_e06c2842 (m_SensorMode -> DAF flag), section 0xE0600000 */
                                                /* v5.49 taller HFR: SAP driver code (SapHivshd / SapRshd / SapOrbben, section 0xE0800000)
                                                 * and the Warp size code (0xE06E2000) carry SAP mode 3 heights as immediates */
                                                , 0xE08F3000, 0xE08F4000, 0xE06E2000

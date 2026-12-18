@@ -27,10 +27,10 @@
     B = COERCE(v, 0, 255); \
 } \
 
-extern int yuv2rgb_RV[256];
-extern int yuv2rgb_GU[256];
-extern int yuv2rgb_GV[256];
-extern int yuv2rgb_BU[256];
+extern int16_t yuv2rgb_RV[256];
+extern int16_t yuv2rgb_GU[256];
+extern int16_t yuv2rgb_GV[256];
+extern int16_t yuv2rgb_BU[256];
 
 /** http://www.martinreddy.net/gfx/faqs/colorconv.faq
  * BT 601:
