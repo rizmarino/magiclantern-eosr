@@ -34,6 +34,7 @@ records raw video in upstream ML. This fork adds:
 | 🗜️ | **Lossless raw video** with Canon's own CR3 (CRX) encoder, up to 4K | [raw-video.md](docs/eos-r/raw-video.md) | Camera-verified (tested modes listed) |
 | 🐢 | **High frame rate raw**: lossless raw at 100 / 119.88 fps, raw only or beside Canon's clip, plus taller 3x3 modes (2304x1106 ~89 fps, 2304x1290 ~78 fps) | [raw-video.md](docs/eos-r/raw-video.md#high-frame-rate-100--11988-fps) | Camera-verified |
 | 📐 | **4K tall / wide**: 16:9, Tall (~3:2), Open gate (3:2), Wide and Wide 16:9 readouts beyond Canon's 4K window | [4k-frame-height.md](docs/eos-r/4k-frame-height.md) | Camera-verified at 23.98p |
+| ⚡ | **Fast readout**: ~12 % less rolling shutter in 4K and the tall frames (dual-pixel AF data off, manual focus) | [raw-video.md](docs/eos-r/raw-video.md#fast-readout-experimental) | Camera-verified at 23.98p |
 | 🖼️ | **Live view that fits those frames** (3:2 screen on the rear screen and EVF, letterbox for Wide) and a **frame guide** | [4k-frame-height.md](docs/eos-r/4k-frame-height.md#what-the-screen-shows) | Camera-verified |
 | 👆 | **New menu**: Sidebar and **Touch** styles, touch input, smooth scrolling, five colour schemes (Classic is one setting away) | [below](#the-new-menu) · [other-features.md](docs/eos-r/other-features.md#menu-style) | Camera-verified |
 | 📸 | **Silent burst** above Canon's 5 fps (up to ~7 fps) and **LV silent pictures** (4K raw DNG burst / pre-capture) | [stills.md](docs/eos-r/stills.md) | Camera-verified |

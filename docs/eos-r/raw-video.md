@@ -43,7 +43,7 @@ Turning one ON while another is ON is refused with a short message on the menu l
 | Audio meters | OFF / ON | L/R bars while recording |
 | Crop marker | OFF / ON | frame around the recorded area (needs Global Draw ON) |
 | Data rate | (info) | rate the current setting needs, and the card speed measured in the last clip |
-| Fast readout | **OFF** / ON (MF only) | 4K 23.98p: shorter sensor line with the dual-pixel AF data switched off, ~10 % less rolling shutter; manual focus only. Experimental (see [Fast readout](#fast-readout-experimental)) |
+| Fast readout | **OFF** / ON (MF only) | 4K 23.98p: shorter sensor line with the dual-pixel AF data switched off, ~12-13 % less rolling shutter; manual focus only. Camera-tested (see [Fast readout](#fast-readout-experimental)) |
 | Readout | (info) | sensor readout time of the recorded picture and the row time, read from live view (see [Readout](#readout-rolling-shutter)) |
 | Advanced... | | shows the entries marked "under Advanced..." above (an entry set to something other than its default is always shown) |
 
@@ -162,13 +162,13 @@ Movie > RAW video (R) > **Fast readout** (also in 4K tall/wide (R), same setting
 Canon's 4K line carries the dual-pixel AF data next to the picture; with it switched off the line runs shorter
 (Canon 28.88 us per 2 rows, ML 25.40 us). Rolling shutter drops by about 10 %:
 
-| Mode | Normal (14.44 us per row) | Fast readout (12.85 us per row) |
+| Mode | Normal (14.45 us per row) | Fast readout (~12.5 us per row) |
 |---|---|---|
-| 4K 3840x2160 / Full frame | 31.2 / 31.3 ms | ~27.8 / ~27.9 ms |
-| 4K tall/wide: 16:9 / Open gate / Tall | 33.4 / 37.0 / 38.2 ms | ~29.7 / ~32.9 / ~34.0 ms |
+| 4K 3840x2160 / Full frame | 31.2 / 31.3 ms | 27.0 ms (measured) / ~27.1 ms |
+| 4K tall/wide: 16:9 / Open gate / Tall | 33.4 / 37.0 / 38.2 ms | ~28.9 / ~32.0 ms / 33.8 ms (measured) |
 | Wide / Wide 16:9 | 32.5 / 36.5 ms | not available (their line is already longer, for the extra width) |
 
-12.85 us per row is ML's own measurement in a test build (normal 4K measured 14.34 the same way, so ~10-11 % less).
+Measured = ML's sensor survey during recorded clips on the camera (v5.119); the others are worked out from the row time.
 
 - **Manual focus only**: with the AF data off Canon's autofocus has nothing to work with. Fast readout switches on only
   while the lens (or Canon's focus mode) is on MF, and goes back to the normal readout when you switch to AF
@@ -176,11 +176,14 @@ Canon's 4K line carries the dual-pixel AF data next to the picture; with it swit
 - 4K 23.98p only (the faster line is timed for that frame rate). The frame rate stays exactly 23.976 fps.
 - Like 4K tall/wide, ML switches it on by itself ~2 s after the ML menu closes in 4K movie live view: the screen
   zooms in and back out once. MENU / PLAY / Q go back to normal 4K first (the key then works as usual). Magnify for a
-  focus check should keep it on (Canon rebuilds 4K from the same settings on the way out; not camera-tested yet).
+  focus check keeps it on.
 - If the camera ever stops during that switch, Fast readout is OFF at the next power-on (with a message).
-- Status: the line speed ran clean in a camera test (one ~10 s hold, raw frame checked); recording with it, Tall /
-  16:9 / Open gate with it, and exposure with it are not camera-tested yet. A shorter line (HD 1240) froze the
-  camera in tests, so this is the fastest one offered.
+- Status: camera-tested (v5.119) in normal 4K and Tall at 23.98p: lossless clips recorded clean (no extra dropped
+  frames), magnify and the AF / MF hand-back work, every switch restored Canon's line exactly. Measured on the sensor
+  during the clips: 4K 14.45 -> 12.48 us per row (31.2 -> ~27.0 ms, ~13 % less), Tall 38.2 -> 33.8 ms. 16:9 and Open
+  gate use the same switch as Tall but were not run separately. The menu line still says "Not camera-tested in REC
+  yet" in v5.119 (fixed in the next build). A shorter line (HD 1240) froze the camera in tests, so this is the
+  fastest one offered.
 - Log: `ML/LOGS/FASTRO.TXT` (normal 4K) and `ML/LOGS/TALL4K.TXT` (with the taller frames); each clip's `readout:`
   line in `RECTEST.TXT` says `fast readout` and has ML's own measurement.
 

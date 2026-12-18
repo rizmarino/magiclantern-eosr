@@ -75,9 +75,9 @@ pre-record at these sizes (~0.5 s).
 **Readout** shows the sensor readout time of the chosen picture (e.g. Tall 38.2 ms, 14.44 us per row); it starts with
 `~` (an estimate) until that height is held. See [Readout](raw-video.md#readout-rolling-shutter).
 
-**Fast readout** (same setting as RAW video (R) > Fast readout, experimental, manual focus only) switches the 16:9,
-Tall and Open gate frames to the faster 4K line in the same switch, ~10 % less rolling shutter (Tall ~34.0 ms instead
-of 38.2). Not in Wide / Wide 16:9. With the lens on AF, or at 24.00p, the frame comes up at Canon's line speed and the
+**Fast readout** (same setting as RAW video (R) > Fast readout, manual focus only) switches the 16:9, Tall and Open
+gate frames to the faster 4K line in the same switch, ~12 % less rolling shutter (Tall measured 33.8 ms instead of
+38.2). Not in Wide / Wide 16:9. With the lens on AF, or at 24.00p, the frame comes up at Canon's line speed and the
 menu says why. See [Fast readout](raw-video.md#fast-readout-experimental).
 
 ## Notes per mode
