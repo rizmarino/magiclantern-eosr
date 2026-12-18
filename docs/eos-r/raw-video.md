@@ -46,6 +46,28 @@ Turning one ON while another is ON is refused with a short message on the menu l
 | Readout | (info) | sensor readout time of the recorded picture and the row time, read from live view (see [Readout](#readout-rolling-shutter)) |
 | Advanced... | | shows the entries marked "under Advanced..." above (an entry set to something other than its default is always shown) |
 
+### Only tested settings are offered
+Resolution, Compression and Bit depth list only the choices that recorded cleanly (at least 99 % of frames kept) on
+the camera in Canon's current movie size and frame rate, or that need less than such a clip (same Canon size and
+compression, a crop no bigger, no more bits, no higher frame rate). ML reads Canon's size and rate in movie live
+view, so set Canon's Movie rec size first, then open the ML menu.
+
+| Canon mode | Lossless | Uncompressed |
+|---|---|---|
+| 4K 23.98p / 24p | every size, 10 or 12-bit | 1920 crops, any depth |
+| 4K 25p / 29.97p | 1920 crops and 3840x2160, 10-bit | 1920 crops, any depth |
+| FHD 23.98p / 24p | every size, any depth | 1920 crops any depth; Full frame 10 or 12-bit |
+| FHD 25p / 29.97p | every size, any depth | 1920 crops any depth; Full frame 10-bit |
+| 50p / 59.94p | nothing tested: every choice shown, the RAW video line warns | same |
+
+- Lossless source **Copy** is offered in 4K 23.98p / 24p only; elsewhere Direct.
+- HFR raw (R) > Bit depth offers 12-bit and 10-bit (14-bit was never tested at 100-120 fps).
+- Your saved settings stay as you picked them. When Canon's mode changes under them (12-bit at 4K 23.98p, then
+  Canon set to 29.97p), the menu lines show what REC will use with a note, and REC records the nearest tested setting
+  with a message ("RAW 4K 29.97p: tested setting / 10-bit"). Back in a mode where your choice was tested, it is used
+  again.
+- An entry with one tested choice left can't be changed; SET shows "Only 10-bit is tested at 4K 29.97p".
+
 ## High frame rate (100 / 119.88 fps)
 Movie > **HFR raw (R)**.
 
