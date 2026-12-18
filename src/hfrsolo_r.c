@@ -66,7 +66,7 @@ int hfrsolo_in8(void) { return hs_mode() == 8 && hs_slot() <= 1 && hs_cur(8) == 
  * logging (200 ms) until Canon is in standby again or 180 s. */
 struct hs_s { uint32_t t, mode, slot, hd, st8, stc, rate, scan, req, pend, cond, mc, idx; };
 #define HS_RING 48
-static struct hs_s hs_ring[HS_RING];
+static struct hs_s *hs_ring;          /* v5.117: HS_RING entries, malloc'd at the first watch (was 2.5 KB of bss = Canon's heap) */
 static int hs_ring_n, hs_ring_lost;
 static volatile int hs_w_on, hs_w_post, hs_w_quiet;
 static uint32_t hs_t_fail;
@@ -96,7 +96,7 @@ static void hs_wtask(void *unused)
 {
     struct hs_s last, s;
     hs_take(&last);
-    if (hs_ring_n < HS_RING) hs_ring[hs_ring_n++] = last;
+    if (hs_ring && hs_ring_n < HS_RING) hs_ring[hs_ring_n++] = last;
     while (hs_w_on)
     {
         msleep(hs_w_post ? 200 : 100);
@@ -111,7 +111,7 @@ static void hs_wtask(void *unused)
         }
         else if (ch && !hs_w_quiet)
         {
-            if (hs_ring_n < HS_RING) hs_ring[hs_ring_n++] = s; else hs_ring_lost++;
+            if (hs_ring && hs_ring_n < HS_RING) hs_ring[hs_ring_n++] = s; else hs_ring_lost++;
         }
     }
     hs_w_post = 0;
@@ -122,6 +122,7 @@ static void hs_watch_start(void)
     hs_w_post = 0;                                                  /* an old after-failure watcher stops at standby */
     for (int i = 0; i < 50 && hs_w_on; i++) msleep(10);
     if (hs_w_on) return;                                            /* still running: keep it, no ring for this clip */
+    if (!hs_ring) hs_ring = malloc(HS_RING * sizeof(*hs_ring));     /* no ring if this fails: the watch still logs */
     hs_ring_n = 0; hs_ring_lost = 0; hs_w_quiet = 0;
     hs_w_on = 1;
     task_create("hfrsolo_w", 0x1f, 0x800, hs_wtask, 0);

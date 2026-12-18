@@ -32,7 +32,7 @@
 #define MEMCHECK_CHECK          /* disable if running in qemu with -d memcheck */
 #define MEM_SEC_ZONE 16
 #define MEMCHECK_ENTRIES 256
-#define HISTORY_ENTRIES 1024
+#define HISTORY_ENTRIES 256     /* v5.117: was 1024 (2 KB of bss = Canon's heap on the R); the graph is 720 px wide */
 
 #define JUST_FREED 0xF12EEEED   /* FREEED */
 #define UNTRACKED 0xFFFFFFFF

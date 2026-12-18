@@ -1156,12 +1156,19 @@ static int* dirty_pixels = 0;
 static uint32_t* dirty_pixel_values = 0;
 static int dirty_pixels_num = 0;
 //~ static unsigned int* bm_hd_r_cache = 0;
-static uint16_t bm_lv_x_cache[BMP_W_PLUS - BMP_W_MINUS];
+static uint16_t *bm_lv_x_cache;     /* v5.117: BMP_W_PLUS - BMP_W_MINUS entries, malloc'd at the first peaking pass (was bss) */
 
 static void zebra_update_lut()
 {
     static int prev_bm2lv_sx = 0;
     int rebuild = 0;
+
+    if (unlikely(!bm_lv_x_cache))
+    {
+        bm_lv_x_cache = malloc((BMP_W_PLUS - BMP_W_MINUS) * sizeof(*bm_lv_x_cache));
+        if (!bm_lv_x_cache) return;
+        rebuild = 1;
+    }
 
     if(unlikely(prev_bm2lv_sx != bm2lv.sx))
     {
@@ -1864,6 +1871,8 @@ draw_zebra_and_focus( int Z, int F )
         if (unlikely(!dirty_pixels)) return -1;
         if (unlikely(!dirty_pixel_values)) dirty_pixel_values = malloc(MAX_DIRTY_PIXELS * sizeof(int));
         if (unlikely(!dirty_pixel_values)) return -1;
+        zebra_update_lut();                                     /* v5.117: also allocates bm_lv_x_cache */
+        if (unlikely(!bm_lv_x_cache)) return -1;
         int i;
         for (i = 0; i < dirty_pixels_num; i++)
         {
@@ -2362,10 +2371,16 @@ static int spm_pre_ycb = -1;
 #define R_SP_ROWS 32
 #define R_SP_COLS 128
 #define R_SP_KEEP 32                            /* samples per row kept for the motion diff */
-static uint8_t r_sp_prev[R_SP_ROWS * R_SP_KEEP];
+static uint8_t *r_sp_prev;                      /* v5.117: R_SP_ROWS x R_SP_KEEP, malloc'd by the first motion caller (was bss) */
 int r_spot_luma(int dxb, int xcb, int ycb, int *motion, int *grad)
 {
     static int last_motion, have_prev;
+    if (motion && !r_sp_prev)
+    {
+        r_sp_prev = malloc(R_SP_ROWS * R_SP_KEEP);
+        have_prev = 0;
+    }
+    int use_prev = motion && r_sp_prev;           /* no buffer (no memory): luma and gradient only, motion 0 */
     struct vram_info *vram = get_yuv422_vram();
     if (!vram || !vram->vram) return -1;
     const uint16_t *vr = (void *) vram->vram;
@@ -2385,7 +2400,7 @@ int r_spot_luma(int dxb, int xcb, int ycb, int *motion, int *grad)
             sum += yv; n++;
             if (prev >= 0) { sgrad += ABS(yv - prev); ng++; }
             prev = yv;
-            if (motion && c % kstep == 0)   /* only the motion caller owns r_sp_prev (trap focus passes 0) */
+            if (use_prev && c % kstep == 0)   /* only the motion caller owns r_sp_prev (trap focus passes 0) */
             {
                 uint8_t *p = &r_sp_prev[r * R_SP_KEEP + c / kstep];
                 sdiff += ABS(yv - *p);
@@ -4370,6 +4385,7 @@ uint8_t *lv_window(uint8_t *base, uint32_t off)
  * false colour. Triggered from Debug -> "Don't click me"; samples once per
  * second inside the LV hi-priority task (the context that draws these
  * overlays) and writes ML/ZEBDIAG.TXT. Read-only apart from the file. */
+#ifdef RT_RESEARCH   /* v5.117: ZEBDIAG (Debug > Don't click me) only in research kits: ~5 KB of Canon's heap */
 static volatile int zdiag_samples_left = 0;
 static int zdiag_next_ms = 0;
 #define ZDIAG_SZ 12288             /* riz: +4 KB for the movie geometry block */
@@ -4538,6 +4554,7 @@ static void zdiag_tick(void)
     }
 }
 #undef ZD
+#endif /* RT_RESEARCH */
 #endif /* CONFIG_R */
 
 static void
@@ -4558,7 +4575,9 @@ livev_hipriority_task( void* unused )
         //~ vsync(&YUV422_LV_BUFFER_DISPLAY_ADDR);
         fps_ticks++;
         #ifdef CONFIG_R
+        #ifdef RT_RESEARCH
         zdiag_tick();
+        #endif
         {
             /* riz 2026-10-30: when the overlay geometry changes (panel <-> EVF, photo <-> movie), pixels drawn for the
              * old layout lie outside the new overlay area, so no later pass ever clears them (camera: EVF zebras left
@@ -4604,7 +4623,7 @@ livev_hipriority_task( void* unused )
                 while (!zebra_should_run()) 
                 {
                     msleep(100);
-                    #ifdef CONFIG_R
+                    #if defined(CONFIG_R) && defined(RT_RESEARCH)
                     zdiag_tick();
                     #endif
                 }

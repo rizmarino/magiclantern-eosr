@@ -4104,7 +4104,7 @@ static void rr_status_task(void *unused)
  * button event (not Canon's 0x9D info events) is logged with the state, flushed to ML/RRKEYS.TXT. */
 struct rr_key { uint32_t t_ms; int16_t param; uint8_t lv, menu, movie, taken; uint16_t smode; uint8_t rec, sp; };   /* v20: sp = silent session bits */
 #define RR_NKEY 128
-static struct rr_key rr_keys[RR_NKEY];
+static struct rr_key *rr_keys;          /* v5.117: RR_NKEY entries, malloc'd at the first key (was 2 KB of bss = Canon's heap) */
 static volatile uint32_t rr_nkey;       /* total logged; ring index = n % RR_NKEY */
 static uint32_t rr_nkey_flushed;
 
@@ -4117,6 +4117,8 @@ static int rr_key_log(int param, int taken)
         if (t - t85 < 500) return taken ? 0 : 1;
         t85 = t;
     }
+    if (!rr_keys) rr_keys = malloc(RR_NKEY * sizeof(*rr_keys));
+    if (!rr_keys) return taken ? 0 : 1;
     uint32_t n = rr_nkey;
     struct rr_key *k = &rr_keys[n % RR_NKEY];
     k->t_ms = get_ms_clock(); k->param = param; k->lv = lv ? 1 : 0; k->menu = gui_menu_shown() ? 1 : 0;
@@ -4129,7 +4131,7 @@ static int rr_key_log(int param, int taken)
 static void rr_key_flush(void)
 {
     uint32_t n = rr_nkey;
-    if (n == rr_nkey_flushed) return;
+    if (n == rr_nkey_flushed || !rr_keys) return;
     if (n - rr_nkey_flushed > RR_NKEY) rr_nkey_flushed = n - RR_NKEY;
     const int cap = RR_NKEY * 128;
     char *b = malloc(cap);

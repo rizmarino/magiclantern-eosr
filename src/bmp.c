@@ -1263,7 +1263,9 @@ void bmp_draw_scaled_ex(struct bmp_file_t * bmp, int x0, int y0, int w, int h, u
 
     if (bmp->compression == 0) {
 #ifdef USE_LUT
-        static int16_t lut[960];
+        static int16_t *lut;        /* v5.117: 960 entries, malloc'd at the first call (was 1.9 KB of bss = Canon's heap on the R) */
+        if (unlikely(!lut)) lut = malloc(960 * sizeof(*lut));
+        if (unlikely(!lut)) return;
         for (xs = x0; xs < (x0 + w); xs++)
         {
             lut[xs-BMP_W_MINUS] = (xs-x0) * bmp->width/w;
@@ -1727,7 +1729,9 @@ void bmp_zoom(uint8_t* dst, uint8_t* src, int x0, int y0, int denx, int deny)
     int i,j;
     
     // only used for menu => 720x480
-    static int16_t js_cache[720];
+    static int16_t *js_cache;       /* v5.117: 720 entries, malloc'd at the first call (was bss) */
+    if (!js_cache) js_cache = malloc(720 * sizeof(*js_cache));
+    if (!js_cache) return;
     
     for (j = 0; j < 720; j++)
         js_cache[j] = (j - x0) * denx / 128 + x0;

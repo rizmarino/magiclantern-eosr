@@ -355,8 +355,8 @@ static void run_test()
     // since dm_store is more permissive than dm_print.
     call("dumpf");
 
-#if defined(CONFIG_R)
-    // riz/eosr-experimental: overlay diagnostics -> ML/ZEBDIAG.TXT
+#if defined(CONFIG_R) && defined(RT_RESEARCH)
+    // riz/eosr-experimental: overlay diagnostics -> ML/ZEBDIAG.TXT (v5.117: research kits only)
     extern void zebra_diag_start(void);
     zebra_diag_start();
 #endif
