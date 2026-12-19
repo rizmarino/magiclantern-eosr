@@ -309,7 +309,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.120"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.121"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -5149,7 +5149,7 @@ static void rr_mark_task(void *unused)
         tall4k_guide_tick();            /* v5.09: frame guide of the taller / wide heights (no task of its own) */
         if (lv && lv_movie_select == LVMS_ENABLE_MOVIE && !gui_menu_shown()) rr_readout_sample();   /* v5.107 */
         int want = rr_mark && rr_on && lv && lv_movie_select == LVMS_ENABLE_MOVIE && get_global_draw()
-                   && !gui_menu_shown() && DISPLAY_IS_ON;
+                   && !gui_menu_shown() && DISPLAY_IS_ON && !tall4k_active();   /* v5.121: 4K tall/wide shows the Frame guide instead */
         int x = 0, y = 0, w = 0, h = 0;
         if (want) want = rr_mark_rect(&x, &y, &w, &h);
         if (!want)
@@ -5398,7 +5398,7 @@ static struct menu_entry rr_menu[] = {
         .select   = rr_t4_select,           /* blocked while RAW video (R) or HFR raw (R) is ON */
         .update   = rr_t4_update,
         .help     = "4K raw from more of the sensor: 16:9, Tall, Wide or Open gate.",
-        .help2    = "4K 23.98p, Global Draw OFF, AF 1-point. Always 10-bit lossless. Switches ~2 s after the menu closes.",
+        .help2    = "4K 23.98p, AF 1-point. Always 10-bit lossless. Switches ~2 s after the menu closes.",
         .children = (struct menu_entry[]) {
             {
                 .name    = "Frame guide",

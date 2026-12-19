@@ -29,6 +29,10 @@
 extern int rawrec_running(void);
 extern int r_rawlv_wanted(void);        /* zebra.c: RAW histogram or RAW zebras selected and drawn */
 extern int get_global_draw_setting(void);
+extern int tall4k_busy(void);           /* v5.121 tall4k_r.c: a 4K tall/wide switch or held frame (owns the tap + packing) */
+extern int tall4k_active(void);         /*        the taller / wider frame is held now */
+extern int tall4k_tap_unsafe(void);     /*        an ending left the path tall with the tap stopped: never switch it on */
+extern int fro_busy(void);              /* v5.121 fastro_r.c: fast readout switching (magnify detour) */
 #endif
 
 #define RL_PATH   0x133CC
@@ -49,6 +53,9 @@ static int rl_read_fmt(struct rl_fmt *f)
     if ((a & ~RL_UNC) != RL_BUF) return 0;
     if (w == 2304 && h == 1290) { f->obl = 48; f->obt = 22; }           /* FHD movie LV */
     else if (w == 4256 && h == 2214) { f->obl = 144; f->obt = 46; }     /* 4K movie LV */
+    /* v5.121: 4K tall/wide held frames (16:9 / Tall / Open gate 4256 x 2414..2694, Wide 4480 x 2214 / 2478), always
+     * 10-bit there; OB 144 / 46 at any 4K height (lv-survey). 14-bit of these sizes fails the buffer check below. */
+    else if ((w == 4256 || w == 4480) && h >= 2214 && h <= 2720 && !(h & 1)) { f->obl = 144; f->obt = 46; }
     else return 0;
     uint32_t f2 = MEM(RL_PATH + 0x64 + 8), f3 = MEM(RL_PATH + 0x64 + 12);
     uint32_t bpp = f2 == 2 ? 14 : f2 == 1 ? 12 : f2 == 0 ? 10 : 0;
@@ -223,10 +230,18 @@ static void rl_step(void)
         return;
     }
     if (!rl_lv_since) rl_lv_since = now;
+    /* v5.121 (riz: overlays in 4K tall/wide): while a 4K tall/wide switch runs or its frame is held, the tap and the
+     * 10-bit packing belong to tall4k_r.c, and fast readout's magnify detour must not see the tap change either: never
+     * call lv_save_raw here then. Sample only a held frame (its 10-bit tap is on). After an ending that left the path
+     * tall with the tap stopped, a 14-bit taller frame would overrun MEM1 (v4.66 freeze): stay off until power-off. */
+    if (tall4k_tap_unsafe()) { rl_own = 0; rl_why = "paused: 4K path left tall (power-cycle)"; return; }
+    const int t4 = tall4k_busy();
+    if (fro_busy() || (t4 && !tall4k_active())) { rl_why = "paused: 4K switch"; return; }
     int canon_rec = RECORDING && !rawrec_running();
     int want = (r_rawlv_wanted() || r_ettr_wants_raw()) && lv_movie_select == LVMS_ENABLE_MOVIE && get_global_draw_setting() && !canon_rec;
     if (!want)
     {
+        if (t4) { rl_why = "off"; return; }             /* v5.121: the held frame's tap is not ours to stop */
         if (rl_own && MEM(RL_PATH + 0x40) && !rawrec_running())
         {
             call("lv_save_raw", 0);
@@ -240,6 +255,7 @@ static void rl_step(void)
     if (!MEM(RL_PATH + 0x40))
     {
         if (rawrec_running()) return;               /* recorder / silent pictures switching it themselves */
+        if (t4) { rl_why = "4K tall/wide: tap off"; return; }   /* v5.121: never 14-bit on a held taller frame */
         call("lv_save_raw", 1);
         rl_own = 1; rl_settle_until = now + 500; rl_why = "starting";
         return;

@@ -1380,6 +1380,9 @@ int tall4k_zoom(int z)
 const char *tall4k_nomag(void) { t4_nomag_why(); return t4_nomag; }
 int tall4k_fast_held(void) { return t4_holding && t4_fast; }
 int tall4k_busy(void) { return t4_running; }
+static volatile int t4_tapunsafe;       /* v5.121: an ending left the path tall with the tap stopped (power-cycle advised) */
+int tall4k_tap_unsafe(void) { return t4_tapunsafe; }
+int tall4k_switching(void) { return t4_running && !t4_holding; }   /* v5.121 zebra.c: overlays pause during a switch */
 /* v5.79 Wide view test: read-only log and dump (see t4_wlt) */
 extern int rawrec_running(void);
 #define T4_WL_RAW   0x658A0000u         /* MEMNAVI 0x10012 (uncached alias): the 12-bit cut, w * 12 / 8 B per row */
@@ -2576,6 +2579,7 @@ out:
     {
         /* path still tall: stop the tap first, so no 14-bit frame of the taller size reaches MEM1 */
         call("lv_save_raw", 0); raw = 0;
+        t4_tapunsafe = 1;               /* v5.121: RAW zebras / histogram must not switch it back on (rawlv_r.c) */
         t4_log("path still tall (+1c %d): tap stopped before restoring 14-bit; power-cycle advised\n", (int)MEM(T4_PATH + 0x1c));
     }
     if (packed)
@@ -2830,7 +2834,6 @@ int tall4k_keys(int k)
  * v4.81: a tick called every 250 ms from rectest's rr_status task instead of a task of its own: v4.79/v4.80's
  * permanent "t4watch" task gave Err 70 at every boot (KerTask.c:207 in module_task = task creation failed: the
  * DryOS task limit; heap was fine at 488 KB). The switching task exists only while a switch / hold runs. */
-extern int get_global_draw(void);
 extern int ml_started;
 static void t4_persist_task(void *unused)
 {
@@ -2864,7 +2867,7 @@ void tall4k_tick(void)
     if (get_ms_clock() - t_end < 1000) { idle_since = 0; t4_soon = !t4_holding; return; }
     int slot = (int)MEM(T4_SDRV + 0x70);
     int why = !lv ? 1 : MEM(T4_STATE + 0xc) != 12 ? 2 : (slot != 4 && (slot != 9 || t4_pmode == 3 || t4_pmode == 4)) ? 3 : CURRENT_GUI_MODE ? 100 + CURRENT_GUI_MODE
-              : gui_menu_shown() ? 4 : rawrec_running() ? 5 : lv_dispsize != 1 ? 6 : get_global_draw() ? 7 : !rawrec_on() ? 8 : 0;   /* v5.23: 8 = RAW video OFF */
+              : gui_menu_shown() ? 4 : rawrec_running() ? 5 : lv_dispsize != 1 ? 6 : !rawrec_on() ? 8 : 0;   /* v5.23: 8 = RAW video OFF; v5.121: 7 (Global Draw on) gone, riz */
     if (why)
     {
         /* log once per value why it isn't switching (is idle LV GUI mode 0 on the R?) */
@@ -3027,7 +3030,6 @@ void tall4k_guide_tick(void)
     gx = x; gy = y; gw = w; gh = h; sig = s; drawn = 1;
 }
 
-extern int get_global_draw(void);
 MENU_UPDATE_FUNC(tall4k_height_update)
 {
     /* v4.85: Movie > RAW video (R) > 4K frame height (was Debug > Taller 4K mode, v4.79-v4.84); v5.67: Movie > 4K tall/wide (R) */
@@ -3036,7 +3038,6 @@ MENU_UPDATE_FUNC(tall4k_height_update)
     else if (t4_suspend) MENU_SET_RINFO("paused");
     else MENU_SET_RINFO("waiting");
     if (!rawrec_on()) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Only with 4K tall/wide (R) ON: Canon video stays normal 4K.");
-    else if (get_global_draw()) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Needs Overlay > Global Draw OFF.");
     else if (t4_suspend && t4_nomag[0]) MENU_SET_WARNING(MENU_WARN_ADVICE, "Paused: %s. AF method 1-point AF? Then OFF and back.", t4_nomag);
     else if (t4_suspend) MENU_SET_WARNING(MENU_WARN_ADVICE, "Paused (%s): set OFF and back to retry.", t4_result[0] ? t4_result : "failed switch");
     else if (is_continuous_af()) MENU_SET_WARNING(MENU_WARN_ADVICE, "Movie Servo AF is on: Canon may refuse the zoom the switch needs. Set Disable.");

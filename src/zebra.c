@@ -416,6 +416,10 @@ PROP_HANDLER(PROP_LCD_POSITION)
 
 /* from powersave.c */
 extern int idle_globaldraw_disable;
+#ifdef CONFIG_R
+extern int tall4k_switching(void);      /* v5.121: a 4K tall/wide switch is running (not the held frame) */
+extern int fro_busy(void);              /* v5.121: fast readout's magnify detour is running */
+#endif
 
 int get_global_draw() // menu setting, or off if 
 {
@@ -464,6 +468,11 @@ int get_global_draw() // menu setting, or off if
             !(lv && kill_canon_gui_mode && !canon_gui_front_buffer_disabled() && !gui_menu_shown()) &&
             #endif
             !LV_PAUSED && 
+            #ifdef CONFIG_R
+            /* v5.121 (riz: overlays in 4K tall/wide): quiet during the ~2-5 s switch itself (magnify detour, sensor
+             * rebuild, LV buffers changing); back on once the taller frame is held or normal 4K is back */
+            !tall4k_switching() && !fro_busy() &&
+            #endif
             #ifdef CONFIG_5D3
             !(hdmi_code >= 5 && video_mode_resolution>0) && // unusual VRAM parameters
             #endif
