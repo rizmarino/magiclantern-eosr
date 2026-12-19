@@ -165,7 +165,7 @@ Canon's 4K line carries the dual-pixel AF data next to the picture; with it swit
 | Mode | Normal (14.45 us per row) | Fast readout (~12.5 us per row) |
 |---|---|---|
 | 4K 3840x2160 / Full frame | 31.2 / 31.3 ms | 27.0 ms (measured) / ~27.1 ms |
-| 4K tall/wide: 16:9 / Open gate / Tall | 33.4 / 37.0 / 38.2 ms | ~28.9 / ~32.0 ms / 33.8 ms (measured) |
+| 4K tall/wide: 16:9 / Open gate / Tall (recorded 2414 / 2560 / 2694 rows) | 34.9 / 37.0 / 38.9 ms | 30.5 / 32.2 / 33.8 ms (measured) |
 | Wide / Wide 16:9 | 32.5 / 36.5 ms | not available (their line is already longer, for the extra width) |
 
 Measured = ML's sensor survey during recorded clips on the camera (v5.119); the others are worked out from the row time.
@@ -178,11 +178,10 @@ Measured = ML's sensor survey during recorded clips on the camera (v5.119); the 
   zooms in and back out once. MENU / PLAY / Q go back to normal 4K first (the key then works as usual). Magnify for a
   focus check keeps it on.
 - If the camera ever stops during that switch, Fast readout is OFF at the next power-on (with a message).
-- Status: camera-tested (v5.119) in normal 4K and Tall at 23.98p: lossless clips recorded clean (no extra dropped
+- Status: camera-tested (v5.119 / v5.120) in normal 4K, 16:9, Open gate and Tall at 23.98p: lossless clips recorded clean (no extra dropped
   frames), magnify and the AF / MF hand-back work, every switch restored Canon's line exactly. Measured on the sensor
-  during the clips: 4K 14.45 -> 12.48 us per row (31.2 -> ~27.0 ms, ~13 % less), Tall 38.2 -> 33.8 ms. The picture
-  shows the same: the shear of fast pans gives 14.18 -> 12.39 us per row (12.6 % less). 16:9 and Open gate use the
-  same switch as Tall but were not run separately. A shorter line (HD 1240) froze the camera in tests, so this is
+  during the clips: 4K 14.45 -> 12.48 us per row (31.2 -> ~27.0 ms, ~13 % less), 16:9 34.9 -> 30.5 ms, Open gate 37.0 ->
+  32.2 ms, Tall 38.9 -> 33.8 ms (recorded rows). The picture shows the same: the shear of fast pans gives 14.18 -> 12.39 us per row (12.6 % less). A shorter line (HD 1240) froze the camera in tests, so this is
   the fastest one offered.
 - Log: `ML/LOGS/FASTRO.TXT` (normal 4K) and `ML/LOGS/TALL4K.TXT` (with the taller frames); each clip's `readout:`
   line in `RECTEST.TXT` says `fast readout` and has ML's own measurement.
