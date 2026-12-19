@@ -309,7 +309,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.121"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.122"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -1938,6 +1938,11 @@ static volatile uint32_t x_plan_t, x_plan_dl, x_cmd_t, x_started_fn, x_late, x_r
 static volatile int32_t x_drel;         /* start command time - frame-end IRQ, us (negative = before) */
 struct x_flog { uint32_t fn; int16_t rel; uint16_t enc, cp, fr, cyc, wt, ring; };   /* 0.1 ms units; ring = KB used (v4.49) */
 static struct x_flog *x_log;
+/* v5.121: the CRXREC.TSV / HFRCP.TSV text buffer rides at the end of the x_log / x_dg allocation (made at clip start).
+ * It was a 64 KB fio_malloc at clip END, when the recorder's buffers still hold shoot_malloc and AllocateMemory is near
+ * its 512 KB floor (Global Draw ON in 4K tall: "Memory Error alloc(64K|tmp|dma)", riz 2026-12-19): no allocator. */
+#define RT_TSVBUF 16384
+static char *x_tsv, *x_dg_tsv;
 /* v5.30 HFR copy diagnostics (ML/LOGS/HFRCP.TSV): why is a frame's copy-out slow? One row per recorded frame. Read-only. */
 struct x_dg { uint32_t fn, t_us; uint16_t wd, cp, slow, kb, slp; uint8_t calls, retry, ch0, wr; };
 static struct x_dg *x_dg;
@@ -3628,14 +3633,15 @@ static void rt_task(void *unused)
         FIO_RemoveFile("ML/LOGS/CRXBC.TXT");
         rt_bc("t=%d clip start: %d-bit, source %d, split %d, pipelined %d\n", get_ms_clock(), c_bpp, c_crxd, c_xsplit, c_xpipe);
         x_logmax = c_hfr ? X_LOGMAX_HFR : X_LOGMAX;   /* v5.29: rate-aware per-frame log (CRXREC.TSV) */
-        if (c_crxd && x_log && x_logcap < x_logmax) { fio_free(x_log); x_log = 0; x_logcap = 0; }   /* compressor not running */
-        if (c_crxd && !x_log) { x_log = fio_malloc(x_logmax * sizeof(struct x_flog)); x_logcap = x_log ? x_logmax : 0; }
-        if (c_crxd && !x_log && x_logmax > X_LOGMAX) { x_logmax = X_LOGMAX; x_log = fio_malloc(x_logmax * sizeof(struct x_flog)); x_logcap = x_log ? x_logmax : 0; }
+        if (c_crxd && x_log && x_logcap < x_logmax) { fio_free(x_log); x_log = 0; x_logcap = 0; x_tsv = 0; }   /* compressor not running */
+        if (c_crxd && !x_log) { x_log = fio_malloc(x_logmax * sizeof(struct x_flog) + RT_TSVBUF); x_logcap = x_log ? x_logmax : 0; }
+        if (c_crxd && !x_log && x_logmax > X_LOGMAX) { x_logmax = X_LOGMAX; x_log = fio_malloc(x_logmax * sizeof(struct x_flog) + RT_TSVBUF); x_logcap = x_log ? x_logmax : 0; }
+        if (x_log) x_tsv = (char *)&x_log[x_logcap];   /* v5.121: TSV text buffer, RT_TSVBUF bytes after the log */
         if (x_logmax > x_logcap) x_logmax = x_logcap;
         x_dgn = 0; x_dgmax = 0;                 /* v5.30: HFR copy diagnostics (one row per recorded frame) */
         if (RT_HFR_DIAG && c_hfr && c_crxd)
         {
-            if (!x_dg) x_dg = fio_malloc(X_LOGMAX_HFR * sizeof(struct x_dg));
+            if (!x_dg) { x_dg = fio_malloc(X_LOGMAX_HFR * sizeof(struct x_dg) + RT_TSVBUF); x_dg_tsv = x_dg ? (char *)&x_dg[X_LOGMAX_HFR] : 0; }
             if (x_dg) x_dgmax = X_LOGMAX_HFR;
         }
         x_go = 0; w_xs0 = 0; w_fn0_set = 0; x_trig_fn = x_trig_ts = x_written = x_kb = w_pre_cnt = 0; memset(x_hdr0, 0, sizeof(x_hdr0));
@@ -3961,10 +3967,10 @@ static void rt_task(void *unused)
                                x_pipe_frees, x_pipe_fmax, x_pipe_addr_moves, x_pipe_a0);
         if (c_xpipe) rt_printf("v4.49 ring: %d drains, %d ring-full stalls (%d late frames discarded), most used %d KB, limit at the end %d KB\n",
                                x_drains, x_ring_full, x_ring_disc, x_ring_max >> 10, x_ring_cap);
-        if (c_crxd && x_log && x_logn)    /* v4.29: per-frame timing, appended per clip */
+        if (c_crxd && x_log && x_logn && x_tsv)    /* v4.29: per-frame timing, appended per clip */
         {
             FILE *f = FIO_CreateFileOrAppend("ML/LOGS/CRXREC.TSV");
-            char *tb = f ? fio_malloc(64 * 1024) : 0;
+            char *tb = f ? x_tsv : 0;   /* v5.121: no allocation at clip end */
             if (tb)
             {
                 int len = snprintf(tb, 256, "# %s.MLV %dx%d %d-bit, period %d us, lead %d us, " RT_VER "\nframe\tstart_rel_ms\tencode_ms\thpcopy_ms\tfree_ms\tcycle_ms\tstaging_wait_ms\tring_kb\n",
@@ -3979,17 +3985,16 @@ static void rt_task(void *unused)
                     len += snprintf(tb + len, 90, "%d\t%s\t%d.%d\t%d.%d\t%d.%d\t%d.%d\t%d.%d\t%d\n",
                                     L->fn, rs, L->enc / 10, L->enc % 10, L->cp / 10, L->cp % 10,
                                     L->fr / 10, L->fr % 10, L->cyc / 10, L->cyc % 10, L->wt / 10, L->wt % 10, L->ring);
-                    if (len > 64 * 1024 - 100) { FIO_WriteFile(f, tb, len); len = 0; }
+                    if (len > RT_TSVBUF - 100) { FIO_WriteFile(f, tb, len); len = 0; }
                 }
                 if (len) FIO_WriteFile(f, tb, len);
-                fio_free(tb);
             }
             if (f) FIO_CloseFile(f);
         }
-        if (c_hfr && x_dg && x_dgn)         /* v5.30: ML/LOGS/HFRCP.TSV, appended per clip */
+        if (c_hfr && x_dg && x_dgn && x_dg_tsv)    /* v5.30: ML/LOGS/HFRCP.TSV, appended per clip */
         {
             FILE *f = FIO_CreateFileOrAppend("ML/LOGS/HFRCP.TSV");
-            char *tb = f ? fio_malloc(64 * 1024) : 0;
+            char *tb = f ? x_dg_tsv : 0;   /* v5.121: no allocation at clip end */
             if (tb)
             {
                 int len = snprintf(tb, 256, "# %s.MLV slot %d period %d us tune %d " RT_VER "\nframe\tt_ms\twd_ms\tcopy_ms\tslowest_call_ms\tcalls\tretries\tasleep_ms\tkb\tpool_free\twriter(1 in,2 end,4 started)\n",
@@ -4000,17 +4005,16 @@ static void rt_task(void *unused)
                     len += snprintf(tb + len, 100, "%d\t%d.%d\t%d.%d\t%d.%d\t%d.%d\t%d\t%d\t%d.%d\t%d\t%d\t%d\n",
                                     G->fn, G->t_us / 1000, (G->t_us / 100) % 10, G->wd / 10, G->wd % 10, G->cp / 10, G->cp % 10,
                                     G->slow / 10, G->slow % 10, G->calls, G->retry, G->slp / 10, G->slp % 10, G->kb, G->ch0, G->wr);
-                    if (len > 64 * 1024 - 120) { FIO_WriteFile(f, tb, len); len = 0; }
+                    if (len > RT_TSVBUF - 120) { FIO_WriteFile(f, tb, len); len = 0; }
                 }
                 len += snprintf(tb + len, 60, "# writes (start_ms, duration_ms, KB)\n");
                 for (int i = 0; i < (int)w_n && i < RT_MAXW; i++)
                 {
                     uint32_t en = wl[i].t_ms, du = wl[i].us / 1000;
                     len += snprintf(tb + len, 60, "# w\t%d\t%d\t%d\n", en > du ? en - du : 0, du, wl[i].bytes >> 10);
-                    if (len > 64 * 1024 - 120) { FIO_WriteFile(f, tb, len); len = 0; }
+                    if (len > RT_TSVBUF - 120) { FIO_WriteFile(f, tb, len); len = 0; }
                 }
                 if (len) FIO_WriteFile(f, tb, len);
-                fio_free(tb);
             }
             if (f) FIO_CloseFile(f);
         }
@@ -5148,7 +5152,8 @@ static void rr_mark_task(void *unused)
         tick++;
         tall4k_guide_tick();            /* v5.09: frame guide of the taller / wide heights (no task of its own) */
         if (lv && lv_movie_select == LVMS_ENABLE_MOVIE && !gui_menu_shown()) rr_readout_sample();   /* v5.107 */
-        int want = rr_mark && rr_on && lv && lv_movie_select == LVMS_ENABLE_MOVIE && get_global_draw()
+        int want = rr_mark && rr_on && lv && lv_movie_select == LVMS_ENABLE_MOVIE
+                   && (get_global_draw() || (rawrec_running() && get_global_draw_setting()))   /* v5.122: stays during REC */
                    && !gui_menu_shown() && DISPLAY_IS_ON && !tall4k_active();   /* v5.121: 4K tall/wide shows the Frame guide instead */
         int x = 0, y = 0, w = 0, h = 0;
         if (want) want = rr_mark_rect(&x, &y, &w, &h);

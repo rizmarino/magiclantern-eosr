@@ -418,6 +418,7 @@ PROP_HANDLER(PROP_LCD_POSITION)
 extern int idle_globaldraw_disable;
 #ifdef CONFIG_R
 extern int tall4k_switching(void);      /* v5.121: a 4K tall/wide switch is running (not the held frame) */
+extern int rawrec_running(void);        /* v5.122: rectest_r.c raw recorder / silent pictures running */
 extern int fro_busy(void);              /* v5.121: fast readout's magnify detour is running */
 #endif
 
@@ -472,6 +473,10 @@ int get_global_draw() // menu setting, or off if
             /* v5.121 (riz: overlays in 4K tall/wide): quiet during the ~2-5 s switch itself (magnify detour, sensor
              * rebuild, LV buffers changing); back on once the taller frame is held or normal 4K is back */
             !tall4k_switching() && !fro_busy() &&
+            /* v5.122: and while a raw clip records. v5.121 camera, Global Draw + zebras + peaking + RAW histogram on
+             * in 4K Tall: 161 of 364 frames dropped (HPCopy max 82 ms, a 1.4 s card write; v5.120 without overlays:
+             * 1 of 368). The lossless direct source has ~3.5 ms of slack in Tall; overlays come back after REC. */
+            !rawrec_running() &&
             #endif
             #ifdef CONFIG_5D3
             !(hdmi_code >= 5 && video_mode_resolution>0) && // unusual VRAM parameters

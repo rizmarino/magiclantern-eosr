@@ -261,6 +261,8 @@ static void rl_step(void)
         return;
     }
     if (now < rl_settle_until || !DISPLAY_IS_ON) return;   /* also runs with the ML menu up: Histogram > RAW source */
+    if (rawrec_running()) { rl_why = "paused: RAW recording"; return; }   /* v5.122: ~25 ms of uncached MEM1 reads per pass
+                                                                         * compete with the lossless encoder (v5.121 drops) */
     struct rl_fmt f;
     if (!rl_read_fmt(&f)) { rl_skips++; rl_why = "raw format not recognised"; return; }
     if (!rl_buf[0])

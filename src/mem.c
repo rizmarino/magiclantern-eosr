@@ -1532,7 +1532,11 @@ static MENU_UPDATE_FUNC(mem_error_display)
     if (strlen(last_error_msg))
     {
         MENU_SET_NAME("Memory Error");
+#ifdef CONFIG_R
+        MENU_SET_RINFO("%s", last_error_msg_short);   /* v5.121: keep the free-memory numbers readable (value) */
+#else
         MENU_SET_VALUE(last_error_msg_short);
+#endif
         MENU_SET_WARNING(MENU_WARN_ADVICE, last_error_msg);
         MENU_SET_ICON(MNI_RECORD, 0); /* red dot */
         return;
