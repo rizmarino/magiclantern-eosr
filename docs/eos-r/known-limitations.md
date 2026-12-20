@@ -6,8 +6,10 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 ## Limitations (by design or not solvable so far)
 - **Lossless 12-bit 4K 29.97p** drops ~1 frame in 3: RAW video (R) offers 10-bit only there (since v5.118 the menu
   lists only camera-tested combinations, see [raw-video.md](raw-video.md#only-tested-settings-are-offered)).
-- **4K tall/wide (R)** (16:9, Tall, Open gate, Wide, Wide 16:9): 23.98p only, lossless 10-bit, Global Draw OFF, an
-  AF method with magnify (1-point AF).
+- **4K tall/wide (R)** (16:9, Tall, Open gate, Wide, Wide 16:9): 23.98p only, lossless 10-bit, an AF method with
+  magnify (1-point AF).
+- **ML overlays pause while a raw clip records** (zebras, peaking, histograms; they come back when it stops): with them
+  drawing, 4K Tall lost half its frames (v5.121). The REC line, crop marker and Frame guide stay.
 - **4K tall/wide, Wide**: faint green tint on the rightmost ~3 % of the live view; **Wide 16:9 + Screen view Whole
   frame**: coloured band at the right edge of the live view. Recordings are clean in both.
 - **4K tall/wide, 3:2 screen** (seen in Open gate): faint green band along the bottom of the live view. Recordings are

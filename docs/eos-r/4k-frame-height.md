@@ -26,7 +26,9 @@ entries are copied by hand from the R build.
 - Movie mode, Movie rec size **4K 23.98p** (the only frame rate that fits these sizes).
 - **RAW video (R) and HFR raw (R) OFF**: only one of the three Movie entries can be ON. 4K tall/wide always records
   10-bit lossless MLV; REC records the raw clip, not Canon's video.
-- **Overlay > Global Draw OFF**.
+- Global Draw may stay ON (since v5.124): zebras, peaking and histograms work on the taller frame, pause during
+  the switch (~2-5 s) and while a clip records, and come back after it. The crop marker is hidden in tall/wide (the
+  Frame guide shows the recorded area).
 - Canon **AF method: 1-point AF** (or another method with a magnify icon on screen). The switch goes through Canon's
   magnified view; Face+Tracking has no magnify, and the menu then says "paused: Canon refused zoom".
 - Movie Servo AF **Disable** and Movie digital IS **Disable** recommended.
