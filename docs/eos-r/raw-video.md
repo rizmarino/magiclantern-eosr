@@ -170,7 +170,8 @@ Canon's 4K line carries the dual-pixel AF data next to the picture; with it swit
 
 Measured = ML's sensor survey during recorded clips on the camera (v5.119); the others are worked out from the row time.
 
-- **Manual focus only**: with the AF data off Canon's autofocus has nothing to work with. Fast readout switches on only
+- **Manual focus only**: with the AF data off Canon's autofocus has nothing to work with, and Canon's **focus guide**
+  (the MF arrows) goes away too; use Overlay > Focus peaking instead. Fast readout switches on only
   while the lens (or Canon's focus mode) is on MF, and goes back to the normal readout when you switch to AF
   (after the clip, if you are recording). The menu line says why it isn't on.
 - 4K 23.98p only (the faster line is timed for that frame rate). The frame rate stays exactly 23.976 fps.

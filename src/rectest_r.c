@@ -309,7 +309,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.124"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.125"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -5286,7 +5286,7 @@ static struct menu_entry rr_menu[] = {
                 .choices = CHOICES("OFF", "ON (MF only)"),
                 .update  = fro_menu_update,
                 .help    = "Shorter sensor line, AF data off: ~12% less rolling shutter.",
-                .help2   = "MF only, 4K 23.98p. Zooms in/out once when it switches.",
+                .help2   = "MF only, 4K 23.98p. No Canon focus guide (use peaking).",
             },
             {
                 .name    = "Readout",           /* v5.107, read-only */
@@ -5444,7 +5444,7 @@ static struct menu_entry rr_menu[] = {
                 .choices = CHOICES("OFF", "ON (MF only)"),
                 .update  = fro_menu_update,
                 .help    = "Shorter sensor line, AF data off: ~12% less rolling shutter.",
-                .help2   = "16:9, Tall, Open gate; not Wide. MF only. Same as RAW video.",
+                .help2   = "16:9, Tall, Open gate; not Wide. MF, no Canon focus guide.",
             },
             {
                 .name    = "Readout",           /* v5.107, read-only */

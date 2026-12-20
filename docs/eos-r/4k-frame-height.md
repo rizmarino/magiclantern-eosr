@@ -80,7 +80,8 @@ pre-record at these sizes (~0.5 s).
 **Fast readout** (same setting as RAW video (R) > Fast readout, manual focus only) switches the 16:9, Tall and Open
 gate frames to the faster 4K line in the same switch, ~12 % less rolling shutter (Tall measured 33.8 ms instead of
 38.9 for the 2694 recorded rows). Not in Wide / Wide 16:9. With the lens on AF, or at 24.00p, the frame comes up at Canon's line speed and the
-menu says why. See [Fast readout](raw-video.md#fast-readout-experimental).
+menu says why. Canon's focus guide doesn't show with Fast readout (it uses the AF data that Fast readout
+switches off); Wide and Wide 16:9 keep it. See [Fast readout](raw-video.md#fast-readout-experimental).
 
 ## Notes per mode
 - **Wide** keeps Canon's 4K window start and adds all 216 extra columns on the right of the picture, because Canon's
