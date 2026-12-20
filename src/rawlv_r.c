@@ -32,7 +32,7 @@ extern int get_global_draw_setting(void);
 extern int tall4k_busy(void);           /* v5.121 tall4k_r.c: a 4K tall/wide switch or held frame (owns the tap + packing) */
 extern int tall4k_active(void);         /*        the taller / wider frame is held now */
 extern int tall4k_tap_unsafe(void);     /*        an ending left the path tall with the tap stopped: never switch it on */
-extern int fro_busy(void);              /* v5.121 fastro_r.c: fast readout switching (magnify detour) */
+extern int fro_switching(void);         /* v5.124 fastro_r.c: fast readout switching (magnify detour, not the hold) */
 #endif
 
 #define RL_PATH   0x133CC
@@ -236,7 +236,7 @@ static void rl_step(void)
      * tall with the tap stopped, a 14-bit taller frame would overrun MEM1 (v4.66 freeze): stay off until power-off. */
     if (tall4k_tap_unsafe()) { rl_own = 0; rl_why = "paused: 4K path left tall (power-cycle)"; return; }
     const int t4 = tall4k_busy();
-    if (fro_busy() || (t4 && !tall4k_active())) { rl_why = "paused: 4K switch"; return; }
+    if (fro_switching() || (t4 && !tall4k_active())) { rl_why = "paused: 4K switch"; return; }
     int canon_rec = RECORDING && !rawrec_running();
     int want = (r_rawlv_wanted() || r_ettr_wants_raw()) && lv_movie_select == LVMS_ENABLE_MOVIE && get_global_draw_setting() && !canon_rec;
     if (!want)

@@ -444,6 +444,7 @@ void fro_tick(void)
 }
 
 int fro_busy(void) { return fr_running; }
+int fro_switching(void) { return fr_running && !fr_held; }   /* v5.124: the magnify detour only, not the hold (overlays, rawlv) */
 
 /* rectest's key handler, before anything else: Canon screens and REC wait for a switch; MENU / PLAY / Q end the hold
  * first (re-sent afterwards), as tall4k_keys */
