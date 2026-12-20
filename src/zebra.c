@@ -4627,6 +4627,15 @@ livev_hipriority_task( void* unused )
             if (!zebra_should_run())
             {
                 digic_zebra_cleanup();
+                #ifdef CONFIG_R
+                /* v5.123 (riz: overlays froze during REC instead of going away): on the R, redraw() only redraws
+                 * Canon's LiveViewApp dialog; ML's overlays live on ML's own layer and stayed as the last frame.
+                 * Wipe ML's layer and the zebra mirror once when overlays pause (REC, tall/wide switch, Canon dialog);
+                 * the REC line, crop marker and Frame guide redraw themselves. */
+                if (lv && !gui_menu_shown()) { clrscr(); bvram_mirror_clear(); }   /* as the geometry wipe above */
+                msleep(300);                    /* the low-priority task may finish one histogram after the wipe */
+                if (lv && !gui_menu_shown() && !zebra_should_run()) { clrscr(); bvram_mirror_clear(); }
+                #endif
                 if (lv && !gui_menu_shown()) redraw();
                 #ifdef CONFIG_ELECTRONIC_LEVEL
                 if (lv) disable_electronic_level();
