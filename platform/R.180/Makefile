@@ -60,6 +60,7 @@ ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrprobe_r.o   # v5.28 Debug > HFR tap probe (
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/proplog_r.o   # v5.57 Debug > Canon settings log (find the HFR property; read-only)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/d8_colour_probe.o   # v5.100 Debug > DIGIC 8 colour probe (read-only RAM scan, from the M6 II project; research)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/afoff4k_r.o   # v5.108 Debug > 4K AF-off stage / test: 4K with dual-pixel AF data off (card t_6215ae9b stage C; research)
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/crxdec_r.o    # v5.126 Debug > CRX decode test: Canon's hardware CR3 decoder (M-Film darkroom, ghidra/notes/crxdec-desk.md; research)
 # v5.108: finished / parked research tools out of the default research kit (heap: the kit with them reached _bss_end
 # 0x141900, 16 KB past the largest research kit run on the camera, 0x13DB00). Sources kept; `make R_TESTS=y R_OLD=y`
 # links them again: hfrp1_r (P1, done v5.41), p1b_r (P1b, done), fhdfast_r (P2, superseded by afoff4k_r; shares its
