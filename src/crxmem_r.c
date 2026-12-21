@@ -166,6 +166,55 @@ out:
     cm_running = 0;
 }
 
+int crxmem_give(uint32_t a);
+
+/* v5.128, for the CRX decode test's full raw: the same gated request, as a function.
+ * 0 = granted (*a, *s set); -1 = a gate said no (why set, nothing asked); -2 = it parked: waited for the late
+ * grant, gave it back, why set (Canon RAW processing safe again). Call only from an ML task (playback or LV:
+ * camera v5.127 showed only 0x2B in use in photo LV, 0x26 in playback; neither conflicts with 0x12 in mode 0). */
+int crxmem_take(uint32_t *a, uint32_t *s, char *why, int whylen)
+{
+    if (!cm_sem) cm_sem = create_named_semaphore("crx_mem", 0);
+    while (take_semaphore(cm_sem, 1) == 0) ;
+    cm_log("---- crxmem_take (CRX decode test, full raw)");
+    int m = cm_dump("take");
+    if (RECORDING) { snprintf(why, whylen, "not while recording"); return -1; }
+    if (m != 0 && m != 2 && m != 3 && m != 5) { snprintf(why, whylen, "SRM mode %d: would assert", m); return -1; }
+    if (bit(0x12) || bit(0x2C) || (m == 0 && bit(0x31))) { snprintf(why, whylen, "Canon buffer in use: would WAIT"); return -1; }
+    uint32_t w = MEM(CM_WAITP);
+    if (w && (!ram_ptr(w) || MEM(w + 0x48))) { snprintf(why, whylen, "Canon buffer: a waiter is there"); return -1; }
+    cm_n = 0;
+    uint64_t t0 = get_us_clock();
+    CM_REQ4C(0, cm_cb, (void *)0xC0DE);
+    if (take_semaphore(cm_sem, 2000))
+    {
+        cm_log("take: NO CALLBACK in 2 s: parked; waiting for it to give it back");
+        while (take_semaphore(cm_sem, 1000)) ;
+        crxmem_give(cm_a);
+        snprintf(why, whylen, "Canon buffer parked, given back");
+        return -2;
+    }
+    cm_log("take: Mem1Place %08x +%08x in %d us", cm_a, cm_s, (int)(get_us_clock() - t0));
+    if ((cm_a & 0xFFF) || cm_s < CM_NEED || cm_a < 0x40000000 || cm_a > 0xBFFFFFFF - cm_s)
+    {
+        crxmem_give(cm_a);
+        snprintf(why, whylen, "odd grant %08x +%x", cm_a, cm_s);
+        return -1;
+    }
+    *a = cm_a; *s = cm_s;
+    return 0;
+}
+
+/* 0 = Canon confirmed */
+int crxmem_give(uint32_t a)
+{
+    cm_fn = 0;
+    CM_FREE4C(a, cm_fcb, (void *)0xC0DE);
+    int to = take_semaphore(cm_sem, 2000);
+    cm_log("give: %08x cb %d (timeout %d) bit12 %d", a, cm_fn, to, bit(0x12));
+    return to ? -1 : 0;
+}
+
 static MENU_SELECT_FUNC(cm_select)
 {
     if (cm_running) return;

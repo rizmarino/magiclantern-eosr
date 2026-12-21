@@ -23,13 +23,15 @@
 #include "fio-ml.h"
 #include "exmem.h"
 
-extern volatile int r_crx_busy;            /* rectest_r.c: rawrec_running() includes it */
+extern volatile int r_crx_busy;
+int crxmem_take(uint32_t *a, uint32_t *s, char *why, int whylen);   /* crxmem_r.c: Canon's Mem1Place */
+int crxmem_give(uint32_t a);            /* rectest_r.c: rawrec_running() includes it */
 
 #define CD_MGR   0x5A80                    /* algsmgr manager pointer (DAT_e066b110) [decomp] */
 #define CD_CTX   0x11AC8                   /* CRaw core ctx pointer [decomp] */
 #define CD_DS    0x46E0C                   /* DsDefine RAM copy InnerDevelop reads pitches from [decomp] */
 #define CD_LOG   "ML/LOGS/CRXDEC.LOG"
-#define CD_VER   "v5.126"
+#define CD_VER   "v5.128"
 
 typedef int (*cd_inner_t)(void *smp, uint32_t smp_size, void *out, uint32_t pitch_px, uint32_t x, uint32_t y,
                           void *cmp1, uint32_t cmp1_size, void (*cb)(void *, uint32_t, uint32_t), void *ctx,
@@ -116,6 +118,7 @@ static void cd_task(void *unused)
     r_crx_busy = 1;
     struct memSuite *S = 0, *O = 0;
     int keep = 0;                          /* a timeout: the engine may still write, so the buffers stay allocated */
+    uint32_t mem1 = 0;                     /* full raw: Canon's Mem1Place, given back at the end */
     const int full = cd_track;
     const char *cmpf = full ? "ML/CRXDF.CMP" : "ML/CRXDS.CMP";
     const char *smpf = full ? "ML/CRXDF.SMP" : "ML/CRXDS.SMP";
@@ -159,12 +162,20 @@ static void cd_task(void *unused)
     uint32_t sbuf = 0, obuf = 0;
     if (!(S = cd_alloc(((smp_size + 4095) & ~4095) + 4096, &sbuf)))
     { snprintf(cd_last, sizeof(cd_last), "no %d KB for the sample", smp_size >> 10); cd_log("abort: %s", cd_last); goto out; }
-    if (!(O = cd_alloc(out_size, &obuf)))
+    if (!full && !(O = cd_alloc(out_size, &obuf)))
     { snprintf(cd_last, sizeof(cd_last), "no %d KB for the output", out_size >> 10); cd_log("abort: %s", cd_last); goto out; }
     uint32_t cbuf = sbuf + ((smp_size + 4095) & ~4095);
     uint32_t rms = 0, cms = 0;
     if (cd_read(smpf, sbuf, smp_size, &rms) < 0 || cd_read(cmpf, cbuf, 52, &cms) < 0)
     { snprintf(cd_last, sizeof(cd_last), "can't read the input files"); cd_log("abort: %s", cd_last); goto out; }
+    if (full)                              /* v5.128: the output goes into Canon's own develop buffer (Mem1Place) */
+    {
+        uint32_t ms = 0;
+        int r = crxmem_take(&obuf, &ms, cd_last, sizeof(cd_last));
+        if (r) { cd_log("abort: %s (crxmem_take %d; see CRXMEM.LOG)", cd_last, r); obuf = 0; goto out; }
+        mem1 = obuf;
+        cd_log("Canon's Mem1Place %08x +%08x for the output", obuf, ms);
+    }
     cd_log("sample %d B at %08x read in %d ms | CMP1 at %08x | out %d B at %08x (pitch %d px, %d B)",
            smp_size, sbuf, rms, cbuf, out_size, obuf, pitch_px, pitch_b);
     for (int k = 0; k < 3; k++)            /* the three rows checked after: untouched output shows (uncached writes) */
@@ -215,16 +226,19 @@ static void cd_task(void *unused)
     uint32_t mid = obuf + (out_size / 2 & ~4095), len = 1 << 20, s1 = 0, s2 = 0;
     uint64_t ta = get_us_clock();
     for (uint32_t i = 0; i < len; i += 4) s1 += MEM(mid + i);
-    uint64_t tb = get_us_clock();
-    cd_dcache_ci((uint32_t)CACHEABLE(mid), len);
-    uint64_t tc = get_us_clock();
-    for (uint32_t i = 0; i < len; i += 4) s2 += MEM((uint32_t)CACHEABLE(mid) + i);
-    uint64_t td = get_us_clock();
+    uint64_t tb = get_us_clock(), tc = tb, td = tb;
+    if (!mem1)                             /* the 2nd GB has no cached alias */
+    {
+        cd_dcache_ci((uint32_t)CACHEABLE(mid), len);
+        tc = get_us_clock();
+        for (uint32_t i = 0; i < len; i += 4) s2 += MEM((uint32_t)CACHEABLE(mid) + i);
+        td = get_us_clock();
+    }
     cd_log("untouched words in rows 0 / mid / last: %d %d %d | 1 MB sum uncached %08x in %d us, cached %08x in %d us (invalidate %d us)",
            un[0], un[1], un[2], s1, (int)(tb - ta), s2, (int)(td - tc), (int)(tc - tb));
 
     struct cd_hdr hd = { {'C','R','X','D'}, sizeof(struct cd_hdr), 1, W, H, 14, pitch_px, pitch_b, us, cd_a, cd_b, out_size, lv };
-    uint32_t tw = get_ms_clock();
+    uint32_t tw = get_ms_clock(), cp_us = 0;
     FILE *f = FIO_CreateFile(outf);
     int wr = -1;
     if (f)
@@ -234,12 +248,20 @@ static void cd_task(void *unused)
         for (uint32_t o = 0; o < out_size; )
         {
             uint32_t k = out_size - o > (4 << 20) ? (4 << 20) : out_size - o;
-            if (FIO_WriteFile(f, (void *)(obuf + o), k) != (int)k) { wr = -1; break; }
+            uint32_t src = obuf + o;
+            if (mem1)
+            {
+                uint32_t t = get_us_clock();
+                for (uint32_t i = 0; i < k; i += 4) MEM(sbuf + i) = MEM(src + i);
+                cp_us += get_us_clock() - t;
+                src = sbuf;
+            }
+            if (FIO_WriteFile(f, (void *)src, k) != (int)k) { wr = -1; break; }
             o += k;
         }
         FIO_CloseFile(f);
     }
-    cd_log("%s %s in %d ms", outf, wr ? "NOT written" : "written", get_ms_clock() - tw);
+    cd_log("%s %s in %d ms (copy out of Canon's buffer %d ms)", outf, wr ? "NOT written" : "written", get_ms_clock() - tw, cp_us / 1000);
     snprintf(cd_last, sizeof(cd_last), "OK %d ms decode%s", us / 1000, wr ? ", write failed" : "");
     cd_log("OK: decoded in %d us", us);
 
@@ -247,9 +269,11 @@ out:
     if (!keep)
     {
         msleep(100);
+        if (mem1 && crxmem_give(mem1)) { cd_log("Canon's buffer give-back unconfirmed"); snprintf(cd_last, sizeof(cd_last), "give-back unconfirmed: restart"); }
         if (O) shoot_free_suite(O);
         if (S) shoot_free_suite(S);
     }
+    else if (mem1) cd_log("Canon's buffer kept (timeout): no RAW processing before a restart");
     cd_log("done: %s", cd_last);
     r_crx_busy = 0;
     cd_running = 0;
@@ -273,7 +297,7 @@ static struct menu_entry cd_menu[] = {
         .max     = 1,
         .choices = CHOICES("Small raw (1624x1080)", "Full raw (6888x4546)"),
         .help    = "Which CR3 image Canon's decoder gets: ML/CRXDS.* or ML/CRXDF.*",
-        .help2   = "Small at power-on. Run Small first.",
+        .help2   = "Full: output into Canon's own 52 MB develop buffer.",
     },
     {
         .name    = "CRX decode where",
