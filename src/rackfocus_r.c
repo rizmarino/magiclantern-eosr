@@ -191,13 +191,13 @@ static struct menu_entry rf_menu[] = {
                 .priv   = (void *)1,
                 .select = rf_set_b,
                 .update = rf_point_update,
-                .help   = "Focus on the second subject with AF-ON, open this menu, SET here.",
+                .help   = "Focus on the 2nd subject with AF-ON, open this menu, SET here.",
             },
             {
                 .name   = "Rack now",
                 .select = rf_rack,
                 .update = rf_rack_update,
-                .help   = "SET: closes the menu and racks to the other point (after Start delay).",
+                .help   = "SET: closes the menu, racks to the other point after Start delay.",
                 .help2  = "Don't press AF-ON while it runs. Half-press or opening ML stops it.",
             },
             {
@@ -205,8 +205,8 @@ static struct menu_entry rf_menu[] = {
                 .priv    = &rf_speed,
                 .max     = 2,
                 .choices = CHOICES("Slow (step 1)", "Medium (step 2)", "Fast (step 3)"),
-                .help    = "Focus step size per command. Slow is smoothest but may be very slow",
-                .help2   = "on some lenses; Fast jumps in coarse steps.",
+                .help    = "Focus step per lens command. Slow is the smoothest.",
+                .help2   = "Slow can be very slow on some lenses; Fast moves in big steps.",
             },
             {
                 .name    = "Step interval",

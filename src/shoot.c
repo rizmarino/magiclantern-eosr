@@ -4020,7 +4020,7 @@ static struct menu_entry expo_menus[] = {
         .select     = kelvin_toggle,
         #ifdef CONFIG_R
         .help  = "Kelvin white balance, 2500-10000 K (Canon's WB is switched to K).",
-        .help2 = "PLAY: Auto adjust Kelvin (aim the centre at something white or grey).",
+        .help2 = "PLAY: Auto adjust Kelvin (aim the centre at white or grey).",
         #else
         .help  = "Adjust Kelvin white balance and GM/BA WBShift.",
         .help2 = "Advanced: WBShift, RGB multipliers, Push-button WB...",
@@ -4098,7 +4098,7 @@ static struct menu_entry expo_menus[] = {
             {
                 .name = "Auto adjust Kelvin",
                 .select = kelvin_auto,
-                .help = "LiveView: adjust Kelvin once so the centre spot is neutral (aim at white/grey).",
+                .help = "LiveView: sets Kelvin once so the centre is neutral (white/grey).",
                 .depends_on = DEP_LIVEVIEW,
             },
             #else

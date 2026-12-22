@@ -1125,7 +1125,7 @@ static struct menu_entry trap_focus_menu[] = {
         .choices = (const char *[]) {"OFF", "Hold AF button", "Continuous"},
         #ifdef CONFIG_R
         .help = "LV, MF: hold half-press; shoots when the centre box gets sharp.",
-        .help2 = "R: sharpness from the LV image (graph top left). SET: autoscale on/off.",
+        .help2 = "Sharpness from the LV image (graph top left). SET: autoscale.",
         #else
         .help = "Takes a picture when the subject comes in focus. MF only.",
         #endif

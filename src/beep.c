@@ -1229,11 +1229,11 @@ static MENU_SELECT_FUNC(beep_r_play)     /* on-screen confirmation for the tests
 static struct menu_entry beep_r_menus[] = {
     {
         .name = "Beeps", .priv = &beep_enabled, .max = 1, .update = beep_r_update,
-        .help = "ML beeps (intervalometer, trap focus, Lua beep) via Canon's sound effects.",
-        .help2 = "Photo mode only, never while recording. PLAY: sound choice and tests.",
+        .help = "ML beeps (intervalometer, trap focus, Lua) via Canon's sounds.",
+        .help2 = "Photo mode only, never while recording. PLAY: sound and tests.",
         .children = (struct menu_entry[]) {
             { .name = "Beep sound", .priv = &beep_id, .min = 1, .max = 0x25, .unit = UNIT_HEX,
-              .help = "Canon sound effect for a normal ML beep (1A, 1B and 14 tested; 1C is silent)." },
+              .help = "Canon sound for an ML beep (1A, 1B, 14 tested; 1C is silent)." },
             { .name = "Play beep sound", .priv = &beep_id, .select = beep_r_play, .icon_type = IT_ACTION,
               .help = "Plays the Beep sound once." },
             { .name = "Long beep sound", .priv = &beep_long_id, .min = 1, .max = 0x25, .unit = UNIT_HEX,

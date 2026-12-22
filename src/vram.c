@@ -1019,7 +1019,7 @@ static MENU_UPDATE_FUNC(r_snap_update)
     if (!lv_snap_on) return;
     if (r_snap_count) MENU_SET_RINFO("%d.%d ms/pass", r_snap_us_last / 1000, r_snap_us_last / 100 % 10);
     if (r_snap_verify == 2)
-        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Copy check failed on this camera: overlays read Canon's buffer directly.");
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Copy check failed here: overlays read Canon's buffer directly.");
     else if (r_snap_fail)
         MENU_SET_WARNING(MENU_WARN_ADVICE, "%d copy failures: those passes read Canon's buffer directly.", r_snap_fail);
     else if (r_snap_stale)
@@ -1032,8 +1032,8 @@ static struct menu_entry r_evf_menus[] = {
         .priv   = &lv_snap_on,
         .max    = 1,
         .update = r_snap_update,
-        .help   = "ON: zebras and peaking read the live view through small DMA copies (fast).",
-        .help2  = "OFF: they read Canon's uncached buffer directly (slow, the old behaviour; for comparison).",
+        .help   = "ON: zebras and peaking read live view via small DMA copies (fast).",
+        .help2  = "OFF: they read Canon's uncached buffer (slow; the old way).",
     },
     {
         .name   = "EVF overlay align",
@@ -1043,9 +1043,9 @@ static struct menu_entry r_evf_menus[] = {
         .help2  = "Use focus peaking on a sharp edge; adjust until it lines up.",
         .children = (struct menu_entry[]) {
             { .name = "X offset", .priv = &r_evf_x0, .min = -200, .max = 200, .unit = UNIT_DEC,
-              .help = "Left edge of the image in overlay pixels (negative = left of the usual area)." },
+              .help = "Left edge of the image in overlay px (negative = further left)." },
             { .name = "Y offset", .priv = &r_evf_y0, .min = -200, .max = 200, .unit = UNIT_DEC,
-              .help = "Top edge of the image in overlay pixels (negative = moves overlays up)." },
+              .help = "Top edge of the image in overlay px (negative = further up)." },
             { .name = "Width",    .priv = &r_evf_w,  .min = 400, .max = 960, .unit = UNIT_DEC,
               .help = "Image width in overlay pixels (720 = full)." },
             { .name = "Height",   .priv = &r_evf_h,  .min = 300, .max = 600, .unit = UNIT_DEC,
@@ -1058,24 +1058,24 @@ static struct menu_entry r_evf_menus[] = {
         .priv    = &r_panel_bottombar,
         .max     = 2,
         .choices = CHOICES("OFF", "ON", "Auto-hide"),
-        .help    = "ML's bottom info bar (mode, lens, aperture, shutter, ISO, WB...) on the rear screen.",
-        .help2   = "Auto-hide: hidden ~3 s after a setting changes, while Canon shows its own info there.",
+        .help    = "ML's bottom bar (mode, lens, exposure, WB...) on the rear screen.",
+        .help2   = "Auto-hide: hidden ~3 s after a change (Canon shows its info).",
     },
     {
         .name    = "Top info bar",
         .priv    = &r_panel_topbar,
         .max     = 2,
         .choices = CHOICES("OFF", "ON", "Auto-hide"),
-        .help    = "ML's top info bar (clock, image quality, free space, picture style) on the rear screen.",
-        .help2   = "Auto-hide: hidden ~3 s after a setting changes, like Shot info bar. Viewfinder: always on.",
+        .help    = "ML's top bar (clock, quality, free space, style) on the rear screen.",
+        .help2   = "Auto-hide: as Shot info bar. Viewfinder: always on.",
     },
     {
         .name    = "EVF shot info bar",
         .priv    = &r_evf_bottombar,
         .max     = 2,
         .choices = CHOICES("OFF", "ON", "Auto-hide"),
-        .help    = "ML's bottom info bar (mode, lens, aperture, shutter, ISO...) in the viewfinder.",
-        .help2   = "OFF: Canon's own info line below the image is enough. Rear screen: Shot info bar.",
+        .help    = "ML's bottom bar (mode, lens, exposure...) in the viewfinder.",
+        .help2   = "OFF: Canon's info line only. Rear screen: Shot info bar.",
     },
 };
 

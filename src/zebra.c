@@ -2968,8 +2968,8 @@ struct menu_entry zebra_menus[] = {
                 .priv = &r_raw_zebra,
                 .max = 1,
                 .choices = (const char *[]) {"OFF", "Movie mode"},
-                .help = "Zebras from the sensor's raw data (exact clipping), movie mode LiveView.",
-                .help2 = "Coarse grid. Elsewhere, or while Canon records, the normal zebras are used.",
+                .help = "Zebras from the sensor's raw data (exact clipping), movie LV.",
+                .help2 = "Coarse grid. Elsewhere or during Canon REC: normal zebras.",
             },
             #endif
             #ifdef FEATURE_RAW_ZEBRAS
@@ -3268,7 +3268,7 @@ struct menu_entry zebra_menus[] = {
                 .name = "RAW source",
                 .update = r_rawlv_menu_update,
                 .icon_type = IT_ALWAYS_ON,
-                .help = "Raw data used by the RAW histogram / RAW zebras (movie mode LiveView).",
+                .help = "Raw data for the RAW histogram / RAW zebras (movie mode LV).",
             },
             #endif
             #if defined(FEATURE_RAW_HISTOGRAM) || defined(CONFIG_R)

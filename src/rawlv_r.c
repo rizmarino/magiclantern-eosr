@@ -422,8 +422,8 @@ static struct menu_entry ettr_menu[] = {
         .max      = 2,
         .choices  = CHOICES("OFF", "Half-press", "Continuous"),
         .update   = ettr_main_update,
-        .help     = "Expose to the right with ISO, from the raw data: highlights just below clipping.",
-        .help2    = "Movie mode, manual ISO. Never changes ISO while recording. Shutter/aperture untouched.",
+        .help     = "Sets ISO from the raw data: highlights just below clipping.",
+        .help2    = "Movie, manual ISO. No change during REC. Shutter/aperture kept.",
         .children = (struct menu_entry[]) {
             {
                 .name    = "Run now",
@@ -436,7 +436,7 @@ static struct menu_entry ettr_menu[] = {
                 .priv    = &ettr_ign_sel,
                 .max     = 4,
                 .choices = CHOICES("0%", "0.1%", "0.5%", "1%", "2%"),
-                .help    = "Share of the image allowed to clip (light sources, specular highlights).",
+                .help    = "Share of the image allowed to clip (lights, specular highlights).",
             },
             {
                 .name    = "Headroom",

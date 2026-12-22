@@ -1157,13 +1157,13 @@ static struct menu_entry debug_menus[] = {
         .update = r_refresh_stats_display,
         .select = r_refresh_stats_reset,
         .icon_type = IT_ACTION,
-        .help = "Worst ML screen update since reset: total, conversion, Canon push.",
+        .help = "Worst ML screen update since reset: total, conversion, push.",
     },
     {
         .name = "Battery report",
         .update = r_batt_display,
         .icon_type = IT_ALWAYS_ON,
-        .help = "R probe: battery % from Canon's battery report (check vs Canon's own %).",
+        .help = "R probe: battery % from Canon's battery report (vs Canon's %).",
     },
 #endif
 #ifdef FEATURE_SHOW_SHUTTER_COUNT

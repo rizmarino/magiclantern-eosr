@@ -309,7 +309,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.129"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.130"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -4788,7 +4788,7 @@ static MENU_UPDATE_FUNC(rr_hfr_update)
     if (rr_active || rr_hfr_req) MENU_SET_RINFO("REC");
     if (rr_hfr_menu_mode()) MENU_SET_WARNING(MENU_WARN_INFO, rr_hfr_solo ? "HFR: REC records raw only, no Canon MP4 (lossless, Direct)." :
                                                                       "HFR: REC starts Canon 720p + raw (always lossless, Direct).");   /* v5.60; v5.103 */
-    else MENU_SET_WARNING(MENU_WARN_INFO, "Set Canon movie High Frame Rate: Enable. Other modes: REC is Canon's.");
+    else MENU_SET_WARNING(MENU_WARN_INFO, "Set Canon's High Frame Rate: Enable. Else REC is Canon's.");
 }
 /* v5.69 (riz): RAW video Resolution offers 1920x1080 / 1920x960 / 1920x800 / Full frame / 3840x2160 only; the 2560 and
  * 2880 crops (rt_crop_wh 4-6) stay for the research LV record test. Same config key, stepped over here.
@@ -4865,7 +4865,7 @@ static MENU_UPDATE_FUNC(rr_res_update)
     else if (on && rr_dres.n < COUNT(rr_res_list))
         MENU_SET_WARNING(MENU_WARN_INFO, "Shows the sizes tested at %s (Canon movie size / rate).", rr_cm_name(rr_cm_k4, rr_cm_fc));
     else if (rt_crop_sel == 7 && !rr_crx)
-        MENU_SET_WARNING(MENU_WARN_ADVICE, "3840x2160 uncompressed is faster than any card: set Compression Lossless.");
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "3840x2160 uncompressed is too fast for any card: use Lossless.");
     else if (rt_crop_sel == 7)
         MENU_SET_WARNING(MENU_WARN_INFO, "Needs Canon movie size 4K (FHD: records the 2256x1268 frame).");
 }
@@ -4983,7 +4983,7 @@ static MENU_UPDATE_FUNC(rr_main_update)
     if (sel == RT_CROP_FULL) MENU_SET_VALUE("Full frame, %d-bit%s", bpp, s.crx ? " LL" : "");
     else MENU_SET_VALUE("%dx%d %d-bit%s", rt_crop_wh[sel][0], rt_crop_wh[sel][1], bpp, s.crx ? " LL" : "");
     if (rr_hfr_menu_mode())                 /* v5.67: HFR clips belong to HFR raw (R) now */
-        MENU_SET_WARNING(MENU_WARN_ADVICE, "Canon HFR on: REC records 59.94p raw only. 100/120 fps: HFR raw (R).");
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "Canon HFR on: REC records 59.94p raw. 100/120 fps: HFR raw (R).");
     else if (rr_cm_k4 >= 0 && rr_cm_fc == RR_F60)   /* v5.118 (riz): warn, REC still records raw */
         MENU_SET_WARNING(MENU_WARN_ADVICE, "No raw setting tested at 50/59.94p: frames may be lost.");
     else if (chg)
@@ -5007,7 +5007,7 @@ static MENU_UPDATE_FUNC(rr_pre_update)
     if (want > ms30)
         MENU_SET_WARNING(MENU_WARN_ADVICE, "Only ~%d.%d s fit at this size (29.97p): the clip starts that far back.", ms30 / 1000, ms30 / 100 % 10);
     else
-        MENU_SET_WARNING(MENU_WARN_INFO, "REC: PRE-REC (buffering). REC again: records, from up to %d.%d s before.", want / 1000, want / 100 % 10);
+        MENU_SET_WARNING(MENU_WARN_INFO, "REC: PRE-REC. REC again: records from up to %d.%d s before.", want / 1000, want / 100 % 10);
 }
 
 static int rr_hfr_rate;                 /* v5.67: 1 while the HFR raw (R) menu's Data rate line is drawn */
@@ -5022,7 +5022,7 @@ static MENU_UPDATE_FUNC(rr_rate_update)
         int r100 = (int)(kb * 1000 / 1024), r120 = (int)(kb * 1200000 / 1001 / 1024);                            /* MiB/s x10 */
         MENU_SET_VALUE("HFR %d / %d MiB/s", (r100 + 5) / 10, (r120 + 5) / 10);
         MENU_SET_RINFO("card %d", (rr_card10 + 5) / 10);
-        if (r120 > rr_card10) MENU_SET_WARNING(MENU_WARN_ADVICE, "HFR at 100 / 119.88 fps (lossless estimate): above the card's speed.");
+        if (r120 > rr_card10) MENU_SET_WARNING(MENU_WARN_ADVICE, "HFR 100 / 119.88 fps (lossless estimate): above the card's speed.");
         else MENU_SET_WARNING(MENU_WARN_INFO, "HFR at 100 / 119.88 fps, lossless estimate (scene dependent).");
         return;
     }
@@ -5031,7 +5031,7 @@ static MENU_UPDATE_FUNC(rr_rate_update)
     MENU_SET_VALUE("%d / %d MiB/s", (r24 + 5) / 10, (r30 + 5) / 10);
     MENU_SET_RINFO("card %d", (card + 5) / 10);
     if (r24 > card)
-        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Too fast for the card (~%d MiB/s) even at 23.98p: frames will be lost.", card / 10);
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Too fast for the card (~%d MiB/s) at 23.98p: frames will be lost.", card / 10);
     else if (r30 > card)
         MENU_SET_WARNING(MENU_WARN_ADVICE, "23.98p only: 29.97p needs %d MiB/s, the card writes ~%d.", (r30 + 5) / 10, card / 10);
     else if (r30 * 100 > card * 95)
@@ -5175,7 +5175,7 @@ static MENU_UPDATE_FUNC(rr_mark_update)
 {
     if (!rr_mark) return;
     if (rr_mark_assumed)
-        MENU_SET_WARNING(MENU_WARN_INFO, "Movie size not known yet: frame assumes FHD (exact after the first clip).");
+        MENU_SET_WARNING(MENU_WARN_INFO, "Movie size unknown: frame assumes FHD (exact after a clip).");
     else if (rr_mark_4k_guess)
         MENU_SET_WARNING(MENU_WARN_INFO, "4K: frame position not verified on the camera yet.");
 }
@@ -5187,8 +5187,8 @@ static struct menu_entry rr_menu[] = {
         .max      = 1,
         .select   = rr_on_select,         /* v5.67: blocked while HFR raw (R) or 4K tall/wide (R) is ON */
         .update   = rr_main_update,
-        .help     = "ON: the REC button records raw MLV instead of Canon video. One of RAW / HFR / 4K tall at a time.",
-        .help2    = "Movie mode, ML menu closed. Clips: M<day>-<hhmm>.MLV at the card root. Open in MLV App.",
+        .help     = "REC records raw MLV, not Canon video. One raw mode at a time.",
+        .help2    = "Movie mode, menu closed. Clips M<day>-<hhmm>.MLV (MLV App).",
         .children = (struct menu_entry[]) {
             {
                 .name    = "Resolution",
@@ -5197,8 +5197,8 @@ static struct menu_entry rr_menu[] = {
                 .choices = CHOICES("1920x1080", "1920x960", "1920x800", "Full frame", "3840x2160"),
                 .select  = rr_res_select,       /* v5.69: 1920x1080/960/800, Full frame, 3840x2160 (no 2560/2880) */
                 .update  = rr_res_update,       /* v5.60 */
-                .help    = "1920 crops: centre of the frame. Full frame: FHD 2256x1268, 4K 4104x2168.",
-                .help2   = "3840x2160 needs Canon movie size 4K. 4K Full frame and 3840x2160 need Lossless.",
+                .help    = "1920: centre crops. Full frame: FHD 2256x1268, 4K 4104x2168.",
+                .help2   = "3840x2160 needs Canon 4K. 4K Full frame / 3840x2160: Lossless.",
             },
             {
                 .name    = "Bit depth",
@@ -5207,7 +5207,7 @@ static struct menu_entry rr_menu[] = {
                 .choices = CHOICES("14-bit", "12-bit", "10-bit"),
                 .select  = rr_fmt_select,
                 .update  = rr_fmt_update,
-                .help    = "Fewer bits = lower data rate. 10-bit keeps slightly less shadow detail.",
+                .help    = "Fewer bits = lower data rate. 10-bit: a little less shadow detail.",
                 .help2   = "Lists the depths tested at Canon's movie size and rate.",
             },
             {
@@ -5217,8 +5217,8 @@ static struct menu_entry rr_menu[] = {
                 .choices = CHOICES("OFF", "Lossless"),
                 .select  = rr_crx_select,
                 .update  = rr_crx_update,
-                .help    = "Lossless: Canon's CR3 lossless encoder, ~45% of raw at 10-bit. 3840x2160 10-bit fits.",
-                .help2   = "PC: crx2mlv.py makes a normal MLV. Pre-record holds ~0.8 s at 3840x2160.",
+                .help    = "Lossless: Canon's CR3 encoder, ~45% of raw size at 10-bit.",
+                .help2   = "PC: crx2mlv.py makes a normal MLV. Pre-record ~0.8 s at 3840.",
             },
             {
                 .name    = "Lossless source",
@@ -5228,8 +5228,8 @@ static struct menu_entry rr_menu[] = {
                 .select  = rr_src_select,       /* v5.118: Copy only where tested (4K 23.98p) */
                 .update  = rr_src_update,
                 .advanced = 1,                  /* v5.60: under Advanced... (shown anyway when not the default) */
-                .help    = "Copy: each frame is copied, then compressed. Direct (recommended): the encoder reads Canon's",
-                .help2   = "frame buffer itself (less memory traffic, needed for 29.97p). +verify: diagnostic, 1 raw frame/s.",
+                .help    = "Direct (recommended): the encoder reads Canon's frame itself.",
+                .help2   = "Needed for 29.97p. Copy: copied first. +verify: 1 raw frame/s.",
             },
             {
                 .name    = "Lossless copy-out",
@@ -5237,8 +5237,8 @@ static struct menu_entry rr_menu[] = {
                 .max     = 1,
                 .choices = CHOICES("HPCopy", "HPCopy+EDMAC"),
                 .advanced = 1,                  /* v5.60 */
-                .help    = "Direct source: HPCopy+EDMAC copies each compressed frame on two engines (faster, v4.31).",
-                .help2   = "HPCopy: one engine. 12-bit 4K 29.97p always uses HPCopy (any overlap froze it).",
+                .help    = "Direct source: HPCopy+EDMAC uses two copy engines (faster).",
+                .help2   = "HPCopy: one engine. 12-bit 4K 29.97p always uses HPCopy.",
             },
             {
                 .name    = "Pre-record",
@@ -5246,23 +5246,23 @@ static struct menu_entry rr_menu[] = {
                 .max     = 3,
                 .choices = CHOICES("OFF", "0.5 s", "1 s", "2 s"),
                 .update  = rr_pre_update,
-                .help    = "REC once: PRE-REC, frames kept in memory. REC again: the clip starts this long before.",
-                .help2   = "REC a 3rd time stops. Trash (ML menu) cancels while PRE-REC. No audio in these clips.",
+                .help    = "REC: PRE-REC (frames kept). REC again: clip starts this far back.",
+                .help2   = "3rd REC stops. Trash cancels PRE-REC. No audio in these clips.",
             },
             {
                 .name    = "Audio",
                 .priv    = &rr_audio,
                 .max     = 1,
                 .update  = rr_audio_update,     /* v5.118 */
-                .help    = "Records the camera's mic into the MLV (48 kHz stereo, MLV App plays it).",
-                .help2   = "Needs Canon Sound recording Auto or Manual. Camera-verified: sync within a frame.",
+                .help    = "Records the camera's mic into the MLV (48 kHz stereo).",
+                .help2   = "Needs Canon Sound rec. Auto or Manual. In sync within a frame.",
             },
             {
                 .name    = "Audio meters",
                 .priv    = &rr_meter,
                 .max     = 1,
                 .update  = rr_meter_update,     /* v5.118 */
-                .help    = "L/R level bars next to the REC status while a clip with audio records: -48..0 dBFS, peak, CLIP.",
+                .help    = "L/R level bars next to REC status: -48..0 dBFS, peak, CLIP.",
                 .help2   = "Red from -3 dB; CLIP lights for 2 s after a sample hits full scale.",
             },
             {
@@ -5270,14 +5270,14 @@ static struct menu_entry rr_menu[] = {
                 .priv    = &rr_mark,
                 .max     = 1,
                 .update  = rr_mark_update,
-                .help    = "Yellow frame on the live view around the area the raw recorder records.",
+                .help    = "Yellow frame on the live view around the area that is recorded.",
                 .help2   = "Movie mode, RAW video ON, Global Draw ON.",
             },
             {
                 .name    = "Data rate",
                 .update  = rr_rate_update,
-                .help    = "Needed at 23.98p / 29.97p. Card: write speed measured during the last clip.",
-                .help2   = "Hardware-tested: 2560x1440 10-bit 23.98p, 2560x1080 10-bit 29.97p (40 s each).",
+                .help    = "Data rate at 23.98p / 29.97p. Card: speed in the last clip.",
+                .help2   = "A warning shows when the card is too slow for this setting.",
             },
             {
                 .name    = "Fast readout",      /* v5.119 fastro_r.c, card t_6215ae9b stage E */
@@ -5304,8 +5304,8 @@ static struct menu_entry rr_menu[] = {
         .max      = 1,
         .select   = rr_hfr_select,          /* blocked while RAW video (R) or 4K tall/wide (R) is ON */
         .update   = rr_hfr_update,
-        .help     = "Canon HFR (119.88/100 fps): REC starts Canon's 720p clip and records raw 2304x786 too.",
-        .help2    = "Always lossless Direct, no audio. Raw starts ~3 s after Canon. One of RAW / HFR / 4K tall at a time.",
+        .help     = "Canon HFR 119.88/100 fps: REC = Canon 720p clip + raw 2304x786.",
+        .help2    = "Lossless Direct, no audio. Raw starts ~3 s after Canon.",
         .children = (struct menu_entry[]) {
             {
                 .name    = "HFR rows",
@@ -5314,7 +5314,7 @@ static struct menu_entry rr_menu[] = {
                 .choices = CHOICES("Canon 3 of 5", "3x3 top", "3x3 centred", "3x3 1080p ~89fps", "3x3 full ~78fps", "timing test", "3x3 +40 rows test",
                                    "+40 sensor+engine", "+40 sensor+records", "3x3 slow control"),
                 .update  = rr_h33_update,
-                .help    = "3x3: square px, 2304x786 2.9:1. 1080p: 2304x1106 89.2 fps. Full: 2304x1290 (FHD's frame) 77.7 fps.",
+                .help    = "3x3: 2304x786. 1080p: 2304x1106 89 fps. Full: 2304x1290 78 fps.",
                 .help2   = "1080p/full: NTSC. Pick before the 1st HFR REC after power-on.",
             },
             {
@@ -5324,7 +5324,7 @@ static struct menu_entry rr_menu[] = {
                 .choices = CHOICES("12-bit", "10-bit"),
                 .select  = rr_hfmt_select,
                 .update  = rr_hfmt_update,
-                .help    = "Same setting as RAW video (R) > Bit depth. Fewer bits = lower data rate.",
+                .help    = "Same as RAW video (R) > Bit depth. Fewer bits = lower data rate.",
             },
             {
                 .name    = "HFR tall screen",
@@ -5332,8 +5332,8 @@ static struct menu_entry rr_menu[] = {
                 .max     = 1,
                 .choices = CHOICES("Canon (stretched)", "Square pixels"),
                 .advanced = 1,                  /* v5.60 */
-                .help    = "Taller HFR sets: REC screen / Canon MP4 via Canon's HD 720p develop path, square pixels.",
-                .help2   = "Full: whole frame 16:9. 1080p / +40: centred, black bars on screen (MP4: blue top bar). Raw unaffected.",
+                .help    = "Taller HFR sets: REC screen and Canon MP4 with square pixels.",
+                .help2   = "Full: whole 16:9 frame. 1080p: centred, black bars. Raw unaffected.",
             },
 #ifdef RT_RESEARCH  /* v5.60: research kits only */
             {
@@ -5351,7 +5351,7 @@ static struct menu_entry rr_menu[] = {
                 .max     = 1,
                 .choices = CHOICES("Canon MP4 + raw", "Raw only"),
                 .help    = "Raw only: REC records raw alone; ML starts Canon's HFR readout.",
-                .help2   = "No Canon MP4: more card speed for raw, no 7:29 limit. Any HFR rows.",
+                .help2   = "No Canon MP4: more card speed for raw, no 7:29 limit, any rows.",
             },
             {
                 .name    = "Canon MP4 (HFR)",
@@ -5359,16 +5359,16 @@ static struct menu_entry rr_menu[] = {
                 .max     = 1,
                 .choices = CHOICES("Keep", "Delete after REC"),
                 .update  = rr_mp4_update,       /* v5.106 */
-                .help    = "Canon records its own 1280x720 MP4 next to ML's MLV in HFR. Delete: removed after the clip.",
-                .help2   = "Only after an MLV without errors. Canon playback shows that clip as unplayable until power off/on.",
+                .help    = "Canon's 1280x720 MP4 beside the MLV. Delete: gone after REC.",
+                .help2   = "Only after a clean MLV. Playback: unplayable until power off/on.",
             },
             {
                 .name    = "Auto Canon HFR",
                 .priv    = &hfrtall_auto,
                 .max     = 1,
                 .advanced = 1,                  /* v5.60 */
-                .help    = "Taller sets: ML turns Canon's High Frame Rate off / on itself once the set is applied.",
-                .help2   = "Pick the set, close the ML menu: HFR standby with the new rows in ~3 s. OFF: Canon's menu by hand.",
+                .help    = "Taller sets: ML turns Canon's HFR off and on itself to apply them.",
+                .help2   = "New rows ~3 s after the menu closes. OFF: use Canon's menu.",
             },
 #ifdef RT_RESEARCH  /* v5.60: research kits only; the product build always uses FHD V offset+grid (camera-proven) */
             {
@@ -5383,7 +5383,7 @@ static struct menu_entry rr_menu[] = {
             {
                 .name    = "Data rate",
                 .update  = rr_hfr_rate_update,   /* v5.67 */
-                .help    = "Lossless estimate at 100 / 119.88 fps (scene dependent). Card: speed measured in the last clip.",
+                .help    = "Lossless estimate at 100 / 119.88 fps. Card: speed in the last clip.",
             },
             {
                 .name    = "Readout",           /* v5.107, read-only */
@@ -5403,7 +5403,7 @@ static struct menu_entry rr_menu[] = {
         .select   = rr_t4_select,           /* blocked while RAW video (R) or HFR raw (R) is ON */
         .update   = rr_t4_update,
         .help     = "4K raw from more of the sensor: 16:9, Tall, Wide or Open gate.",
-        .help2    = "4K 23.98p, AF 1-point. Always 10-bit lossless. Switches ~2 s after the menu closes.",
+        .help2    = "4K 23.98p, AF 1-point, 10-bit lossless. Switches ~2 s after closing.",
         .children = (struct menu_entry[]) {
             {
                 .name    = "Frame guide",
@@ -5411,7 +5411,7 @@ static struct menu_entry rr_menu[] = {
                 .max     = 4,
                 .choices = CHOICES("OFF", "Bottom left", "Bottom right", "Top left", "Top right"),
                 .help    = "Map: how much of the recorded picture the screen shows.",
-                .help2   = "Map: yellow = recorded picture, white = screen. +N = pixels recorded beyond each screen edge.",
+                .help2   = "Yellow = recorded, white = screen. +N = px beyond each edge.",
             },
             {
                 .name    = "Screen view",
@@ -5426,16 +5426,16 @@ static struct menu_entry rr_menu[] = {
                 .name    = "Audio",
                 .priv    = &rr_audio,
                 .max     = 1,
-                .help    = "Same setting as RAW video (R) > Audio: the camera's mic into the MLV (48 kHz stereo).",
-                .help2   = "Needs Canon Sound recording Auto or Manual. Camera-verified: sync within a frame.",
+                .help    = "Same as RAW video (R) > Audio: the camera's mic into the MLV.",
+                .help2   = "Needs Canon Sound rec. Auto or Manual. In sync within a frame.",
             },
             {
                 .name    = "Pre-record",
                 .priv    = &rr_pre_sel,
                 .max     = 3,
                 .choices = CHOICES("OFF", "0.5 s", "1 s", "2 s"),
-                .help    = "Same setting as RAW video (R) > Pre-record. Fewer frames fit at these sizes (~0.5 s).",
-                .help2   = "REC a 3rd time stops. Trash (ML menu) cancels while PRE-REC. No audio in these clips.",
+                .help    = "Same as RAW video (R) > Pre-record. Fewer frames fit (~0.5 s).",
+                .help2   = "3rd REC stops. Trash cancels PRE-REC. No audio in these clips.",
             },
             {
                 .name    = "Fast readout",      /* v5.119 fastro_r.c, card t_6215ae9b stage E */
@@ -5515,9 +5515,9 @@ static MENU_UPDATE_FUNC(sp_menu_update)
 {
     if (!sp_mode) return;
     if (lv_movie_select != LVMS_ENABLE_MOVIE)
-        MENU_SET_WARNING(MENU_WARN_ADVICE, "Movie mode only. Canon movie size 4K gives 4256x2214 (1:1, ~1.7x crop).");
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "Movie mode only. Canon size 4K: 4256x2214 (1:1, ~1.7x crop).");
     else if (rr_on)
-        MENU_SET_WARNING(MENU_WARN_INFO, "RAW video is ON too: REC records raw only while no silent session is armed.");
+        MENU_SET_WARNING(MENU_WARN_INFO, "RAW video is ON too: REC records raw while nothing is armed.");
 }
 
 static struct menu_entry sp_menu[] = {
@@ -5527,23 +5527,23 @@ static struct menu_entry sp_menu[] = {
         .max      = 2,
         .choices  = CHOICES("OFF", "Burst", "Pre-capture"),
         .update   = sp_menu_update,
-        .help     = "DNG stills from the live-view raw feed, no shutter. Movie mode, Canon size 4K: 4256x2214.",
-        .help2    = "Half-press arms (~2 s), full press = frames while held (~12 max). Pre-capture: frames before too.",
+        .help     = "DNG stills from the live-view raw feed, no shutter. Movie mode.",
+        .help2    = "Half-press arms (~2 s); full press takes frames while held (~12).",
         .children = (struct menu_entry[]) {
             {
                 .name    = "Bit depth",
                 .priv    = &sp_bits,
                 .max     = 1,
                 .choices = CHOICES("10-bit", "12-bit"),
-                .help    = "10-bit: whole 4K frame copied in ~20 ms, ahead of the sensor. 12-bit takes ~30 ms:",
-                .help2   = "as slow as the sensor readout, so 4K frames tear (camera-tested). 12-bit only for FHD.",
+                .help    = "10-bit: a 4K frame copies in ~20 ms, ahead of the sensor.",
+                .help2   = "12-bit (~30 ms) tears 4K frames (camera-tested): FHD only.",
             },
             {
                 .name    = "Frames before press",
                 .priv    = &sp_pre_sel,
                 .max     = 3,
                 .choices = CHOICES("3", "5", "7", "9"),
-                .help    = "Pre-capture: frames kept from before the full press (30 fps: 5 = ~0.17 s).",
+                .help    = "Frames kept from before the full press (30 fps: 5 = ~0.17 s).",
                 .help2   = "At most all frames in memory minus 2 (~8-10 at 4K).",
             },
             {
@@ -5551,14 +5551,14 @@ static struct menu_entry sp_menu[] = {
                 .priv    = &sp_arm_sel,
                 .max     = 1,
                 .choices = CHOICES("Half-press", "Always"),
-                .help    = "Always: armed whenever movie live view is up (ML overlays pause, REC raw is blocked).",
-                .help2   = "Pictures still need half + full press; Always only saves the ~2 s arming wait.",
+                .help    = "Always: armed in movie LV (overlays pause, no raw REC).",
+                .help2   = "Still half + full press; Always only skips the ~2 s arming.",
             },
             {
                 .name    = "Timed test",
                 .select  = sp_sim_select,
-                .help    = "No buttons: close the menu, it arms, then 'presses' for 1 s. Opening the menu cancels.",
-                .help2   = "Pictures go to S<day><hhmm>/ at the card root; log ML/RECTEST.TXT.",
+                .help    = "No buttons: close the menu; it arms, then 'presses' for 1 s.",
+                .help2   = "Pictures: S<day><hhmm>/ at the card root. Log: ML/RECTEST.TXT.",
             },
             MENU_EOL,
         },

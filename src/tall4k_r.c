@@ -3040,12 +3040,12 @@ MENU_UPDATE_FUNC(tall4k_height_update)
     if (!rawrec_on()) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Only with 4K tall/wide (R) ON: Canon video stays normal 4K.");
     else if (t4_suspend && t4_nomag[0]) MENU_SET_WARNING(MENU_WARN_ADVICE, "Paused: %s. AF method 1-point AF? Then OFF and back.", t4_nomag);
     else if (t4_suspend) MENU_SET_WARNING(MENU_WARN_ADVICE, "Paused (%s): set OFF and back to retry.", t4_result[0] ? t4_result : "failed switch");
-    else if (is_continuous_af()) MENU_SET_WARNING(MENU_WARN_ADVICE, "Movie Servo AF is on: Canon may refuse the zoom the switch needs. Set Disable.");
-    else if (t4_pmode == 5) MENU_SET_WARNING(MENU_WARN_INFO, "Open gate: Tall readout, records the centre 3840x2560 (3:2). 23.98p only.");
-    else if (t4_pmode == 2) MENU_SET_WARNING(MENU_WARN_INFO, "Tall: LCD shows 3840x2520 of 4104x2648 in 3:2 (Frame guide: the rest).");
-    else if (t4_pmode == 3) MENU_SET_WARNING(MENU_WARN_INFO, "Wide: 23.98p only. LCD: letterbox of the whole 4320 px (Frame guide).");
-    else if (t4_pmode >= 3) MENU_SET_WARNING(MENU_WARN_INFO, "Wide: 23.98p only. The extra width is recorded right of the screen (Frame guide).");
-    else MENU_SET_WARNING(MENU_WARN_INFO, "Switches by itself ~2 s after idle 4K 23.98p movie LV (zooms in/out once).");
+    else if (is_continuous_af()) MENU_SET_WARNING(MENU_WARN_ADVICE, "Movie Servo AF is on: Canon may refuse the switch. Set Disable.");
+    else if (t4_pmode == 5) MENU_SET_WARNING(MENU_WARN_INFO, "Open gate: Tall readout, centre 3840x2560 (3:2). 23.98p only.");
+    else if (t4_pmode == 2) MENU_SET_WARNING(MENU_WARN_INFO, "Tall: LCD shows 3840x2520 of 4104x2648, 3:2 (Frame guide: rest).");
+    else if (t4_pmode == 3) MENU_SET_WARNING(MENU_WARN_INFO, "Wide: 23.98p only. LCD: letterbox of the whole 4320 px.");
+    else if (t4_pmode >= 3) MENU_SET_WARNING(MENU_WARN_INFO, "Wide: 23.98p only. Extra width is right of the screen.");
+    else MENU_SET_WARNING(MENU_WARN_INFO, "Switches ~2 s into idle 4K 23.98p movie LV (zooms in/out once).");
 }
 
 MENU_UPDATE_FUNC(tall4k_view_update)
@@ -3055,7 +3055,7 @@ MENU_UPDATE_FUNC(tall4k_view_update)
     if (t4_pmode == 5)
     {   /* v5.77 */
         if (t4_holding && t4_persist_run && t4_lcd32_on()) MENU_SET_RINFO("3:2");
-        MENU_SET_WARNING(MENU_WARN_INFO, t4_og_dbad == 5 ? "Open gate: 3:2 screen failed this time, centre view (see TALL4K.TXT)." : "Open gate: always the whole 3:2 frame on the LCD (not this setting).");
+        MENU_SET_WARNING(MENU_WARN_INFO, t4_og_dbad == 5 ? "Open gate: 3:2 screen failed, centre view (see TALL4K.TXT)." : "Open gate: always the whole 3:2 frame on the LCD.");
         return;
     }
     if (t4_pmode == 2)
@@ -3074,7 +3074,7 @@ MENU_UPDATE_FUNC(tall4k_view_update)
     if (!t4_pmode) MENU_SET_WARNING(MENU_WARN_INFO, "Used when 4K tall/wide (R) is 16:9 or Wide 16:9 (23.98p).");
     else if (t4_holding && t4_persist_run && t4_wf) MENU_SET_RINFO("ON");
     else if (t4_holding && t4_persist_run && t4_wf_why[0]) MENU_SET_WARNING(MENU_WARN_ADVICE, "Centre view now: %s.", t4_wf_why);
-    else if (t4_pmode == 3) MENU_SET_WARNING(MENU_WARN_ADVICE, "Wide 4320x2168 keeps the centre view (too few rows). Use Wide 16:9.");
+    else if (t4_pmode == 3) MENU_SET_WARNING(MENU_WARN_ADVICE, "Wide 4320x2168: centre view only (too few rows). Use Wide 16:9.");
 }
 
 MENU_UPDATE_FUNC(tall4k_ogs_update)

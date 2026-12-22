@@ -2387,7 +2387,7 @@ static struct menu_entry lens_info_menus[] = {
                 .name = "Lens ID",
                 .update = &lens_id_display,
                 .help  = "Show current lens ID. Should match exiftool TEST.CR2 -LensType -b.",
-                .help2 = "Read-only. Lenses from different manufacturers may have the same ID.",
+                .help2 = "Read-only. Lenses of different makers may share an ID.",
             },
             {
                 .name = "Serial num",
