@@ -10,6 +10,7 @@
 #define _fos_h_
 
 #include "fos_gfx.h"
+#include "fos_lang.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -77,6 +78,12 @@ extern int fos_nfilms;
 /* blob: the file's contents, kept while the films are used; 1 when usable */
 int fos_films_load(const uint8_t *blob, int size);
 
+/* 1 when film is one of the films (every film is on the shelf, M-Film Core too) */
+int fos_film_shown(int film);
+/* the canister labels drawn for every stock (tools/gencans.py), read from the
+ * card's ML/DATA as each canister is painted; without it, the painted ones */
+#define FOS_CANS_FILE "FOSCANS.BIN"
+
 extern const int fos_exposure_choices[];        /* 36, 24, 12 */
 #define FOS_NEXP 3
 
@@ -123,12 +130,25 @@ enum
     FS_FADE,            /* the short fade between screens (shelf, darkroom, prints); 0: every screen changes at once */
     FS_CANON_OFF,       /* Canon's own LiveView graphics kept off the viewfinder (its exposure scale drew over
                            the HUD, #67); the port answers -1 where that is always so: not shown */
+    FS_ISO_LOCK,        /* 1: the camera stays at the loaded film's ISO while the roll is in it (M-Film for Sony's
+                           Film ISO: Locked); -1 where Magic Lantern can't set the ISO: not shown */
+    FS_FAV, FS_FAV2,    /* the starred films, in the order starred: film + 1 in each byte, 0 = none; FS_FAV holds
+                           the first four (the first in the low byte), FS_FAV2 the fifth */
+    FS_FLASH,           /* Canon's Flash firing: 1 a flash that is raised or on the hot shoe fires, 0 it doesn't.
+                           Canon keeps it, not M-Film; -1 where Magic Lantern can't set it: not shown */
+    FS_LANG,            /* the language: 0 as the camera's own menu is set (English where that isn't known or
+                           has no file), or a FOS_LANG_ (fos_lang.h) + 1 */
+    FS_CAM_LANG,        /* read only: the language of the camera's own menu as a FOS_LANG_, -1 where the port
+                           can't tell */
+    FS_WIFI,            /* 1: each print's JPEG is also written beside its RAW (100CANON/IMG_0102.JPG next to
+                           IMG_0102.CR2), so the camera takes the two for a RAW+JPEG shot and its Wi-Fi sends
+                           the print; -1 where the port has no card of its own (the desktop): not shown */
     FS_COUNT
 };
 #define FOS_SCR_STEPS 6
 
 /* the viewfinder HUD's looks (FS_HUD_STYLE) */
-enum { FOS_HUD_CLASSIC,     /* an SLR's: aperture scale and needle on the right, red LEDs below */
+enum { FOS_HUD_CLASSIC,     /* an SLR's: red LEDs and the meter's needle on a bar below the picture */
        FOS_HUD_MINIMAL,     /* a small readout in the corner: meter, aperture, frame */
        FOS_HUD_RANGE,       /* a rangefinder's: bright frame lines, a needle under them */
        FOS_HUD_CLEAN,       /* nothing, but the frame count for a moment after each shot */
@@ -149,6 +169,9 @@ enum
 
 /* the films loaded last (FS_RECENT), newest first */
 #define FOS_NRECENT 4
+
+/* the starred films (FS_FAV, FS_FAV2), at most this many */
+#define FOS_NFAV 5
 
 #define FOS_RECENT 5
 struct fos_roll
@@ -182,6 +205,8 @@ void fos_port_present(const uint8_t *rows, int pitch, int y0, int y1);  /* rows 
 void fos_port_palette();                    /* load fos_pal[1..254] */
 void *fos_port_alloc(int size);             /* big, temporary buffers */
 void fos_port_free(void *p);
+void *fos_port_keep(int size);              /* memory that stays: the chosen language's file */
+void fos_port_unkeep(void *p);
 /* files on the card, for developing; fos_port_open returns NULL on failure */
 void *fos_port_open(const char *path, int write);
 int  fos_port_read(void *f, void *buf, int size);          /* bytes read */
@@ -191,6 +216,9 @@ void fos_port_close(void *f);
 const char *fos_port_card();                                /* the card's root, ending in '/' */
 /* every entry of a directory, until fn returns 0; < 0 if it can't be read */
 int  fos_port_list(const char *dir, int (*fn)(void *ctx, const char *name, int is_dir), void *ctx);
+/* in fn, before it lists anything else: the size in bytes of the entry it was called for */
+int  fos_port_listed_size();
+int  fos_port_size(const char *path);                       /* a file's size in bytes, < 0 if there is none */
 int  fos_port_mkdir(const char *path);                      /* 0 on success or if it exists */
 /* a file, or an empty folder (never called on one with anything in it);
  * 0 once it isn't there, removed or never there */
@@ -221,7 +249,11 @@ int  fos_port_dev_cap();
 
 /* frame times, summed over about a second of animation; open_ms is how
  * long the film OS took to show its first frame (first report only) */
-struct fos_stat { int frames, draw_ms, present_ms, rest_ms, worst_ms, open_ms, cans_ms; };   /* cans_ms: part of draw_ms */
+/* cans_ms: part of draw_ms. paint_ms: the labels painted in those frames (the card is read for each),
+ * not part of draw_ms; worst_ms has it. labels, labels_ms: every label painted and the time they
+ * took, those painted while the shelf rests among them. coarse: the frames whose canisters were
+ * drawn coarse (fos_can_pose) */
+struct fos_stat { int frames, draw_ms, present_ms, rest_ms, worst_ms, open_ms, cans_ms, paint_ms, labels, labels_ms, coarse; };
 void fos_port_stat(const struct fos_stat *s);   /* keep it, don't log while animating */
 
 /* ---------------------------------------------------------------- the viewfinder HUD */
@@ -265,6 +297,7 @@ int  fos_hud_spans(int style, int y, int x[4]);
 /* ---------------------------------------------------------------- the UI */
 
 void fos_ui_init();
+void fos_ui_lang(void);                     /* the language Settings has: call once the fonts are loaded */
 void fos_ui_run(int screen);
 /* the port saw something else draw on rows y0 .. y1 of the screen: they are put back at once */
 void fos_ui_overdrawn(int y0, int y1);
@@ -276,13 +309,16 @@ struct fos_can;
 struct fos_can *fos_can_new(int film, int exposures);
 void fos_can_free(struct fos_can *c);
 void fos_can_set_exposures(struct fos_can *c, int exposures);
+int  fos_can_exposures(const struct fos_can *c);
 
 /* draw a canister standing on floor_y, centred on cx (1/256 px);
  * scale 256 = full size, rot = turn (0..65535, 0 = label to the front),
  * light 0..256 dims it for depth, leader 0 = none, 256 = the usual tongue,
  * more = pulled further out, reflect 0..256 = its mirror image in the floor,
  * fast = moving too quickly to need the label filtered between texels */
-struct fos_can_pose { int cx8, floor_y, scale, rot, light, leader, reflect, fast; };
+/* coarse: every other column is drawn and shown twice, for a camera that can't keep up while the
+ * canisters move (the shelf asks for it, never for one at rest); no reflection then */
+struct fos_can_pose { int cx8, floor_y, scale, rot, light, leader, reflect, fast, coarse; };
 void fos_can_draw(struct fos_canvas *cv, struct fos_can *c, const struct fos_can_pose *p);
 int  fos_can_height(int scale);
 int  fos_can_width(int scale);

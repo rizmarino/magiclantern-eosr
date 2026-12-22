@@ -89,6 +89,9 @@ static const float XYZ_R[3][3] = {
 #elif defined(CONFIG_550D)
 #define WHITE_LEVEL 15831
 #define XYZ_CAM XYZ_550D
+#elif defined(CONFIG_1200D)
+#define WHITE_LEVEL 14274
+#define XYZ_CAM XYZ_600D
 #elif defined(CONFIG_600D)
 #define WHITE_LEVEL 13584
 #define XYZ_CAM XYZ_600D
@@ -142,6 +145,9 @@ static const struct { const char *name; int white; const float (*xyz)[3]; } BODI
     { "Canon EOS 1100D",               13584, XYZ_1100D },
     { "Canon EOS Rebel T3",            13584, XYZ_1100D },
     { "Canon EOS Kiss X50",            13584, XYZ_1100D },
+    { "Canon EOS 1200D",               14274, XYZ_600D },
+    { "Canon EOS Rebel T5",            14274, XYZ_600D },
+    { "Canon EOS Kiss X70",            14274, XYZ_600D },
     { "Canon EOS 1300D",               13584, XYZ_1300D },
     { "Canon EOS Rebel T6",            13584, XYZ_1300D },
     { "Canon EOS Kiss X80",            13584, XYZ_1300D },

@@ -17,6 +17,8 @@ int ui_now;
 struct fos_roll ui_roll;
 int ui_clobbered = 1;
 int ui_cans_ms;
+int ui_paint_ms, ui_paints;
+int ui_coarse;
 
 static struct fos_canvas canvas;
 static uint8_t *buf_cv, *buf_bg, *buf_snap;
@@ -40,7 +42,7 @@ static int enter_t;
 #define LEAVE_LEN 380
 
 /* the toast */
-static char toast_msg[80];
+static char toast_msg[240];
 static int toast_t = 100000;
 #define TOAST_LEN 1800
 
@@ -232,7 +234,7 @@ void ui_status_bar(const char *title)
     }
 
     /* right: the roll in the camera, the time and the battery */
-    char clock[16], buf[48];
+    char clock[16], buf[160];
     fos_port_clock(clock, sizeof(clock));
     int rx = FOS_W - 24;
     rx -= ui_battery(rx, y - 12);
@@ -243,7 +245,7 @@ void ui_status_bar(const char *title)
         if (left > 0)
             snprintf(buf, sizeof(buf), "%s  %d/%d", fos_films[ui_roll.film].name, ui_roll.shot, ui_roll.exposures);
         else
-            snprintf(buf, sizeof(buf), "%s  END OF ROLL", fos_films[ui_roll.film].name);
+            snprintf(buf, sizeof(buf), T("%s  END OF ROLL"), fos_films[ui_roll.film].name);
         int w = fos_text_w(&fos_font_xs, buf, 16);
         fos_rrect(cv, rx - w - 24, 9, w + 24, 20, 10, C_PANEL, OPAQUE);
         fos_disc(cv, (rx - w - 14) * 256, 19 * 256, 3 * 256, left > 0 ? C_ACCENT : C_RED, OPAQUE);
@@ -251,10 +253,32 @@ void ui_status_bar(const char *title)
     }
 }
 
+/* The screens name Canon's buttons; FOS_KEYS_FUJI gives them the names printed
+ * on a Fujifilm (ml-dev/fuji): MENU/OK sets, DISP/BACK goes back, Fn is INFO */
+static const char *key_name(const char *key)
+{
+#ifdef FOS_KEYS_FUJI
+    if (!strcmp(key, "SET")) return "OK";
+    if (!strcmp(key, "MENU")) return "BACK";
+    if (!strcmp(key, "INFO")) return "FN";
+#endif
+    return key;
+}
+
 int ui_keycap(int x, int base, const char *key)
 {
-    /* arrows are drawn ("<>", "^v", or "<" alone), words are written */
+    /* arrows are drawn ("<>", "^v", or "<" alone), words are written; "_v" is DOWN held: the word and the arrow */
     int w;
+    key = key_name(key);
+    if (key[0] == '_')
+    {
+        int tw = fos_text_w(&fos_font_xs, T("HOLD"), 16);
+        w = tw + 31;
+        fos_rrect_line(cv, x, base - 15, w, 20, 6, 1, FC(RAMP_GRAY, 90), OPAQUE);
+        fos_text(cv, &fos_font_xs, x + 7, base - 1, T("HOLD"), C_TEXT2, OPAQUE, 16);
+        fos_tri(cv, x + tw + 19, base - 5, 7, 1, C_TEXT2, OPAQUE);
+        return w;
+    }
     if (key[0] == '<' || key[0] == '^')
     {
         w = key[1] ? 34 : 22;
@@ -272,7 +296,8 @@ int ui_keycap(int x, int base, const char *key)
 
 static int keycap_w(const char *key)
 {
-    return key[0] == '<' || key[0] == '^' ? (key[1] ? 34 : 22) : fos_text_w(&fos_font_xs, key, 16) + 14;
+    if (key[0] == '_') return fos_text_w(&fos_font_xs, T("HOLD"), 16) + 31;
+    return key[0] == '<' || key[0] == '^' ? (key[1] ? 34 : 22) : fos_text_w(&fos_font_xs, key_name(key), 16) + 14;
 }
 
 void ui_hints(const struct hint *h, int n)
@@ -280,17 +305,34 @@ void ui_hints(const struct hint *h, int n)
     int base = HINTS_Y + 23;
     /* the gap between hints closes up so the row fits the screen: with a
      * roll in progress the shelf's six ran off the right edge (#43) */
+    const struct fos_font *lf = &fos_font_sm;
     int need = 0;
     for (int i = 0; i < n; i++)
-        need += keycap_w(h[i].key) + 8 + fos_text_w(&fos_font_sm, h[i].label, 0);
+        need += keycap_w(h[i].key) + 8 + fos_text_w(lf, h[i].label, 0);
+#ifdef FOS_BIGUI
+    /* a long translation: the labels in the normal UI's size before the gaps close */
+    if (need + 8 * (n - 1) > FOS_W - 48)
+    {
+        lf = &fos_font_sm_fine;
+        need = 0;
+        for (int i = 0; i < n; i++)
+            need += keycap_w(h[i].key) + 8 + fos_text_w(lf, h[i].label, 0);
+        /* still too long: MENU's Back goes (MENU goes back on every screen) */
+        if (n > 1 && need + 4 * (n - 1) > FOS_W - 48 && !strcmp(h[n - 1].key, "MENU"))
+        {
+            n--;
+            need -= keycap_w(h[n].key) + 8 + fos_text_w(lf, h[n].label, 0);
+        }
+    }
+#endif
     int gap = 22, room = FOS_W - 48 - need;
     if (n > 1 && room < gap * (n - 1)) gap = room / (n - 1);
-    if (gap < 8) gap = 8;
+    if (gap < 8) gap = lf != &fos_font_sm ? (gap < 4 ? 4 : gap) : 8;
     int x = 24;
     for (int i = 0; i < n; i++)
     {
         x += ui_keycap(x, base, h[i].key) + 8;
-        x += fos_text(cv, &fos_font_sm, x, base - 1, h[i].label, C_TEXT3, OPAQUE, 0) + gap;
+        x += fos_text(cv, lf, x, base - 1, h[i].label, C_TEXT3, OPAQUE, 0) + gap;
     }
 }
 
@@ -356,19 +398,26 @@ void ui_sheet3(float s, const char *title, const char *body, const char *yes, co
     fos_scale_levels(cv, 0, 0, FOS_W, y + 18, (int) (256 - s * 130));      /* what shows above it */
     fos_rrect(cv, 12, y, FOS_W - 24, sh + 20, 18, FC(RAMP_GRAY, 24), OPAQUE);
     fos_rrect_line(cv, 12, y, FOS_W - 24, sh + 20, 18, 1, FC(RAMP_GRAY, 48), OPAQUE);
-    fos_text(cv, &fos_font_lg, 40, y + 44, title, C_TEXT, OPAQUE, 0);
-    fos_text(cv, &fos_font_sm, 40, y + 74, body, C_TEXT2, OPAQUE, 0);
+    fos_text_fit(cv, &fos_font_lg, 40, y + 44, title, C_TEXT, OPAQUE, 0, FOS_W - 72);
+    fos_text_fit(cv, &fos_font_sm, 40, y + 74, body, C_TEXT2, OPAQUE, 0, FOS_W - 72);
     int base = y + 118;
     int x = 40;
+    const struct fos_font *bf = &fos_font_md;
+#ifdef FOS_BIGUI
+    /* the buttons in the normal UI's size when a translation is too long for the row */
+    int need = keycap_w("SET") + 8 + fos_text_w(bf, yes, 0) + 28 + keycap_w("MENU") + 8 + fos_text_w(bf, no, 0);
+    if (alt) need += keycap_w(FOS_KEY_INFO) + 8 + fos_text_w(bf, alt, 0) + 28;
+    if (x + need > FOS_W - 24) bf = &fos_font_md_fine;
+#endif
     x += ui_keycap(x, base, "SET") + 8;
-    x += fos_text(cv, &fos_font_md, x, base, yes, C_ACCENT, OPAQUE, 0) + 28;
+    x += fos_text(cv, bf, x, base, yes, C_ACCENT, OPAQUE, 0) + 28;
     if (alt)
     {
         x += ui_keycap(x, base, FOS_KEY_INFO) + 8;
-        x += fos_text(cv, &fos_font_md, x, base, alt, C_TEXT, OPAQUE, 0) + 28;
+        x += fos_text(cv, bf, x, base, alt, C_TEXT, OPAQUE, 0) + 28;
     }
     x += ui_keycap(x, base, "MENU") + 8;
-    fos_text(cv, &fos_font_md, x, base, no, C_TEXT2, OPAQUE, 0);
+    fos_text(cv, bf, x, base, no, C_TEXT2, OPAQUE, 0);
 }
 
 /* small line icons, about 26 px */
@@ -566,6 +615,9 @@ void ui_go(int to, int arg, int how)
     if (screen == SCR_SHELF) shelf_leave();
     if (screen == SCR_DEVELOP) develop_leave();
     if (screen == SCR_PRINTS) prints_leave();
+    /* the darkroom shows no canister and wants the memory (a print's grain alone is over a
+     * megabyte): the shelf's painted labels are given up, and painted again when it is next shown */
+    if (to == SCR_DARK || to == SCR_DEVELOP) ui_cans_free();
     screen = to;
     tr_t = 0;
     tr_len = fade ? FADE_LEN : 0;
@@ -707,21 +759,52 @@ void fos_ui_init()
     fos_gfx_init();
 }
 
+/* The language Settings has, taken into use: once the fonts are loaded, and when Settings changes it.
+ * Auto is the language of the camera's own menu where the port can tell it; a language whose file is
+ * missing or damaged is English. */
+void fos_ui_lang(void)
+{
+    int v = fos_port_get(FS_LANG), cam = fos_port_get(FS_CAM_LANG);
+    int lang = v > 0 && v <= FOS_NLANG ? v - 1 : cam >= 0 && cam < FOS_NLANG ? cam : FOS_LANG_EN;
+    int ok = fos_lang_set(lang);
+    if (!ok && lang != FOS_LANG_EN) fos_lang_set(FOS_LANG_EN);
+    char msg[96];
+    snprintf(msg, sizeof(msg), "language: %s (setting %d, camera %d)%s", fos_lang_code(lang), v, cam,
+             ok ? "" : ": no file for it, English");
+    fos_port_log(msg);
+}
+
 /* how long frames take: drawing, copying to the screen, and the rest
  * between them. A slow camera gets simpler canisters rather than a
  * stuttering shelf. */
 static struct fos_stat stat;
 static int stat_since, frame_end;
 
-static void frame_stats(int draw_ms, int present_ms)
+/* the labels painted since this was last asked (ui_paint_ms, ui_paints), counted; the time they took */
+static int labels_counted()
+{
+    int ms = ui_paint_ms;
+    stat.labels += ui_paints;
+    stat.labels_ms += ms;
+    ui_paints = ui_paint_ms = 0;
+    return ms;
+}
+
+/* A frame's times. draw_ms is the drawing without the labels painted in it, and paint_ms those
+ * labels and the ones painted for the frame before its drawing began (a shelf entered): the card is
+ * read for a label, and simpler canisters wouldn't have spared it, so it is kept out of the average
+ * that asks for them. It is the frame's time all the same: the worst frame and the log have it */
+static void frame_stats(int draw_ms, int paint_ms, int present_ms)
 {
     static int slow, quick;
     stat.frames++;
     stat.cans_ms += ui_cans_ms;
     ui_cans_ms = 0;
+    stat.coarse += ui_coarse;
     stat.draw_ms += draw_ms;
+    stat.paint_ms += paint_ms;
     stat.present_ms += present_ms;
-    if (draw_ms + present_ms > stat.worst_ms) stat.worst_ms = draw_ms + present_ms;
+    if (draw_ms + paint_ms + present_ms > stat.worst_ms) stat.worst_ms = draw_ms + paint_ms + present_ms;
     frame_end = fos_port_ms();
     if (ui_now - stat_since < 1000) return;
     fos_port_stat(&stat);
@@ -736,7 +819,9 @@ static void frame_stats(int draw_ms, int present_ms)
 }
 
 /* while animating: rest what is left of a frame (about 35 a second), but
- * always a little, so the camera's own tasks get to run */
+ * always a little, so the camera's own tasks get to run. 1 is the least: the
+ * frame is late already, and the camera spares it that rest most times
+ * (fos_port_sleep in filmroll.c) */
 #define FRAME_PERIOD 28
 static int frame_rest(int frame_start)
 {
@@ -790,6 +875,7 @@ void fos_ui_run(int open)
     int opened = 0;
     memset(&stat, 0, sizeof(stat));
     stat_since = frame_end = 0;
+    labels_counted();           /* those painted for the first screen: open_ms has their time */
     while (!quit)
     {
         int now = fos_port_ms();
@@ -809,6 +895,7 @@ void fos_ui_run(int open)
             if (k & FK_RELEASE)
             {
                 if ((k & 0xFF) == held_key) held_key = 0;
+                if (screen == SCR_SHELF && !leaving && enter_t >= ENTER_LEN) shelf_released(k & 0xFF);
                 continue;
             }
             if (is_repeating(k)) { held_key = k; held_since = now; held_last = now; }
@@ -846,6 +933,7 @@ void fos_ui_run(int open)
 
         int in_tr = tr_len && tr_t < tr_len;
         int t_draw = fos_port_ms();
+        int painted_first = ui_paint_ms;    /* labels painted before the drawing: the screen entered */
         if (enter_t < ENTER_LEN || leaving)
         {
             /* the shutter: closes over LiveView, opens on us (and the
@@ -921,11 +1009,14 @@ void fos_ui_run(int open)
             dmg_y0 = FOS_H; dmg_y1 = 0;
             go_shown = 1;
         }
+        /* the labels painted this time round are counted whether the frame is or not (the shelf
+         * paints the next ones while it rests) */
+        int painted_drawing = ui_paint_ms - painted_first, painted = labels_counted();
         if (moving || in_tr)
-            frame_stats(t_present - t_draw, fos_port_ms() - t_present);
+            frame_stats(t_present - t_draw - painted_drawing, painted, fos_port_ms() - t_present);
         fos_port_sleep(moving || in_tr ? frame_rest(now) : 40);
     }
-    if (stat.frames || stat.open_ms) fos_port_stat(&stat);     /* the last part second */
+    if (stat.frames || stat.open_ms || stat.labels) fos_port_stat(&stat);     /* the last part second */
     if (screen == SCR_SHELF) shelf_leave();
     if (screen == SCR_DEVELOP) develop_leave();
     if (screen == SCR_PRINTS) prints_leave();

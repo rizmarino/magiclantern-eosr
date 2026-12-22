@@ -64,6 +64,21 @@ struct fos_canvas
 struct fos_glyph { uint16_t off; uint8_t w, h; int8_t ox, oy; uint16_t adv; };
 struct fos_kern  { uint8_t a, b; int8_t k; };
 
+/* A font's letters beyond the 256 its lut names: a language's own (fos_lang.h), from that language's
+ * file. Looked up by Unicode code point; kern_as is the ASCII letter one is spaced like (0: as it
+ * comes), so "Tä" closes up as "Ta" does. FOS_XG_ATTACH: it belongs to the sign before it - a Thai
+ * mark over its letter, an Arabic letter joined to the last - and no letter-spacing comes between. */
+struct fos_xglyph { uint32_t off; uint8_t w, h; int8_t ox, oy; uint16_t adv; uint8_t kern_as, flags; };
+#define FOS_XG_ATTACH 1
+struct fos_ext
+{
+    const uint16_t *codes;          /* n of them, rising */
+    const struct fos_xglyph *glyphs;
+    const uint8_t *bits;            /* run-length coded as a font's own, nbits of them */
+    uint32_t nbits;
+    int n;
+};
+
 struct fos_font
 {
     const uint8_t *bits;            /* run-length coded 4-bit coverage */
@@ -72,6 +87,7 @@ struct fos_font
     const struct fos_kern *kern;    /* sorted by (a, b), 1/16 px */
     int nkern;
     int ascent, descent;
+    const struct fos_ext *ext;      /* the chosen language's letters for this font (never NULL once loaded) */
 };
 
 /* The fonts live in a file on the card (ML/DATA/FOSFONT.BIN, made from
@@ -89,6 +105,20 @@ extern struct fos_font fos_font_xs, fos_font_sm, fos_font_md, fos_font_mdb,
 int fos_fonts_load(const uint8_t *blob, int size);
 int fos_fonts_ready();
 
+/* The text fonts a language brings letters for, in the order its file has them (fos_lang.c). The
+ * number, label and counter fonts draw digits and film names only. */
+#define FOS_TEXT_FONTS 6            /* xs, sm, md, mdb, lg, xl */
+/* a language's letters for text font i, or none (e = NULL). They point into the language's file,
+ * which stays in memory until the next call takes them away. fos_gfx.c checks nothing here:
+ * fos_lang.c has, before it calls */
+void fos_font_ext(int i, const struct fos_ext *e);
+/* 1: the chosen language is read right to left; a line with its letters is drawn in the order seen */
+void fos_text_rtl(int on);
+/* The text font whose letters stand in where another has none: md, which has every letter the
+ * language's texts use. A language of thousands of signs brings the other sizes only the ones seen
+ * drawn in them */
+#define FOS_FONT_FULL 2
+
 /* Big UI: a camera whose screen has few pixels (the 1100D's 2.7" is about
  * 320 x 240 for our 720 x 480) gets every small font one step up, so the
  * film OS is readable there. No font is added: xs and sm draw with mdb and md,
@@ -105,10 +135,21 @@ int fos_fonts_ready();
 #define FOS_KEY_INFO  "INFO"
 #define FOS_KEY_TRASH "TRASH"
 #endif
+/* The EOS M and M2 have no trash button. Magic Lantern makes its TRASH of DOWN held half a second,
+ * but only on Canon's shooting screen (that is what opens home there); with the film OS up DOWN is
+ * ours, and on the shelf it is the next shelf, so no button starred a film on them (the EOS M,
+ * 2026-12-19). There the shelf's star is DOWN held (fos_star_hold, fos_shelf.c), named "_v" to
+ * ui_keycap: HOLD and the arrow. */
+#if (defined(CONFIG_EOSM) || defined(CONFIG_EOSM2)) && !defined(FOS_STAR_HOLD)
+#define FOS_STAR_HOLD 1
+#endif
+#ifndef FOS_STAR_HOLD
+#define FOS_STAR_HOLD 0
+#endif
 
 /* xs, sm and mdb as they are drawn without the big UI: for what is a picture
  * rather than something to read (a dial's scale, a viewfinder in miniature) */
-extern struct fos_font fos_font_xs_fine, fos_font_sm_fine, fos_font_mdb_fine;
+extern struct fos_font fos_font_xs_fine, fos_font_sm_fine, fos_font_md_fine, fos_font_mdb_fine;
 #ifdef FOS_BIGUI
 #define FOS_BIG(normal, big) (big)
 #else
@@ -225,6 +266,14 @@ void fos_tri(struct fos_canvas *cv, int cx, int cy, int size, int dir, fcol c, i
 int fos_text(struct fos_canvas *cv, const struct fos_font *f, int x, int y, const char *s, fcol c, int alpha, int track);
 int fos_text_w(const struct fos_font *f, const char *s, int track);
 /* fos_text, cut with an ellipsis where it would run past maxw pixels */
+#ifdef FOS_TEXT_TRACE
+/* the simulator's fit check: called for every line drawn. px: the picture it is drawn in; room: the
+ * x0, y0, x1, y1 it could be drawn in; full and maxw: not 0 for a line that was cut, its whole width
+ * and the width it had. And for every filled panel: f and s 0, y its top, full its height */
+extern void (*fos_text_trace)(const struct fos_font *f, int x, int y, int w, const uint8_t *px, const int *room, const char *s,
+                              int full, int maxw);
+#endif
+const struct fos_font *fos_fit_font(const struct fos_font *f, const char *s, int track, int maxw);
 int fos_text_fit(struct fos_canvas *cv, const struct fos_font *f, int x, int y, const char *s, fcol c, int alpha, int track, int maxw);
 int fos_text_cfit(struct fos_canvas *cv, const struct fos_font *f, int cx, int y, const char *s, fcol c, int alpha, int track, int maxw);
 int fos_text_c(struct fos_canvas *cv, const struct fos_font *f, int cx, int y, const char *s, fcol c, int alpha, int track);

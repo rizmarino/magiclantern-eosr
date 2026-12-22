@@ -127,6 +127,14 @@ static int make_tagged(const char *dir, int roll, int film)
     return 1;
 }
 
+/* one of the day's names, made but empty: the power went between making the
+ * folder and writing its tag (#266). Nobody else's (a camera's own folder
+ * is 100CANON), so the roll takes it rather than leave it behind */
+static int empty_dir(const char *dir)
+{
+    return fos_port_list(dir, first_only, 0) == 0;
+}
+
 /* The day's names for the folder, in the order they are tried: k 0..8 are
  * "Sep0906 Portra400", "Sep0906 Portra400 2" .. " 9" (another roll that
  * day), k 9.. are SEP0906, SEP0906B .. SEP0906Z where the card takes no
@@ -211,7 +219,9 @@ int fos_lab_dcim_dir(char *buf, int size, int roll, int film, const char *when)
     for (int k = 0; k < DAY_NAMES && result < 0; k++)
     {
         day_dir(buf, size, card, k, m, d, film_name);
-        if (in_dcim(have, buf)) continue;
+        /* a listed folder is another roll's, unless it is empty: one of ours the power went out on before its tag (#266).
+         * A folder the R can't list counts as full (fos_port_list < 0), so nothing is taken that might not be ours */
+        if (in_dcim(have, buf) && !empty_dir(buf)) continue;
         if (k >= DAY_LONG)
         {
             result = make_tagged(buf, roll, film) ? 0 : -1;
@@ -431,6 +441,8 @@ static void scan_header(void *ctx, const char *k, const char *v)
 static void scan_frame(void *ctx, int no, const char *file, const char *when, const char *fstop)
 {
     struct fos_lab_roll *r = ((struct scan *) ctx)->cur;
+    /* a frame number past any roll is a damaged log, not a frame (frames_frame skips it too) */
+    if (no < 1 || no > FOS_MAX_FRAMES) return;
     if (no > r->shot) r->shot = no;
     if (strcmp(when, r->last) > 0) snprintf(r->last, sizeof(r->last), "%s", when);
 }
@@ -457,12 +469,24 @@ static void scan_log(void *ctx, const char *card, const char *folder, const char
     read_log(path, &rd);
 }
 
+/* a roll's prints: only whole ones count. One the battery ran out on (#266)
+ * is empty or short, and its frame is developed again; the listing gives
+ * each print's size, and the sheet's headers are read too */
+struct prints { struct fos_lab_roll *r; const char *dir; };
+
 static int print_entry(void *ctx, const char *name, int is_dir)
 {
-    struct fos_lab_roll *r = ctx;
+    struct prints *p = ctx;
+    struct fos_lab_roll *r = p->r;
     if (is_dir) return 1;
-    if (!strcmp(name, "SHEET.BMP")) r->sheet = 1;
-    else if (name[0] == 'F' && strlen(name) == 7 && !strcmp(name + 3, ".BMP"))
+    int whole = fos_port_listed_size() == FOS_BMP_SIZE;
+    if (!strcmp(name, "SHEET.BMP"))
+    {
+        char path[96];
+        snprintf(path, sizeof(path), "%s/%s", p->dir, name);
+        r->sheet = whole && fos_print_whole(path);
+    }
+    else if (whole && name[0] == 'F' && strlen(name) == 7 && !strcmp(name + 3, ".BMP"))
     {
         int no = atoi(name + 1);
         if (no >= 1 && no <= r->shot) r->developed++;
@@ -484,7 +508,8 @@ static int jpeg_file(void *ctx, const char *name, int is_dir)
     int len = (int) strlen(name);
     if (is_dir) return 1;
     if (len == 11 && !strncmp(name, "ROLL", 4) && !strcmp(name + 7, ".TXT")) s->roll = atoi(name + 4);
-    else if (len > 4 && !strcmp(name + len - 4, ".JPG")) s->count++;
+    /* (one left empty by a power cut, #266, isn't counted: its frame is developed again) */
+    else if (len > 4 && !strcmp(name + len - 4, ".JPG") && fos_port_listed_size() >= 4) s->count++;
     return 1;
 }
 
@@ -516,7 +541,8 @@ int fos_lab_scan(struct fos_lab_roll *rolls, int max)
         const char *card = roll_card(r->number);
         char dir[64];
         snprintf(dir, sizeof(dir), "%sML/DARKROOM/R%03d", card, r->number);
-        fos_port_list(dir, print_entry, r);
+        struct prints p = { r, dir };
+        fos_port_list(dir, print_entry, &p);
 
         /* Check alternate card if no prints were found on roll_card */
         if (!r->developed && !r->sheet)
@@ -525,7 +551,7 @@ int fos_lab_scan(struct fos_lab_roll *rolls, int max)
             if (alt)
             {
                 snprintf(dir, sizeof(dir), "%sML/DARKROOM/R%03d", alt, r->number);
-                fos_port_list(dir, print_entry, r);
+                fos_port_list(dir, print_entry, &p);
             }
         }
         r->in_camera = cam.loaded && cam.number == r->number;
@@ -615,9 +641,55 @@ static void *try_frame_prefixes(char *path)
     return f;
 }
 
+/* Canon writes into a DCIM folder that was on the card already when its
+ * number is the one it is on, whatever its five letters (100DMCR6, left by
+ * another device), while the log names Magic Lantern's 100CANON (#220). A
+ * frame that isn't in the log's folder is looked for in the card's other
+ * folders of the same number; path then names the one it is in. Only the
+ * same number: in another one the same file number is another picture. */
+#define SAME_NUMBER_MAX 8
+struct same_number { const char *num; int n; char names[SAME_NUMBER_MAX][9]; };
+
+static int same_number_entry(void *ctx, const char *name, int is_dir)
+{
+    struct same_number *s = ctx;
+    if (is_dir && strlen(name) == 8 && !strncmp(name, s->num, 3) && s->n < SAME_NUMBER_MAX)
+        memcpy(s->names[s->n++], name, 9);
+    return 1;
+}
+
+static void *try_same_number_folders(char *path)
+{
+    char *dcim = strstr(path, "DCIM/");
+    if (!dcim) return 0;
+    char *folder = dcim + 5;                            /* NNNxxxxx/name */
+    if (strlen(folder) < 10 || folder[8] != '/' || folder[0] < '1' || folder[0] > '9') return 0;
+    char was[9], num[4], dir[64];
+    memcpy(was, folder, 8); was[8] = 0;
+    memcpy(num, folder, 3); num[3] = 0;
+    int len = (int) (folder - path);                    /* the card and "DCIM/" */
+    if (len >= (int) sizeof(dir)) return 0;
+    memcpy(dir, path, len - 1); dir[len - 1] = 0;       /* ...DCIM, without the '/' */
+    struct same_number s;
+    memset(&s, 0, sizeof(s));
+    s.num = num;
+    fos_port_list(dir, same_number_entry, &s);
+    for (int i = 0; i < s.n; i++)
+    {
+        if (!strcmp(s.names[i], was)) continue;
+        memcpy(folder, s.names[i], 8);
+        void *f = try_frame_prefixes(path);
+        if (f) return f;
+    }
+    memcpy(folder, was, 8);
+    return 0;
+}
+
 static void *open_frame_file(char *path)
 {
     void *f = try_frame_prefixes(path);
+    if (f) return f;
+    f = try_same_number_folders(path);
     if (f) return f;
 
     /* If not found on original card, check alternate card ('A' <-> 'B') */
@@ -630,6 +702,7 @@ static void *open_frame_file(char *path)
         else if (orig_drive == 'b') path[0] = 'a';
 
         f = try_frame_prefixes(path);
+        if (!f) f = try_same_number_folders(path);
         if (f)
         {
             /* Found on alternate card! Keep path[0] updated to the working card */
@@ -714,6 +787,89 @@ int fos_lab_frames(int roll, struct fos_lab_frame *frames, int max)
     return n;
 }
 
+/* ---------------------------------------------------------------- prints for Wi-Fi (FS_WIFI)
+ *
+ * A print's JPEG also beside its RAW, by the RAW's name: DCIM/100CANON/IMG_0102.CR2 -> IMG_0102.JPG.
+ * The camera's list of pictures only holds files in its own folders (three digits and five letters)
+ * under a number of their own, so a JPEG in one of ours (Sep0906 Portra400) is never in it; beside its
+ * RAW it is the JPEG of a RAW+JPEG picture. On the EOS R (eosr.40 probe) the camera's catalog
+ * (DCIM/CANONMSC/M3100.CTG) has the two as one picture at the next power-on, its playback shows the RAW,
+ * and its Wi-Fi sends both. A JPEG the camera made itself (shot RAW+JPEG) is never replaced or removed:
+ * ours say so in their EXIF (fos_jpeg.c, Software). */
+#define TWIN_TAG "M-FILM darkroom"
+
+int fos_lab_twin_path(char *buf, int size, const char *raw)
+{
+    const char *ext = raw ? strrchr(raw, '.') : 0;
+    int len = ext ? (int) (ext - raw) : 0;
+    buf[0] = 0;
+    if (!ext || (strcmp(ext, ".CR2") && strcmp(ext, ".CR3")) || len + 5 > size) return 0;
+    memcpy(buf, raw, len);
+    memcpy(buf + len, ".JPG", 5);
+    return 1;
+}
+
+static int jpeg_is_ours(const char *path)
+{
+    void *f = fos_port_open(path, 0);
+    if (!f) return 0;
+    char b[512];
+    int n = fos_port_read(f, b, sizeof(b));
+    fos_port_close(f);
+    int k = (int) sizeof(TWIN_TAG) - 1;
+    for (int i = 0; i + k <= n; i++)
+        if (!memcmp(b + i, TWIN_TAG, k)) return 1;
+    return 0;
+}
+
+int fos_lab_twin_ours(const char *raw)
+{
+    char twin[160];
+    return fos_lab_twin_path(twin, sizeof(twin), raw) && fos_port_size(twin) >= 0 && jpeg_is_ours(twin);
+}
+
+int fos_lab_twin(const char *jpeg, const char *raw)
+{
+    char twin[160], msg[200];
+    if (!fos_lab_twin_path(twin, sizeof(twin), raw)) return -1;
+    int size = fos_port_size(jpeg);
+    if (size < 4) return -1;
+    if (fos_port_size(twin) >= 0 && !jpeg_is_ours(twin))
+    {
+        snprintf(msg, sizeof(msg), "wifi: %s is the camera's own JPEG: left as it is", twin);
+        fos_port_log(msg);
+        return 0;
+    }
+    int t0 = fos_port_ms(), chunk = 64 * 1024;
+    uint8_t *buf = 0;
+    for (; !buf && chunk >= 8 * 1024; chunk /= 2) buf = fos_port_alloc(chunk);
+    chunk *= 2;                                         /* the size that was had */
+    void *in = buf ? fos_port_open(jpeg, 0) : 0;
+    void *out = in ? fos_port_open(twin, 1) : 0;
+    int done = 0, bad = !out;
+    while (!bad && done < size)
+    {
+        int n = fos_port_read(in, buf, size - done < chunk ? size - done : chunk);
+        if (n <= 0 || fos_port_write(out, buf, n) != n) bad = 1;
+        else done += n;
+        fos_port_yield();                               /* a card read and write: the camera's tasks get their turn */
+    }
+    if (out) fos_port_close(out);
+    if (in) fos_port_close(in);
+    if (buf) fos_port_free(buf);
+    if (bad || done != size)
+    {
+        if (out) fos_port_remove(twin);                 /* none rather than part of one */
+        snprintf(msg, sizeof(msg), "wifi: can't put a copy beside its RAW: %s (%d of %d bytes%s)", twin, done, size,
+                 !buf ? ", no memory" : !in ? ", print not read" : !out ? ", not made" : "");
+        fos_port_log(msg);
+        return -1;
+    }
+    snprintf(msg, sizeof(msg), "wifi: %s beside its RAW (%d KB, %d ms)", twin, (size + 1023) / 1024, fos_port_ms() - t0);
+    fos_port_log(msg);
+    return 0;
+}
+
 /* ---------------------------------------------------------------- deleting a roll */
 
 /* A folder of ours: the roll's prints (ML/DARKROOM/Rnnn: Fnn.BMP, Fnn.ZOM, SHEET.BMP),
@@ -784,6 +940,18 @@ int fos_lab_delete(int roll, int whole, struct fos_lab_frame *frames)
     }
     int failed = 0, dirs = 0;
     for (int i = 0; i < f.n; i++) failed += sweep(f.paths[i], roll, &dirs);
+    /* the copies of its prints beside their RAWs (Prints for Wi-Fi), ours only, whichever was asked:
+     * they are prints. The camera's own JPEG of a RAW+JPEG shot stays, as its RAW does with prints only */
+    {
+        int n = fos_lab_frames(roll, frames, FOS_MAX_FRAMES);
+        for (int i = 0; i < n; i++)
+        {
+            char twin[160];
+            if (frames[i].missing || !fos_lab_twin_ours(frames[i].cr2)) continue;
+            fos_lab_twin_path(twin, sizeof(twin), frames[i].cr2);
+            failed += remove_logged(twin);
+        }
+    }
     if (whole)
     {
         /* its frames, only those its logs list, by the names the darkroom

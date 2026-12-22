@@ -19,6 +19,45 @@ static int is_print(const uint8_t *h)
         && !memcmp(h + FOS_BMP_META, "FOP2", 4);
 }
 
+/* ---------------------------------------------------------------- whole files */
+
+/* The darkroom's files are written under their own names from the first
+ * byte: a power cut while developing (the battery running out, #266) leaves
+ * one empty or short. These tell a whole one by its size and its first (for
+ * a JPEG, also its last) bytes, so such a frame is developed again. */
+
+int fos_print_whole(const char *path)
+{
+    if (fos_port_size(path) != FOS_BMP_SIZE) return 0;
+    void *f = fos_port_open(path, 0);
+    if (!f) return 0;
+    uint8_t *h = fos_bmp_head;
+    int ok = fos_port_read(f, h, FOS_BMP_PIXELS) == FOS_BMP_PIXELS && is_print(h) && u32le(h + 2) == FOS_BMP_SIZE;
+    fos_port_close(f);
+    return ok;
+}
+
+int fos_zoom_whole(const char *path)
+{
+    struct fos_zoom z;
+    if (!fos_zoom_open(path, &z)) return 0;
+    fos_zoom_close(&z);
+    return 1;
+}
+
+int fos_jpeg_whole(const char *path)
+{
+    int size = fos_port_size(path);
+    if (size < 4) return 0;
+    void *f = fos_port_open(path, 0);
+    if (!f) return 0;
+    uint8_t a[2], b[2];
+    int ok = fos_port_read(f, a, 2) == 2 && a[0] == 0xFF && a[1] == 0xD8
+          && fos_port_seek(f, size - 2) >= 0 && fos_port_read(f, b, 2) == 2 && b[0] == 0xFF && b[1] == 0xD9;
+    fos_port_close(f);
+    return ok;
+}
+
 int fos_print_thumb(const char *path, uint8_t *thumb)
 {
     void *f = fos_port_open(path, 0);
@@ -79,7 +118,8 @@ int fos_zoom_open(const char *path, struct fos_zoom *z)
         z->w = u16le(h + 4);
         z->h = u16le(h + 6);
     }
-    if (z->w < 16 || z->h < 16) fos_zoom_close(z);
+    /* and all its rows: one cut short (#266) is no zoom file */
+    if (z->w < 16 || z->h < 16 || fos_port_size(path) != FOS_ZOOM_HEAD + z->w * z->h) fos_zoom_close(z);
     return z->f != 0;
 }
 

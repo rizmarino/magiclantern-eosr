@@ -354,8 +354,38 @@ static int clip_rect(const struct fos_canvas *cv, int *x, int *y, int *w, int *h
 
 #define PX(cv, x, y) ((cv)->px[(y) * (cv)->pitch + (x)])
 
+#ifdef FOS_TEXT_TRACE
+/* the simulator's check that a language's texts fit (sim/fitcheck.py): told of every line drawn, with
+ * the room it was drawn into, and of a line that had to be cut its whole width and what it had */
+void (*fos_text_trace)(const struct fos_font *f, int x, int y, int w, const uint8_t *px, const int *room, const char *s,
+                       int full, int maxw);
+static int trace_full, trace_max;
+#define TRACE(f, x, y, s, track, px, x0, y0, x1, y1) do { \
+        if (fos_text_trace) \
+        { \
+            const int room_[4] = { x0, y0, x1, y1 }; \
+            fos_text_trace(f, x, y, fos_text_w(f, s, track), px, room_, s, trace_full, trace_max); \
+        } \
+        trace_full = trace_max = 0; \
+    } while (0)
+#define TRACE_CUT(full, maxw) (trace_full = (full), trace_max = (maxw))
+/* and of every filled panel (no font, no text): what was drawn under one is not on show any more */
+#define TRACE_PANEL(cv, x, y, w, h) do { \
+        if (fos_text_trace) \
+        { \
+            const int room_[4] = { (cv)->cx0, (cv)->cy0, (cv)->cx1, (cv)->cy1 }; \
+            fos_text_trace(0, x, y, w, (cv)->px, room_, 0, h, 0); \
+        } \
+    } while (0)
+#else
+#define TRACE(f, x, y, s, track, px, x0, y0, x1, y1) ((void) 0)
+#define TRACE_CUT(full, maxw) ((void) 0)
+#define TRACE_PANEL(cv, x, y, w, h) ((void) 0)
+#endif
+
 void fos_fill_ix(struct fos_canvas *cv, int x, int y, int w, int h, uint8_t ix)
 {
+    TRACE_PANEL(cv, x, y, w, h);
     if (!clip_rect(cv, &x, &y, &w, &h)) return;
     uint32_t word = ix * 0x01010101u;
     for (int j = 0; j < h; j++)
@@ -469,6 +499,7 @@ static int rrect_cov(int i, int j, int w, int h, int r)
 
 void fos_rrect(struct fos_canvas *cv, int x, int y, int w, int h, int r, fcol c, int alpha)
 {
+    if (alpha > 0) TRACE_PANEL(cv, x, y, w, h);
     if (w <= 0 || h <= 0) return;
     r = fos_clamp(r, 0, (w < h ? w : h) / 2);
     int ramp = FC_RAMP(c), lv = LV12(FC_LEVEL(c));
@@ -749,10 +780,23 @@ void fos_tri(struct fos_canvas *cv, int cx, int cy, int size, int dir, fcol c, i
 #define FONT_DEF(n) struct fos_font fos_font_##n;
 FOS_FONTS(FONT_DEF)
 #define FONT_SLOT(n) &fos_font_##n,
-struct fos_font fos_font_xs_fine, fos_font_sm_fine, fos_font_mdb_fine;
+struct fos_font fos_font_xs_fine, fos_font_sm_fine, fos_font_md_fine, fos_font_mdb_fine;
 static struct fos_font *const font_slots[] = { FOS_FONTS(FONT_SLOT) };
 #define NFONTS ((int) (sizeof(font_slots) / sizeof(font_slots[0])))
 static int fonts_ready;
+
+/* The chosen language's letters, a set for each text font (fos_lang.c fills them, checked). A font
+ * points at its set from the day it is loaded and the set's contents change under it, so the copies
+ * made of a font (the _fine ones, the big UI's) follow without being told. */
+static struct fos_ext ext_slots[FOS_TEXT_FONTS];
+static const struct fos_ext ext_none;
+
+void fos_font_ext(int i, const struct fos_ext *e)
+{
+    if (i < 0 || i >= FOS_TEXT_FONTS) return;
+    if (e) ext_slots[i] = *e;
+    else memset(&ext_slots[i], 0, sizeof(ext_slots[i]));
+}
 
 static uint32_t get32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t) p[3] << 24; }
 
@@ -770,6 +814,7 @@ static int fonts_refuse(void)
     /* and the three copies the big UI draws through, which are filled in on the success path only */
     memset(&fos_font_xs_fine, 0, sizeof(fos_font_xs_fine));
     memset(&fos_font_sm_fine, 0, sizeof(fos_font_sm_fine));
+    memset(&fos_font_md_fine, 0, sizeof(fos_font_md_fine));
     memset(&fos_font_mdb_fine, 0, sizeof(fos_font_mdb_fine));
     return 0;
 }
@@ -798,6 +843,7 @@ int fos_fonts_load(const uint8_t *b, int size)
         f->nkern = (int) nkern;
         f->ascent = asc;
         f->descent = desc;
+        f->ext = i < FOS_TEXT_FONTS ? &ext_slots[i] : &ext_none;
         /* every glyph the lut names must exist */
         for (int c = 0; c < 256; c++)
             if (f->lut[c] != 0xFF && f->lut[c] >= nglyphs) return fonts_refuse();
@@ -827,6 +873,7 @@ int fos_fonts_load(const uint8_t *b, int size)
     }
     fos_font_xs_fine = fos_font_xs;
     fos_font_sm_fine = fos_font_sm;
+    fos_font_md_fine = fos_font_md;
     fos_font_mdb_fine = fos_font_mdb;
 #ifdef FOS_BIGUI
     /* one step up for every small font (FOS_BIGUI in fos_gfx.h) */
@@ -845,11 +892,195 @@ int fos_fonts_ready()
     return fonts_ready;
 }
 
-static const struct fos_glyph *glyph_of(const struct fos_font *f, int ch)
+/* One character of a text, as the fonts know it: below 256 a place in a font's lut (ASCII, and our
+ * own bytes T_DOT ...); from CH_UNI on, a Unicode code point + CH_UNI: a language's letter. */
+#define CH_UNI 0x10000
+
+/* The character at *sp, and *sp moved past it; 0 at the end. A text is ASCII, our own bytes
+ * 0x80..0xBF where a character starts (UTF-8 has none of those there), and UTF-8 of two or three
+ * bytes, which is every language a camera has. What is neither - a sequence cut short by a buffer,
+ * a byte that starts nothing - is passed over with the bytes that belonged to it, and draws nothing. */
+static int next_ch(const char **sp)
 {
-    if (!f->lut) return 0;              /* not loaded */
-    int i = f->lut[ch & 0xFF];
-    return i == 0xFF ? 0 : &f->glyphs[i];
+    const uint8_t *s = (const uint8_t *) *sp;
+    for (;;)
+    {
+        int c = *s;
+        if (c < 0xC0)
+        {
+            *sp = (const char *) (c ? s + 1 : s);
+            return c;
+        }
+        if (c < 0xE0)
+        {
+            if ((s[1] & 0xC0) == 0x80 && c >= 0xC2)
+            {
+                *sp = (const char *) (s + 2);
+                return CH_UNI + ((c & 0x1F) << 6 | (s[1] & 0x3F));
+            }
+        }
+        else if (c < 0xF0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80)
+        {
+            int cp = (c & 0x0F) << 12 | (s[1] & 0x3F) << 6 | (s[2] & 0x3F);
+            if (cp >= 0x800)
+            {
+                *sp = (const char *) (s + 3);
+                return CH_UNI + cp;
+            }
+        }
+        s++;
+        while ((*s & 0xC0) == 0x80) s++;
+    }
+}
+
+/* A language read right to left (Arabic): its texts come in the order they are read, each letter
+ * already in the form it takes where it stands (the language's file is made so), and a line is turned
+ * into the order it is seen as it is drawn. That has to wait until then: the numbers and names that
+ * snprintf puts into a text take their places in the order read. */
+static int text_rtl;
+
+void fos_text_rtl(int on)
+{
+    text_rtl = on;
+}
+
+/* does s have a letter that is read right to left: U+0600..06FF or U+FE70..FEFC, by their first bytes */
+static int has_rtl(const char *s)
+{
+    for (const uint8_t *p = (const uint8_t *) s; *p; p++)
+        if ((*p >= 0xD8 && *p <= 0xDB) || (*p == 0xEF && p[1] >= 0xB9 && p[1] <= 0xBB)) return 1;
+    return 0;
+}
+
+#define RTL_CHARS 200
+#define RTL_BYTES 400
+enum { K_N, K_L, K_R, K_EN };
+
+/* s in the order it is seen, left to right, in out (RTL_BYTES of it); what does not fit is left off.
+ * Unicode's rules in small: letters read right to left go in turn from the right; a number, and a
+ * stretch of Latin (or any other) letters with what stands between them, keep their own order; a
+ * number after such a stretch stays with it ("ISO 400"); a bracket is turned to face the other way.
+ * Kept out of line: its tables are on the stack only while a line of Arabic is drawn. */
+static __attribute__((noinline)) void rtl_visual(const char *s, char *out)
+{
+    uint16_t at[RTL_CHARS + 1];
+    uint8_t kind[RTL_CHARS], asc[RTL_CHARS];
+    int n = 0;
+    const char *q = s;
+    while (n < RTL_CHARS)
+    {
+        const char *q0 = q;
+        int ch = next_ch(&q);
+        if (!ch || q - s >= RTL_BYTES) { q = q0; break; }
+        at[n] = (uint16_t) (q0 - s);
+        asc[n] = ch < 128 ? (uint8_t) ch : 0;
+        if (ch < 256)
+            kind[n] = ch >= '0' && ch <= '9' ? K_EN : (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ? K_L : K_N;
+        else
+        {
+            int cp = ch - CH_UNI;
+            kind[n] = (cp >= 0x600 && cp <= 0x6FF) || (cp >= 0xFE70 && cp <= 0xFEFC) ? K_R
+                    : cp == 0xAB || cp == 0xBB || (cp >= 0x2000 && cp <= 0x206F) ? K_N : K_L;
+        }
+        n++;
+    }
+    at[n] = (uint16_t) (q - s);
+    /* what joins the figures of one number, and the percent sign after it */
+    for (int i = 1; i < n; i++)
+    {
+        if (kind[i] != K_N || kind[i - 1] != K_EN) continue;
+        int c = asc[i];
+        if (c == '%') kind[i] = K_EN;
+        else if ((c == '.' || c == '/' || c == ':' || c == ',' || c == '-' || c == '+') && i + 1 < n && kind[i + 1] == K_EN)
+            kind[i] = K_EN;
+    }
+    /* a number after letters read left to right is read with them */
+    for (int i = 0, strong = K_R; i < n; i++)
+    {
+        if (kind[i] == K_EN && strong == K_L) kind[i] = K_L;
+        else if (kind[i] == K_L || kind[i] == K_R) strong = kind[i];
+    }
+    /* and so is what stands between two such stretches; the rest goes with the line */
+    for (int i = 0; i < n; )
+    {
+        if (kind[i] != K_N) { i++; continue; }
+        int j = i;
+        while (j < n && kind[j] == K_N) j++;
+        if (i && j < n && kind[i - 1] == K_L && kind[j] == K_L)
+            for (int k = i; k < j; k++) kind[k] = K_L;
+        i = j;
+    }
+    /* from the end: a stretch or a number whole, anything else sign by sign */
+    char *o = out;
+    for (int i = n; i > 0; )
+    {
+        int j = i - 1, k = kind[j];
+        if (k == K_L || k == K_EN)
+            while (j > 0 && kind[j - 1] == k) j--;
+        int len = at[i] - at[j];
+        memcpy(o, s + at[j], (size_t) len);
+        if (k != K_L && k != K_EN && len == 1)
+        {
+            static const char from[] = "()[]<>", to[] = ")(][><";
+            for (int m = 0; from[m]; m++)
+                if (*o == from[m]) { *o = to[m]; break; }
+        }
+        else if (k == K_N && len == 2 && (uint8_t) o[0] == 0xC2 && ((uint8_t) o[1] == 0xAB || (uint8_t) o[1] == 0xBB))
+            o[1] ^= 0xAB ^ 0xBB;
+        o += len;
+        i = j;
+    }
+    *o = 0;
+}
+
+/* a glyph ready to draw, from a font's own or from a language's */
+struct tglyph
+{
+    const uint8_t *p, *end;         /* its runs, and where its font's bits stop */
+    int w, h, ox, oy, adv;
+    int kc;                         /* the lut code it kerns as, 0: not at all */
+    int attach;                     /* nothing comes between it and the glyph before (FOS_XG_ATTACH) */
+};
+
+static int glyph_get(const struct fos_font *f, int ch, struct tglyph *g)
+{
+    if (ch < 256)
+    {
+        if (!f->lut) return 0;          /* not loaded */
+        int i = f->lut[ch];
+        if (i == 0xFF) return 0;
+        const struct fos_glyph *gl = &f->glyphs[i];
+        g->p = f->bits + gl->off;
+        g->end = (const uint8_t *) f->glyphs;
+        g->w = gl->w; g->h = gl->h; g->ox = gl->ox; g->oy = gl->oy; g->adv = gl->adv;
+        g->kc = ch;
+        g->attach = 0;
+        return 1;
+    }
+    /* a language's letter: in this font's set, or else in the full one, at that one's size */
+    int cp = ch - CH_UNI;
+    const struct fos_ext *e = f->ext;
+    for (int pass = 0; pass < 2; pass++, e = &ext_slots[FOS_FONT_FULL])
+    {
+        if (!e || !e->n || (pass && e == f->ext)) continue;
+        int lo = 0, hi = e->n - 1;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) / 2, k = e->codes[mid];
+            if (k == cp)
+            {
+                const struct fos_xglyph *x = &e->glyphs[mid];
+                g->p = e->bits + x->off;
+                g->end = e->bits + e->nbits;
+                g->w = x->w; g->h = x->h; g->ox = x->ox; g->oy = x->oy; g->adv = x->adv;
+                g->kc = x->kern_as;
+                g->attach = x->flags & FOS_XG_ATTACH;
+                return 1;
+            }
+            if (k < cp) lo = mid + 1; else hi = mid - 1;
+        }
+    }
+    return 0;
 }
 
 static int kern_of(const struct fos_font *f, int a, int b)
@@ -866,7 +1097,11 @@ static int kern_of(const struct fos_font *f, int a, int b)
     return 0;
 }
 
-static void draw_glyph(struct fos_canvas *cv, const struct fos_font *f, const struct fos_glyph *g,
+/* what goes between two glyphs: the pair's kerning where both have a place in the lut, and the
+ * tracking. prev is the kc of the glyph before, -1 before the first */
+#define GAP(f, prev, g) ((prev) < 0 || (g).attach ? 0 : ((prev) && (g).kc ? kern_of(f, prev, (g).kc) : 0) + track)
+
+static void draw_glyph(struct fos_canvas *cv, const struct tglyph *g,
                        int x, int y, int ramp, int lv, int solid, int alpha)
 {
     int gx = x + g->ox, gy = y + g->oy;
@@ -874,7 +1109,7 @@ static void draw_glyph(struct fos_canvas *cv, const struct fos_font *f, const st
     if (!w || !h) return;
     if (gx >= cv->cx1 || gy >= cv->cy1 || gx + w <= cv->cx0 || gy + h <= cv->cy0) return;
 
-    const uint8_t *p = f->bits + g->off, *end = (const uint8_t *) f->glyphs;
+    const uint8_t *p = g->p, *end = g->end;
     int col = 0, row = 0;
     int inside = gx >= cv->cx0 && gx + w <= cv->cx1 && gy >= cv->cy0 && gy + h <= cv->cy1;
     int memo_dst = -1, memo_a = -1, memo_out = 0;
@@ -932,64 +1167,128 @@ static void draw_glyph(struct fos_canvas *cv, const struct fos_font *f, const st
 
 int fos_text_w(const struct fos_font *f, const char *s, int track)
 {
-    int pen = 0, prev = 0;
-    for (; *s; s++)
+    int pen = 0, prev = -1, ch;
+    struct tglyph g;
+    if (track && text_rtl && has_rtl(s)) track = 0;     /* letters that join are never spaced out (text_seen) */
+    while ((ch = next_ch(&s)) != 0)
     {
-        int ch = (uint8_t) *s;
-        const struct fos_glyph *g = glyph_of(f, ch);
-        if (!g) continue;
-        if (prev) pen += kern_of(f, prev, ch) + track;
-        pen += g->adv;
-        prev = ch;
+        if (!glyph_get(f, ch, &g)) continue;
+        pen += GAP(f, prev, g) + g.adv;
+        prev = g.kc;
     }
     return (pen + 8) >> 4;
+}
+
+static int text_run(struct fos_canvas *cv, const struct fos_font *f, int x, int y, const char *s, fcol c, int alpha, int track);
+
+/* a line with letters read right to left: turned into the order seen, then drawn. Out of line, so
+ * that the turned line's room is on the stack only for such a line */
+static __attribute__((noinline)) int text_seen(struct fos_canvas *cv, const struct fos_font *f, int x, int y, const char *s,
+                                               fcol c, int alpha, int track)
+{
+    char seen[RTL_BYTES];
+    rtl_visual(s, seen);
+    /* no tracking: a script whose letters join reads wrong spaced out, the letters that do not
+     * join the next most of all */
+    (void) track;
+    return text_run(cv, f, x, y, seen, c, alpha, 0);
 }
 
 int fos_text(struct fos_canvas *cv, const struct fos_font *f, int x, int y, const char *s, fcol c, int alpha, int track)
 {
     if (alpha <= 0) return fos_text_w(f, s, track);
+    TRACE(f, x, y, s, track, cv->px, cv->cx0, cv->cy0, cv->cx1, cv->cy1);
+    if (text_rtl && has_rtl(s)) return text_seen(cv, f, x, y, s, c, alpha, track);
+    return text_run(cv, f, x, y, s, c, alpha, track);
+}
+
+static int text_run(struct fos_canvas *cv, const struct fos_font *f, int x, int y, const char *s, fcol c, int alpha, int track)
+{
     int ramp = FC_RAMP(c), lv = LV12(FC_LEVEL(c));
     int solid = fos_ix(c);
-    int pen = x * 16, prev = 0;
-    for (; *s; s++)
+    int pen = x * 16, prev = -1, ch;
+    struct tglyph g;
+    while ((ch = next_ch(&s)) != 0)
     {
-        int ch = (uint8_t) *s;
-        const struct fos_glyph *g = glyph_of(f, ch);
-        if (!g) continue;
-        if (prev) pen += kern_of(f, prev, ch) + track;
-        draw_glyph(cv, f, g, (pen + 8) >> 4, y, ramp, lv, solid, alpha);
-        pen += g->adv;
-        prev = ch;
+        if (!glyph_get(f, ch, &g)) continue;
+        pen += GAP(f, prev, g);
+        draw_glyph(cv, &g, (pen + 8) >> 4, y, ramp, lv, solid, alpha);
+        pen += g.adv;
+        prev = g.kc;
     }
     return ((pen + 8) >> 4) - x;
 }
 
-int fos_text_fit(struct fos_canvas *cv, const struct fos_font *f, int x, int y, const char *s, fcol c, int alpha, int track, int maxw)
+#define FIT_BYTES 320                   /* a line of a script that takes three bytes a letter fits */
+
+/* s cut to maxw. Out of line: its room is on the stack only for a line that has to be cut */
+static __attribute__((noinline)) int text_cut(struct fos_canvas *cv, const struct fos_font *f, int x, int y, const char *s,
+                                              fcol c, int alpha, int track, int maxw)
 {
-    if (fos_text_w(f, s, track) <= maxw) return fos_text(cv, f, x, y, s, c, alpha, track);
-    /* cut at a word if one ends in the last third, then the ellipsis */
-    char b[160];
-    int n = 0;
-    while (s[n] && n < (int) sizeof(b) - 2) n++;
-    int ell = fos_text_w(f, T_ELLIPSIS, track);
-    while (n > 0)
+    /* cut at a word if one ends in the last third, then the ellipsis. Cut between characters: a
+     * letter of two or three bytes is kept whole or not at all */
+    char b[FIT_BYTES];
+    uint16_t ends[FIT_BYTES];           /* where each character ends, in bytes from s */
+    int nch = 0, n = 0;
+    for (const char *q = s; nch < FIT_BYTES; nch++)
     {
+        if (!next_ch(&q) || q - s > (int) sizeof(b) - 2) break;
+        ends[nch] = (uint16_t) (q - s);
+    }
+    int ell = fos_text_w(f, T_ELLIPSIS, track);
+    for (; nch > 0; nch--)
+    {
+        n = ends[nch - 1];
         memcpy(b, s, (size_t) n);
         b[n] = 0;
         if (fos_text_w(f, b, track) + ell <= maxw) break;
-        n--;
+        n = 0;
     }
     int cut = n;
     while (cut > n * 2 / 3 && s[cut] != ' ') cut--;
     if (s[cut] == ' ') n = cut;
-    while (n > 0 && (s[n - 1] == ' ' || (uint8_t) s[n - 1] == 0x80)) n--;    /* no space or middle dot before it */
+    /* no space or middle dot before it. The dot is our own byte 0x80, where a character starts:
+     * the same byte ends many a letter (the Cyrillic er, for one) */
+    for (;;)
+    {
+        if (n > 0 && s[n - 1] == ' ') { n--; continue; }
+        int starts = n == 1;
+        for (int i = 0; i < nch && !starts; i++) starts = ends[i] == n - 1;
+        if (n > 0 && (uint8_t) s[n - 1] == 0x80 && starts) { n--; continue; }
+        break;
+    }
     memcpy(b, s, (size_t) n);
     memcpy(b + n, T_ELLIPSIS, 2);
+    TRACE_CUT(fos_text_w(f, s, track), maxw);
     return fos_text(cv, f, x, y, b, c, alpha, track);
+}
+
+/* f, or in the big UI the normal UI's size of it when s does not fit maxw in f: a long word of a
+ * translation steps down one size before it is cut */
+const struct fos_font *fos_fit_font(const struct fos_font *f, const char *s, int track, int maxw)
+{
+#ifdef FOS_BIGUI
+    if (fos_text_w(f, s, track) <= maxw) return f;
+    if (f == &fos_font_xs) return &fos_font_xs_fine;
+    if (f == &fos_font_sm) return &fos_font_sm_fine;
+    if (f == &fos_font_md) return &fos_font_md_fine;
+    if (f == &fos_font_mdb) return &fos_font_mdb_fine;
+#else
+    (void) s; (void) track; (void) maxw;
+#endif
+    return f;
+}
+
+int fos_text_fit(struct fos_canvas *cv, const struct fos_font *f, int x, int y, const char *s, fcol c, int alpha, int track, int maxw)
+{
+    f = fos_fit_font(f, s, track, maxw);
+    if (fos_text_w(f, s, track) <= maxw) return fos_text(cv, f, x, y, s, c, alpha, track);
+    return text_cut(cv, f, x, y, s, c, alpha, track, maxw);
 }
 
 int fos_text_cfit(struct fos_canvas *cv, const struct fos_font *f, int cx, int y, const char *s, fcol c, int alpha, int track, int maxw)
 {
+    f = fos_fit_font(f, s, track, maxw);
     int w = fos_text_w(f, s, track);
     if (w > maxw) w = maxw;
     return fos_text_fit(cv, f, cx - w / 2, y, s, c, alpha, track, maxw);
@@ -1009,18 +1308,38 @@ int fos_text_r(struct fos_canvas *cv, const struct fos_font *f, int rx, int y, c
     return w;
 }
 
+static int map_run(uint8_t *px, int pitch, int w, int h, const struct fos_font *f, int x, int y,
+                   const char *s, const uint8_t map[16], int track);
+
+static __attribute__((noinline)) int map_seen(uint8_t *px, int pitch, int w, int h, const struct fos_font *f, int x, int y,
+                                              const char *s, const uint8_t map[16], int track)
+{
+    char seen[RTL_BYTES];
+    rtl_visual(s, seen);
+    (void) track;                       /* as text_seen */
+    return map_run(px, pitch, w, h, f, x, y, seen, map, 0);
+}
+
 int fos_text_map(uint8_t *px, int pitch, int w, int h, const struct fos_font *f, int x, int y,
                  const char *s, const uint8_t map[16], int track)
 {
-    int pen = x * 16, prev = 0;
-    for (; *s; s++)
+    TRACE(f, x, y, s, track, px, 0, 0, w, h);
+    if (text_rtl && has_rtl(s)) return map_seen(px, pitch, w, h, f, x, y, s, map, track);
+    return map_run(px, pitch, w, h, f, x, y, s, map, track);
+}
+
+static int map_run(uint8_t *px, int pitch, int w, int h, const struct fos_font *f, int x, int y,
+                   const char *s, const uint8_t map[16], int track)
+{
+    int pen = x * 16, prev = -1, ch;
+    struct tglyph tg;
+    while ((ch = next_ch(&s)) != 0)
     {
-        int ch = (uint8_t) *s;
-        const struct fos_glyph *g = glyph_of(f, ch);
-        if (!g) continue;
-        if (prev) pen += kern_of(f, prev, ch) + track;
+        if (!glyph_get(f, ch, &tg)) continue;
+        const struct tglyph *g = &tg;
+        pen += GAP(f, prev, tg);
         int gx = ((pen + 8) >> 4) + g->ox, gy = y + g->oy;
-        const uint8_t *p = f->bits + g->off, *end = (const uint8_t *) f->glyphs;
+        const uint8_t *p = g->p, *end = g->end;
         int col = 0, row = gy < h && gy + g->h > 0 ? 0 : g->h;    /* none of it in px: skip it (the HUD draws in bands) */
         while (row < g->h)
         {
@@ -1040,7 +1359,7 @@ int fos_text_map(uint8_t *px, int pitch, int w, int h, const struct fos_font *f,
             }
         }
         pen += g->adv;
-        prev = ch;
+        prev = g->kc;
     }
     return ((pen + 8) >> 4) - x;
 }

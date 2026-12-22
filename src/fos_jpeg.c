@@ -291,6 +291,7 @@ struct fos_jpeg
     struct jw w;
     int width, height, y;       /* y: rows written so far */
     int dc[3];
+    char path[160];             /* to remove it, if it isn't whole */
 };
 
 struct fos_jpeg *fos_jpeg_begin(const char *path, int width, int height, int quality, const struct fos_jpeg_meta *meta)
@@ -301,6 +302,7 @@ struct fos_jpeg *fos_jpeg_begin(const char *path, int width, int height, int qua
     struct jw *w = &j->w;
     j->width = width;
     j->height = height;
+    snprintf(j->path, sizeof(j->path), "%s", path);
     w->ok = 1;
     int scale = quality < 50 ? 5000 / quality : 200 - quality * 2;
     for (int t = 0; t < 2; t++)
@@ -412,15 +414,22 @@ void fos_jpeg_rows(struct fos_jpeg *j, const uint8_t *rgb, int stride, int rows)
     j->y += rows;
 }
 
+/* A file not whole (stopped part way, or the card didn't take all of it)
+ * gets no end marker and goes: one that ended with FF D9 all the same, its
+ * rows only begun, looked whole to the darkroom and to photo apps (#270) */
 int fos_jpeg_end(struct fos_jpeg *j)
 {
     if (!j) return 0;
     struct jw *w = &j->w;
-    if (w->nbits) put_bits(w, 0x7F, 8 - w->nbits);     /* pad with ones */
-    put16(w, 0xFFD9);
-    flush(w);
+    if (j->y >= j->height)
+    {
+        if (w->nbits) put_bits(w, 0x7F, 8 - w->nbits);     /* pad with ones */
+        put16(w, 0xFFD9);
+        flush(w);
+    }
     fos_port_close(w->f);
     int ok = w->ok && j->y >= j->height;
+    if (!ok) fos_port_remove(j->path);
     fos_port_free(j);
     return ok;
 }
