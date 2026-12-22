@@ -76,7 +76,11 @@ const uint32_t prop_write_allow[] =
     // LV magnify (v4.77, Taller 4K auto switch): Canon's LVGMT handles RequestChangeProperty 0x80050015 itself
     // ("ReqChg PROP_LV_DISPSIZE ST:%d Pre:0x%x Next:0x%x", DbgMgr logs at every LV start, Next 0x1); 4 bytes,
     // values 1 / 5 / 0xA as set_lv_zoom() sends. First runtime use on the R: Debug > Auto magnify test.
-    PROP_LV_DISPSIZE
+    PROP_LV_DISPSIZE,
+    // rear screen / EVF brightness (M-Film eosr.39, darkroom INFO = dim): Canon's own Brightness menu writes these
+    // two with 4 bytes, LCD 1..7 and EVF 1..5 (property.h); M-Film writes 1 and then the level it read back.
+    PROP_LCD_BRIGHTNESS_R,
+    PROP_EVF_BRIGHTNESS_R
 };
 
 // anything not listed above will allow reads but not writes

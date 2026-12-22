@@ -446,6 +446,16 @@
 #define PROP_LCD_BRIGHTNESS_MODE 0x204000D // 0=auto, 1=manual (5D)
 #define PROP_LCD_BRIGHTNESS_AUTO_LEVEL 0x204000C // dark, normal, bright? (5D)
 
+#ifdef CONFIG_R
+/* EOS R 1.8.0 screen brightness (M-Film eosr.39). 0x02040000 above is another setting on the R: camera PROPLOG
+ * (v5.57) delivered it as 0, len 4. Canon's Brightness menu (DlgMnBrightness, FUN_e07502e6, PRESS_SET) writes
+ * these two with _prop_request_change(id, &int, 4): FUN_e052a51a (LCD, "GUI_SetLCDBrightness_manual") and
+ * FUN_e052a56c (EVF, id + 0x36). DispDCtrl clamps the LCD to 1..7 (FUN_e0103bbe), the EVF to 1..5 (FUN_e0104f4e).
+ * PROPLOG base values: 0x80000087 len 4 = 4, 0x800000BD len 4 = 4. */
+#define PROP_LCD_BRIGHTNESS_R 0x80000087  // rear screen, 1 .. 7
+#define PROP_EVF_BRIGHTNESS_R 0x800000BD  // EVF, 1 .. 5
+#endif
+
 /** Gui properties? 0xffc509b0 @ 0xDA */
 
 #define PROP_STROBO_FIRING 0x80040013 // 0 = enable, 1 = disable?

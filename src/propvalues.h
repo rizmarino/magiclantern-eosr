@@ -97,6 +97,9 @@ extern int lv_disp_mode;
 extern int mirror_down;
 extern int hdmi_code;
 extern int backlight_level;
+#ifdef CONFIG_R
+extern volatile uint32_t lcd_brightness_r, evf_brightness_r;   /* PROP_LCD/EVF_BRIGHTNESS_R */
+#endif
 extern int video_mode_crop;
 extern int video_mode_fps;
 extern int video_mode_resolution; // 0 if full hd, 1 if 720p, 2 if 480p
