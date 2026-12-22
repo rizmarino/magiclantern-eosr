@@ -388,6 +388,9 @@ static int rbf_draw_string_c(font *rbf_font, int x, int y, const char *str, int 
               i++;
               continue;
           }
+          /* riz v5.129: the layer's rows are longer than BMP_W_PLUS (pitch 960), so a glyph past the right edge came
+           * out one pixel row lower at the LEFT edge, over the start of the text. Skip what doesn't fit. */
+          if (x + l + rbf_char_width(rbf_font, *str) > BMP_W_PLUS) { str++; i++; continue; }
           l+=rbf_draw_char(rbf_font, x+l, y, *str++, (i==c)?fontspec1:fontspec2);
           ++i;
      }
@@ -443,7 +446,7 @@ static int rbf_draw_clipped_string(font *rbf_font, int x, int y, const char *str
         // Draw chars from string up to max pixel length
         indent = 1;
         int condensed = 0;
-        while (*str && l+rbf_char_width(rbf_font, *str)<=maxlen)
+        while (*str && l+rbf_char_width(rbf_font, *str)<=maxlen && x+l+rbf_char_width(rbf_font, *str) <= BMP_W_PLUS)
         {
             l += rbf_draw_char(rbf_font, x+l, y, *str, fontspec | (condensed ? FONT_CONDENSED : 0) );
             int l0 = l;
@@ -480,7 +483,7 @@ static int rbf_draw_clipped_string(font *rbf_font, int x, int y, const char *str
     else
     {
         // Draw chars from string up to max pixel length
-        while (*str && l+rbf_char_width(rbf_font, *str)<=maxlen)
+        while (*str && l+rbf_char_width(rbf_font, *str)<=maxlen && x+l+rbf_char_width(rbf_font, *str) <= BMP_W_PLUS)
         {
             l+=rbf_draw_char(rbf_font, x+l, y, *str++, fontspec);
             i++;
