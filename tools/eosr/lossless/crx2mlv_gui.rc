@@ -1,0 +1,27 @@
+#include <windows.h>
+
+1 ICON "crx2mlv.ico"
+1 RT_MANIFEST "crx2mlv.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "FileDescription", "EOS R lossless MLV converter"
+      VALUE "FileVersion", "1.0"
+      VALUE "ProductName", "crx2mlv"
+      VALUE "OriginalFilename", "crx2mlv-gui.exe"
+      VALUE "LegalCopyright", "GPL; CRX decoding by LibRaw (LGPL-2.1 / CDDL)"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

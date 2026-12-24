@@ -6,7 +6,8 @@ ML records raw sensor data as MLV files instead of Canon's H.264. Two ways:
   about 1920-2560 px wide.
 - **Lossless** (Compression: Lossless): each frame goes through **Canon's own CR3 lossless encoder (CRX)**, the same
   one the camera uses for CR3 stills. Files are ~25-45 % of uncompressed, which makes 4K raw possible. Standard MLV
-  tools can't decode CRX frames yet: convert them on the PC first (below).
+  tools can't decode CRX frames yet: convert them on the PC first (below). Opened unconverted, MLV App shows
+  full-frame pink/green static.
 
 ## Quick start
 1. Canon: movie mode, **Movie rec size 4K 23.98p** (or FHD), Movie digital IS off.
@@ -14,7 +15,8 @@ ML records raw sensor data as MLV files instead of Canon's H.264. Two ways:
    Resolution **Full frame**, Bit depth **10-bit**, Compression **Lossless** (Lossless source is **Direct** by default).
 3. Close the ML menu, press **REC**. Press REC again to stop. Clips go to the card root as `M<day>-<hhmm>.MLV`
    (with `.M00`, `.M01` parts for long clips).
-4. On the PC: `python3 tools/eosr/lossless/crx2mlv.py M27-1522.MLV`, then open the `_RAW.MLV` in MLV App.
+4. On the PC: convert the clip ([below](#pc-side-converting-lossless-clips): on Windows drag it onto the converter
+   window), then open the `_RAW.MLV` in MLV App.
 
 ## The Movie tab
 The Movie tab has three raw entries, and only one of them can be ON at a time:
@@ -100,7 +102,7 @@ fine horizontal detail.
    clip with a taller set, it comes back by itself at the next power-on.
 4. Press **REC** to start and again to stop (`M<day>-<hhmm>.MLV`; the frame rate is in the file). With Canon MP4 +
    raw, letting Canon stop also stops ML. Between clips ML waits ~3 s for the camera to settle.
-5. Convert on the PC as for any lossless clip (crx2mlv.py keeps the capture-info block that carries the 3x5
+5. Convert on the PC as for any lossless clip (the converter keeps the capture-info block that carries the 3x5
    subsampling; whether your MLV tool applies the vertical 5/3 stretch from it is untested).
 
 ![Movie > HFR raw (R) submenu (PC render of ML's menu code)](img/menu-hfr-sub.png)
@@ -231,16 +233,31 @@ Lossless needs depend on the scene: 2.6-3.9 bits per pixel measured at 10-bit (2
 noisy scene needs more. The Data rate menu line shows the last clip's figures.
 
 ## PC side: converting lossless clips
-`tools/eosr/lossless/crx2mlv.py` turns a lossless MLV into a normal uncompressed MLV (same bit depth, audio and
-metadata copied), which MLV App, mlv_dump and other MLV tools open.
+Every lossless clip (RAW video, HFR raw, 4K tall/wide) has to be converted into a normal uncompressed MLV (same bit
+depth, audio and metadata copied) before MLV App, mlv_dump and other MLV tools can open it. Uncompressed clips open
+as they are. Two converters give byte-identical output:
+
+**Windows: `crx2mlv-gui.exe`** (one file, no install, Windows 10/11 x64; build: [building.md](building.md)).
+1. Start it and drag clips onto the list, or drag the whole card (or use *Add card / folder*). Each clip shows its
+   size, bit depth and frame count; clips that aren't lossless are listed as skipped.
+2. Pick the **Output folder** (remembered; a PC drive, not the card). Select clips to convert only those, otherwise
+   *Convert all* takes every lossless clip in the list. *.M00, .M01* parts are joined automatically.
+3. **Convert**. The status line shows the clip, frame and time left; *Verify 5 frames* re-reads part of each output
+   and checks it. Cancel deletes the unfinished file. Open the `_RAW.MLV` files in MLV App.
+
+`crx2mlv.exe` is the same converter on the command line (`crx2mlv.exe CLIP.MLV [OUT.MLV] [--check N]`, or several
+clips with `--out DIR`).
+
+**Linux / macOS: `tools/eosr/lossless/crx2mlv.py`**
 
     python3 crx2mlv.py M27-1522.MLV                 # -> M27-1522_RAW.MLV next to it
     python3 crx2mlv.py CLIP.MLV OUT.MLV --check 3   # also re-reads 3 frames and verifies them
 
 - Needs Python 3 with numpy, and `crxdec` next to the script: a small decoder built on LibRaw's CRX code
-  (`make LIBRAW=/path/to/LibRaw` in that folder, see [building.md](building.md)). Linux tested; any OS that builds
-  LibRaw should work.
-- Uses all CPU cores; about 0.3-0.6 s per 4K frame on a 4-core PC. Output is ~3x the size of the lossless clip.
+  (`make LIBRAW=/path/to/LibRaw` in that folder, see [building.md](building.md)). Linux tested.
+- Speed: the Windows converter did 4K at ~30 frames/s and 2304x1290 HFR at ~20 frames/s on a 6-core Ryzen 5 5600X
+  (reading from the card); the Python one is slower (~0.3-0.6 s per 4K frame per core).
+- Output is 2-6x the size of the lossless clip (the better the scene compressed, the bigger the factor): leave room.
 - Verified: camera CRX frames -> converted MLV -> mlv_dump DNG -> LibRaw are bit-identical to the camera's own decode.
 - `crx_verify_rawc.py` checks Direct+verify clips (the uncompressed test frames must match the compressed ones).
 

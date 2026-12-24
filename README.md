@@ -87,7 +87,9 @@ fonts; the Classic screen in the banner is a redraw for comparison. On the camer
 ## Get started
 
 1. [install.md](docs/eos-r/install.md): card preparation, install, uninstall.
-2. [raw-video.md](docs/eos-r/raw-video.md): the main feature, plus the PC converter for lossless clips.
+2. [raw-video.md](docs/eos-r/raw-video.md): the main feature, plus the PC converter for lossless clips. Lossless,
+   HFR and 4K tall/wide clips must be converted before MLV App can open them (Windows: drag them onto
+   `crx2mlv-gui.exe`).
 3. [known-limitations.md](docs/eos-r/known-limitations.md).
 
 Building from source and the PC tools: [building.md](docs/eos-r/building.md). Credits:

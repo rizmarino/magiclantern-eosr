@@ -31,7 +31,9 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 - With RAW video (R) or 4K tall/wide (R) ON, REC always records raw (with HFR raw (R), Canon records too unless Canon
   recording is Raw only); ML can't see Canon's own recording otherwise. Only one of the three can be ON.
 - Doom: one game per power-on; disable the module when not playing.
-- Lossless clips need the PC converter (`tools/eosr/lossless/crx2mlv.py`) before MLV App / mlv_dump can read them.
+- Lossless clips (also HFR raw and 4K tall/wide) need the PC converter (Windows `crx2mlv-gui.exe`, or
+  `tools/eosr/lossless/crx2mlv.py`) before MLV App / mlv_dump can read them: unconverted, MLV App shows static.
+  See [raw-video.md](raw-video.md#pc-side-converting-lossless-clips).
 
 ## Known issues (rare, not fixed)
 - Photo -> movie switch crashed once in ~26 tries (Global Draw, vectorscope and RAW zebras on): Canon assert
