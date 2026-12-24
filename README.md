@@ -89,7 +89,8 @@ fonts; the Classic screen in the banner is a redraw for comparison. On the camer
 1. [install.md](docs/eos-r/install.md): card preparation, install, uninstall.
 2. [raw-video.md](docs/eos-r/raw-video.md): the main feature, plus the PC converter for lossless clips. Lossless,
    HFR and 4K tall/wide clips must be converted before MLV App can open them (Windows: drag them onto
-   `crx2mlv-gui.exe`, download from the [crx2mlv release](https://github.com/rizmarino/magiclantern-eosr/releases/tag/crx2mlv-win-v1.0)).
+   `crx2mlv-gui.exe`, download from the [crx2mlv release](https://github.com/rizmarino/magiclantern-eosr/releases/tag/crx2mlv-win-v1.0)),
+   or opened directly in [MLV App with CRX support](https://github.com/rizmarino/MLV-App/releases/tag/eosr-crx-build1).
 3. [known-limitations.md](docs/eos-r/known-limitations.md).
 
 Building from source and the PC tools: [building.md](docs/eos-r/building.md). Credits:

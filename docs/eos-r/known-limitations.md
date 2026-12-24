@@ -34,6 +34,7 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 - Lossless clips (also HFR raw and 4K tall/wide) need the PC converter (Windows `crx2mlv-gui.exe` from the
   [crx2mlv release](https://github.com/rizmarino/magiclantern-eosr/releases/tag/crx2mlv-win-v1.0), or
   `tools/eosr/lossless/crx2mlv.py`) before MLV App / mlv_dump can read them: unconverted, MLV App shows static.
+  Exception: [MLV App with CRX support](https://github.com/rizmarino/MLV-App/releases/tag/eosr-crx-build1) (Windows) opens them directly, with slower playback.
   See [raw-video.md](raw-video.md#pc-side-converting-lossless-clips).
 
 ## Known issues (rare, not fixed)

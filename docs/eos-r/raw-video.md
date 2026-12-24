@@ -235,7 +235,15 @@ noisy scene needs more. The Data rate menu line shows the last clip's figures.
 ## PC side: converting lossless clips
 Every lossless clip (RAW video, HFR raw, 4K tall/wide) has to be converted into a normal uncompressed MLV (same bit
 depth, audio and metadata copied) before MLV App, mlv_dump and other MLV tools can open it. Uncompressed clips open
-as they are. Two converters give byte-identical output:
+as they are.
+
+**Or skip converting: MLV App with CRX support** (Windows). [This MLV App build](https://github.com/rizmarino/MLV-App/releases/tag/eosr-crx-build1) opens lossless clips
+directly, straight from the card. Playback is slower than for converted clips (every frame goes through the CRX
+decoder: measured ~16 frames/s at 2304x1106 and ~7 at 3840x2160 on a 4-core laptop CPU), so for real-time playback
+convert first. Source: the `eosr-crx` branch of
+[rizmarino/MLV-App](https://github.com/rizmarino/MLV-App/tree/eosr-crx).
+
+Converting: two converters give byte-identical output.
 
 **Windows: `crx2mlv-gui.exe`** (Windows 10/11 x64, no install). Download `crx2mlv-windows-x64.zip` from the
 [crx2mlv release](https://github.com/rizmarino/magiclantern-eosr/releases/tag/crx2mlv-win-v1.0), unzip it anywhere (e.g. a folder in Documents) and start `crx2mlv-gui.exe`. The exe isn't
