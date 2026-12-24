@@ -44,7 +44,7 @@ if you know what they do. Doom's audio bring-up tests: `-DDOOM_TESTS` in the mod
 - `lossless/crx2mlv_core.cpp` + `crx2mlv_cli.cpp` / `crx2mlv_gui.cpp`: the same converter in C++ (LibRaw linked in,
   multithreaded, no Python), output byte-identical to crx2mlv.py. Windows build, cross-compiled from Linux with Zig
   (tested 0.17.1), static, no DLLs: `sh build_windows.sh /path/to/LibRaw /path/to/zig [outdir]` ->
-  `crx2mlv.exe` (command line) and `crx2mlv-gui.exe`. Native Linux command-line build:
+  `crx2mlv.exe` (command line) and `crx2mlv-gui.exe` (prebuilt: [crx2mlv release](https://github.com/rizmarino/magiclantern-eosr/releases/tag/crx2mlv-win-v1.0)). Native Linux command-line build:
   `g++ -O2 -std=c++17 -DLIBRAW_LIBRARY_BUILD -DLIBRAW_NOTHREADS -DUSE_ZLIB -I$LIBRAW -o crx2mlv crx2mlv_cli.cpp
   crx2mlv_core.cpp $LIBRAW/lib/libraw.a -lz -lm -pthread`. `make_icon.py` redraws the icon.
 - `doom-musrender/`: renders Doom's music from your WAD to WAV for the camera ([doom.md](doom.md)). `make`, then

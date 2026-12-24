@@ -237,7 +237,10 @@ Every lossless clip (RAW video, HFR raw, 4K tall/wide) has to be converted into 
 depth, audio and metadata copied) before MLV App, mlv_dump and other MLV tools can open it. Uncompressed clips open
 as they are. Two converters give byte-identical output:
 
-**Windows: `crx2mlv-gui.exe`** (one file, no install, Windows 10/11 x64; build: [building.md](building.md)).
+**Windows: `crx2mlv-gui.exe`** (Windows 10/11 x64, no install). Download `crx2mlv-windows-x64.zip` from the
+[crx2mlv release](https://github.com/rizmarino/magiclantern-eosr/releases/tag/crx2mlv-win-v1.0), unzip it anywhere (e.g. a folder in Documents) and start `crx2mlv-gui.exe`. The exe isn't
+code-signed: the first start may show "Windows protected your PC"; click *More info* > *Run anyway*. Building it
+yourself: [building.md](building.md).
 1. Start it and drag clips onto the list, or drag the whole card (or use *Add card / folder*). Each clip shows its
    size, bit depth and frame count; clips that aren't lossless are listed as skipped.
 2. Pick the **Output folder** (remembered; a PC drive, not the card). Select clips to convert only those, otherwise
