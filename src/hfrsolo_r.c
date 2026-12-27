@@ -13,6 +13,7 @@
 #include "dryos.h"
 #include "property.h"
 #include "propvalues.h"
+#include "notify_box.h"
 #include "hfrsolo_r.h"
 
 #ifndef MEM
@@ -92,9 +93,34 @@ static void hs_say(const char *tag, const struct hs_s *s)
 }
 static void hs_now(const char *tag) { struct hs_s s; hs_take(&s); hs_say(tag, &s); }
 
+/* v5.138: Canon can put the mode change off instead of running it (FUN_e04b005a "McSave": pending bit 0 set, state
+ * stays 6). Camera v5.137 / v5.130: all posts of a failed way back ended like that with GMTMovie 0 and conditions 0x91,
+ * which leaves three reasons [decomp]: AfProc = GmtAfState (MEM(0x7B18) +0x1C) not 0 / 7, Instruct = 0x78DC +0x3C,
+ * DelayReason = 0x78DC +0x94. Read-only. */
+#define HS_AFOBJ    0x7B18
+#define HS_INSTR    0x7918
+#define HS_DELAY    0x7970
+static int hs_af(void) { uint32_t o = MEM(HS_AFOBJ); return hs_ram(o) ? (int)MEM(o + 0x1C) : -1; }
+static int hs_hold(void)                /* 0 = Canon would run the change now; bit0 AF, bit1 Instruct, bit2 DelayReason */
+{
+    int a = hs_af();
+    return (a > 0 && a != 7 ? 1 : 0) | (MEM(HS_INSTR) ? 2 : 0) | (MEM(HS_DELAY) ? 4 : 0);
+}
+static void hs_hold_say(const char *tag)
+{
+    if (hs_log) hs_log("t=%d solo hold %s: %d (AF state %d, instruct %x, delay %x) | af_mode %x servo movie %d lv_af %x\n", get_ms_clock(), tag, hs_hold(),
+                       hs_af(), (int)MEM(HS_INSTR), (int)MEM(HS_DELAY), af_mode, continuous_af_movie, lv_af_system);
+}
+static void hs_warn(void)
+{
+    if (hs_cur(8) == 6) NotifyBox(4000, "HFR: camera has NOT switched back yet.\nDon't change settings. Still here after\n30 s: power off and on.");
+}
+
 static void hs_wtask(void *unused)
 {
     struct hs_s last, s;
+    int hold = -1, posts = 0;
+    uint32_t t_post = 0, t_warn = 0;
     hs_take(&last);
     if (hs_ring && hs_ring_n < HS_RING) hs_ring[hs_ring_n++] = last;
     while (hs_w_on)
@@ -106,8 +132,19 @@ static void hs_wtask(void *unused)
         if (hs_w_post)
         {
             if (ch) hs_say("watch", &s);
+            if (hs_hold() != hold) { hold = hs_hold(); hs_hold_say("watch"); }
+            if (hfrsolo_in8()) NotifyBox(4000, "HFR: camera is back in standby.");
             if (hfrsolo_in8()) { if (hs_log) hs_log("t=%d solo: back in standby by itself %d ms after the failed way back\n", (int)s.t, (int)(s.t - hs_t_fail)); break; }
-            if ((int)(s.t - hs_t_fail) > 180000) { hs_say("still not back after 180 s", &s); break; }
+            if (!t_warn || (int)(s.t - t_warn) > 2000) { t_warn = s.t; hs_warn(); }
+            /* v5.138: ask again once Canon's hold is over (same post as the way back; standby values must still be there) */
+            if (!hold && s.mode == 9 && s.st8 == 6 && !s.stc && s.cond == 0x91 && (s.pend & 0xD) == 1 && s.rate == hs_s8 && s.scan == hs_s9
+                && posts < 10 && (!t_post || (int)(s.t - t_post) > 2000))
+            {
+                t_post = s.t; posts++;
+                if (hs_log) hs_log("t=%d solo: no hold, mode change posted again (%d)\n", (int)s.t, posts);
+                hs_post(hs_gmt());
+            }
+            if ((int)(s.t - hs_t_fail) > 600000) { hs_say("still not back after 600 s", &s); break; }
         }
         else if (ch && !hs_w_quiet)
         {
@@ -193,8 +230,16 @@ int hfrsolo_leave(int *ms_out)
         hs_log("t=%d solo: saved standby rate %d scan %d, HFR req %d\n", (int)t0, (int)hs_s8, (int)hs_s9, (int)hs_req);
     }
     hs_now("stop");
+    hs_hold_say("stop");
     if (hs_ram(g))
     {
+        uint32_t tw = get_ms_clock();       /* v5.138: let AF / Canon's hold finish first, up to 3 s */
+        while (hs_hold() && (int)(get_ms_clock() - tw) < 3000)
+        {
+            if ((int)(get_ms_clock() - tw) > 1500) hs_warn();
+            msleep(20);
+        }
+        if ((int)(get_ms_clock() - tw) >= 20) { if (hs_log) hs_log("t=%d solo: waited %d ms for the hold\n", get_ms_clock(), (int)(get_ms_clock() - tw)); hs_hold_say("after wait"); }
         for (int a = 1; a <= 3 && r; a++)
         {
             MEM(g + G_RATE) = hs_s8;                    /* unconditional (v5.103 only when still = req) */
@@ -208,19 +253,20 @@ int hfrsolo_leave(int *ms_out)
             {
                 msleep(10);
                 hs_take(&s);
+                if (i >= 150 && i % 25 == 0) hs_warn();
                 if (!hs_same(&s, &last)) { last = s; if (lines++ < 40) hs_say("back", &s); }
             }
             if (hfrsolo_in8()) r = 0;
-            else hs_now("not back");
+            else { hs_now("not back"); hs_hold_say("not back"); }
         }
     }
     if (r)
     {
         int x = 0; prop_request_change(PROP_MOVIE_HFR, &x, 4);
-        msleep(2500);
+        for (int i = 0; i < 5; i++) { hs_warn(); msleep(500); }
         hs_now("fallback: Canon HFR off");
         x = 1; prop_request_change(PROP_MOVIE_HFR, &x, 4);
-        for (int i = 0; i < 400 && !hfrsolo_in8(); i++) msleep(10);
+        for (int i = 0; i < 400 && !hfrsolo_in8(); i++) { if (i % 50 == 0) hs_warn(); msleep(10); }
         r = hfrsolo_in8() ? 1 : -1;
         hs_now(r > 0 ? "fallback: back" : "fallback: NOT back");
     }
