@@ -31,6 +31,7 @@
 #include "romremap_r.h"
 #include "hfrtall_r.h"
 #include "property.h"
+#include "lens.h"
 #include "bmp.h"
 #include "zebra.h"
 #include "consts.h"
@@ -648,6 +649,8 @@ static void ht_fc_run(const char *what)
     uint32_t ms = now - t0, c1 = MEM(st + 0x70); if (!ms) ms = 1;
     ht_log("t=%d screen counter %s: mode %d slot %d, %d ms, %d polls (longest gap %d ms), %s\n", (int)t0, what, (int)mode, (int)HT_SLOT(),
            (int)ms, polls, (int)gap, R_LV_ON_EVF() ? "EVF" : "LCD");
+    ht_log("  exposure rows %d of VD %d (0xEF48 / 0xEF38), AE frame cap %d us, PROP_SHUTTER raw %d\n", (int)MEM(0xEF48), (int)MEM(0xEF38),
+           (int)MEM(0x022ED734), lens_info.raw_shutter);
     ht_log("  live view path %d, toggle %d, code e00921f6 = %x\n", (int)MEM(0xD108), (int)MEM(0xD11C), (int)*(volatile uint16_t *)0xE00921F6);
     ht_log("  new pictures %d = %d.%d /s (gap %d..%d ms); raw2yuv frames %d = %d.%d /s; jobs ended %d, with a screen buffer %d\n",
            flips, (int)(flips * 1000 / ms), (int)(flips * 10000 / ms % 10), flips > 1 ? (int)fmin : 0, (int)fmax,
@@ -708,6 +711,54 @@ static int ht_cpu1_probe(uint32_t want)
            (int)v1, (int)v7, (int)want);
     return !r && !r7 && v1 == want && v7 == want;
 }
+
+#ifdef RT_RESEARCH
+/* v5.140 HFR shutter (notes/hfr/shutter-decomp*.c): Canon's dial stops at 1/125 and its AE caps the exposure at the stock
+ * 8341 us frame (table 0x022ED70C, slot 10), but the sensor side only needs exposure rows <= VD - 2 (FUN_e06caffc clamps).
+ * FUN_e06c2786 hands AE's rows to the sensor state (0xEF48) for live view frames. ldr.w r0,[r4,#0x48]! + ldrh r0,[r0,#0xe]
+ * -> adds r4,#0x48 + movw r0,#rows; the call after it stays Canon's. 1:1 rows sets only, never written in mode 9. */
+CONFIG_INT("r.rawrec.hfrsh", hfrtall_shutter, 0);
+#define HT_SH_PC 0xE06C278Au
+static const uint16_t ht_sh_old[3] = { 0xF854, 0x0F48, 0x89C0 };
+static const uint8_t ht_sh_den[] = { 0, 25, 30, 50, 60 };
+static int ht_sh_on, ht_sh_fail;        /* rows in the code now, 0 = Canon's; -> refused until the next power-on */
+static int ht_sh_rows(int sel)
+{
+    if (sel < 13 || hfrtall_shutter < 1 || hfrtall_shutter >= (int)sizeof(ht_sh_den)) return 0;
+    int d = ht_sh_den[hfrtall_shutter] * 18, n = (1000000 + d / 2) / d;    /* 18 us per row */
+    return MIN(n, ht_vd[sel - 3] - 2);
+}
+int hfrtall_shutter_x10(int sel) { int n = ht_sh_rows(sel); return n ? 10000000 / (n * 18) : 0; }
+static void ht_sh_sync(int rows)
+{
+    if (rows == ht_sh_on || ht_sh_fail || HT_SMODE() == 9) return;
+    uint16_t *c = (uint16_t *)romremap_ram(HT_SH_PC);
+    volatile uint16_t *v = (volatile uint16_t *)HT_SH_PC;
+    uint16_t n[3] = { ht_sh_old[0], ht_sh_old[1], ht_sh_old[2] }, w[3] = { ht_sh_old[0], ht_sh_old[1], ht_sh_old[2] };
+    for (int k = 0; k < 2; k++)
+    {
+        int q = k ? rows : ht_sh_on; uint16_t *o = k ? n : w;
+        if (!q) continue;
+        o[0] = 0x3448;
+        o[1] = 0xF240 | ((q >> 11) & 1) << 10 | ((q >> 12) & 0xF);
+        o[2] = ((q >> 8) & 7) << 12 | (q & 0xFF);
+    }
+    if (!c || c[0] != w[0] || c[1] != w[1] || c[2] != w[2] || v[0] != w[0] || v[1] != w[1] || v[2] != w[2])
+    {
+        ht_sh_fail = 1;
+        ht_log("t=%d HFR shutter: code not as expected (%x %x %x), left alone\n", get_ms_clock(), v[0], v[1], v[2]);
+        return;
+    }
+    uint32_t old = cli();               /* runs every live view frame: no half-written instruction on this core */
+    c[0] = n[0]; c[1] = n[1]; c[2] = n[2];
+    romremap_flush(c, 6);
+    _sync_caches();
+    sei(old);
+    ht_code_sync();
+    ht_sh_on = rows;
+    ht_log("t=%d HFR shutter: %d rows (0 = Canon's dial), code %x %x %x, mode %d\n", get_ms_clock(), rows, v[0], v[1], v[2], (int)HT_SMODE());
+}
+#endif
 
 static void ht_restore(const char *why);
 /* standby (mode 8): check every old value, then write; 1 = applied */
@@ -774,6 +825,9 @@ static void ht_restore(const char *why)
     int col = ht_applied - 3;
     for (unsigned i = 0; i < HT_NW; i++) ht_wr(i, ht_w[i].old);
     if (ht_rows[col] != 786 && ht_rec && ht_rec7) ht_recs(786);
+#ifdef RT_RESEARCH
+    ht_sh_sync(0);
+#endif
     ht_code_restore();
     ht_view_restore();
     ht_tab_sync(0);
@@ -1125,6 +1179,9 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
             if (ht_view_wanted(want) && (!ht_view_on || ht_view_cen != hfrtall_cen)) ht_view_apply(ht_rows[want - 3], HT_11(want - 3));
             else if (!ht_view_wanted(want) && ht_view_on) ht_view_restore();
             ht_tab_sync(ht_tab_want(want));    /* v5.56: follows the menu, survives an LV restart */
+#ifdef RT_RESEARCH
+            ht_sh_sync(ht_sh_rows(want));      /* v5.140 */
+#endif
         }
         int au = hfrtall_auto && ht_auto_phase < 3;
         if (hfrtall_auto && idle) ht_auto_step(stby);

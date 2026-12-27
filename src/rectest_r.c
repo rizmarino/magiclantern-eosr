@@ -309,7 +309,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.139"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.140"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -5003,6 +5003,14 @@ static MENU_UPDATE_FUNC(rr_h33_update)
     else if (rr_h33_res < 0) MENU_SET_WARNING(MENU_WARN_ADVICE, "Last REC: Canon's words not as expected, recorded Canon's 3x5.");
     else if (rr_hfr33) MENU_SET_WARNING(MENU_WARN_INFO, "Applied at each HFR REC press, Canon's words back after the clip.");
 }
+#ifdef RT_RESEARCH
+static MENU_UPDATE_FUNC(rr_hfrsh_update)
+{
+    int x = hfrtall_shutter_x10(rr_hfr33);
+    if (hfrtall_shutter && rr_hfr33 < 13) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Needs HFR rows = 1:1 (1290 .. 3826).");
+    else if (x) MENU_SET_WARNING(MENU_WARN_INFO, "Records at 1/%d.%d. Canon's shutter display does not change.", x / 10, x % 10);
+}
+#endif
 static MENU_UPDATE_FUNC(rr_mp4_update)   /* v5.106: Raw only has no Canon MP4 to keep or delete */
 {
     if (rr_hfr_solo) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Canon recording = Raw only: Canon records no MP4.");
@@ -5356,6 +5364,17 @@ static struct menu_entry rr_menu[] = {
                 .help    = "3x3: 2304x786. 1080p: 2304x1106 89 fps. Full: 2304x1290 78 fps.",
                 .help2   = "1080p/full: NTSC. Pick before the 1st HFR REC after power-on.",
             },
+#ifdef RT_RESEARCH
+            {
+                .name    = "HFR shutter",
+                .priv    = &hfrtall_shutter,
+                .max     = 4,
+                .choices = CHOICES("Canon dial", "1/25", "1/30", "1/50", "1/60"),
+                .update  = rr_hfrsh_update,
+                .help    = "Slower than Canon's 1/125. 1:1 rows only, limited by the frame.",
+                .help2   = "Standby can't go below ~1/60: the clip may be brighter.",
+            },
+#endif
             {
                 .name    = "Bit depth",
                 .priv    = &rr_dhfmt.ui,        /* v5.118: 12 / 10-bit (tested in HFR); rt_fmt_sel set by the select */
