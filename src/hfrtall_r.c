@@ -61,6 +61,7 @@ static const struct ht_w ht_w[] = {
     /* sensor full list k2 (HFR, ROM 0xE1C61AA0) */
     { 0xE1C61AF4, 4, 0x19201244, { 0x19201242, 0x19201242, K, 0x19201242 } },   /* w21 0x64 row pattern 3x3 */
     { 0xE1C61AF8, 4, 0x19503500, { 0x19502301, 0x19502301, K, 0x19502301 } },   /* w22 0x65 */
+    { 0xE1C61AFC, 4, 0x19C1CD24, { K, K, K, K } },            /* w23 0x67 (1:1 rows sets only, ht_new11) */
     { 0xE1C61B00, 4, 0x1A0000D1, { 0x1A00011A, 0x1A0000D4, K, 0x1A000206 } },   /* w24 0x68 window start */
     { 0xE1C61B04, 4, 0x1A400847, { K, 0x1A400842, K, K } },   /* w25 0x69 window end */
     { 0xE1C61B5C, 4, 0x25C00189, { 0x25C00229, 0x25C00285, K, 0x25C0019D } },   /* w47 0x97 = ROD - 3 */
@@ -128,10 +129,19 @@ static const struct ht_w ht_w[] = {
  * 8 = sensor + MEM1 records 3/7 + readout record at 826 (engine heights stay 786).
  * Both keep the 3x3 rows, window and VD words of set 6. 9 = control: 3x3 + window + slower frame, no height change
  * (that combination was never run: v5.42 3x3 was at VD 463, the timing test 3x5 at VD 623). */
-#define HT_NSEL 7
-static const uint16_t ht_rows[HT_NSEL] = { 1106, 1290, 786, 826, 786, 826, 786 };   /* 7: records stay 786 */   /* MEM1 rows Canon switches to */
-static const uint16_t ht_vd[HT_NSEL]   = { 623, 715, 623, 623, 623, 623, 623 };
-static const uint8_t ht_col[HT_NSEL]   = { 0, 1, 2, 3, 3, 3, 3 };
+/* v5.132 research, settings 13..16: 1:1 rows (4K's 0x64/0x65/0x67, camera-proven v5.131 test B) with 3 binned columns, taller in
+ * steps to the full sensor height: 1290 / 2214 / 2694 / 3826 rows (46 OB + image), window centred on 1164 (unit = 2
+ * sensor rows). Values are computed from h (ht_new11), same words as sets 3 / 4. 3826 runs at VD 2317 = 23.977 fps. */
+#define HT_11(k) ((k) >= 10)
+#define HT_NSEL 14
+static const uint16_t ht_rows[HT_NSEL] = { 1106, 1290, 786, 826, 786, 826, 786, 786, 786, 786, 1290, 2214, 2694, 3826 };   /* 7: records stay 786 */   /* MEM1 rows Canon switches to */
+static const uint16_t ht_vd[HT_NSEL]   = { 623, 715, 623, 623, 623, 623, 623, 463, 463, 463, 715, 1177, 1417, 2317 };
+static const uint8_t ht_col[HT_NSEL]   = { 0, 1, 2, 3, 3, 3, 3 };          /* 13..16: ht_new11 */
+#ifdef RT_RESEARCH
+#define HT_SEL(s) (((s) >= 3 && (s) <= 9) || ((s) >= 13 && (s) <= 16))
+#else
+#define HT_SEL(s) ((s) >= 3 && (s) <= 9)
+#endif
 static int ht_sensor_side(uint32_t rom) { return rom == 0xE1C61B5C || rom == 0xE1C61AA8 || rom == 0xE1C761A0 || rom == 0xE1C763A8; }
 static int ht_engine(uint32_t rom) { return rom >= 0xE1C67000 && rom < 0xE1C6B000; }
 static int ht_digic_side(uint32_t rom) { return ht_engine(rom) || rom == 0xE1C759F2; }
@@ -179,8 +189,50 @@ static void ht_log(const char *fmt, ...)
 }
 
 #define HT_KEEP 0xFFFFFFFFu
+static uint32_t ht_swap(uint32_t v) { return v << 16 | v >> 16; }
+static uint32_t ht_new11(int i, int k)
+{
+    uint32_t h = ht_rows[k], vd = ht_vd[k], rod = (h + 6) / 2, us = vd * 18, o = ht_w[i].old, r = ht_w[i].rom;
+    uint32_t ws = 1164 - (h - 46) / 4, we = ws + (h - 46) / 2;
+    if (r >= 0xE1C62B00 && r <= 0xE1C6306C)     /* per-gain lists, halfword-swapped */
+    {
+        switch (ht_swap(o) >> 22)
+        {
+            case 0x50: return ht_swap(0x50u << 22 | (vd - 1));
+            case 0x80: return ht_swap(0x80u << 22 | 0x10000 | (vd - 4));
+            case 0x68: return ht_swap(0x68u << 22 | ws);
+            case 0x69: return ht_swap(0x69u << 22 | we);
+        }
+        return o;
+    }
+    switch (r)
+    {
+        case 0xE1C61AF4: return 0x19320921;
+        case 0xE1C61AF8: return 0x19401101;
+        case 0xE1C61AFC: return 0x19C1CD25;
+        case 0xE1C61B00: return 0x68u << 22 | ws;
+        case 0xE1C61B04: return 0x69u << 22 | we;
+        case 0xE1C61B5C: return 0x97u << 22 | (rod - 3);
+        case 0xE1C61AA8: return 0x2cu << 22 | rod;
+        case 0xE1C61ACC: return 0x50u << 22 | (vd - 1);
+        case 0xE1C61B30: return 0x7fu << 22 | 0x10000 | (vd - 4);
+        case 0xE1C61B34: return 0x80u << 22 | 0x10000 | (vd - 4);
+        case 0xE1C67EF4: case 0xE1C67F04: case 0xE1C67F0C: return (h + 1) << 16 | (o & 0xFFFF);
+        case 0xE1C687FC: return h / 2;
+        case 0xE1C6A080: case 0xE1C6A0A8: case 0xE1C6A61C: case 0xE1C6ADF0: case 0xE1C6ADF8: return (h - 1) << 16 | (o & 0xFFFF);
+        case 0xE1C759F2: return h;
+        case 0xE1C75D90: return vd;
+        case 0xE1C761A0: return rod;
+        case 0xE1C763A8: return rod + 11;
+        case 0xE1C767B8: return 0;
+        case 0xE1C76C78: return us - 500;
+        case 0xE1C77088: return us - 100;
+    }
+    return o;
+}
 static uint32_t ht_new(int i, int k)    /* k = sel - 3 */
 {
+    if (HT_11(k)) return ht_new11(i, k);
     uint32_t r = ht_w[i].rom;
     if ((k == 4 && r == 0xE1C759F2) || (k == 5 && ht_engine(r)) || (k == 6 && (ht_digic_side(r) || ht_sensor_side(r))))
         return ht_w[i].old;
@@ -206,7 +258,7 @@ static void ht_wr(int i, uint32_t v)
 int hfrtall_applied(void) { return ht_applied; }
 int hfrtall_rows(void) { return ht_applied ? ht_rows[ht_applied - 3] : 786; }
 int hfrtall_vd(void) { return ht_applied ? ht_vd[ht_applied - 3] : 463; }
-int hfrtall_33(void) { return ht_applied == 3 || ht_applied == 4 || ht_applied >= 6; }
+int hfrtall_33(void) { return ht_applied >= 13 ? 11 : ht_applied == 3 || ht_applied == 4 || ht_applied >= 6; }
 const char *hfrtall_state(void) { return ht_state; }
 
 
@@ -233,7 +285,7 @@ static uint32_t ht_c_val(unsigned i, uint32_t h)
     switch (i)
     {
         case 0: return 2 * h;
-        case 1: { uint32_t g = (h + 15) / 16 + 4; return (g + 3) & ~3u; }
+        case 1: { uint32_t g = (h + 15) / 16 + 4; g = (g + 3) & ~3u; return MIN(g, 144); }   /* v5.132: 144 = Canon's longest (4K), also run at 2694 rows */
         case 2: return h - 26;
         case 3: return 0x0a;
         default: return h;
@@ -427,18 +479,46 @@ static int ht_tab_item(uint32_t p, uint32_t size)      /* p = table pointer: ite
     return MEM(p - 8) >> 16 == 0x0105 && MEM(p - 4) == size + 8;
 }
 /* one pointer group: n pointers at obj + hfr become those at obj + fhd; 0 = fine */
-static int ht_tab_grp(uint32_t obj, uint32_t fhd, uint32_t hfr, int n, uint32_t fsz, uint32_t hsz, uint32_t *sv, int write)
+static int ht_tab_grp(uint32_t obj, uint32_t fhd, uint32_t hfr, int n, uint32_t fsz, uint32_t hsz, uint32_t *sv, int write, uint32_t own)
 {
     int bad = 0;
     for (int k = 0; k < n; k++)
     {
         uint32_t f = MEM(obj + fhd + 4 * k), h = MEM(obj + hfr + 4 * k);
-        if (!ht_tab_item(f, fsz) || !(h == f ? ht_tab_item(sv[k], hsz) : ht_tab_item(h, hsz))) { bad++; continue; }
+        if (!ht_tab_item(f, fsz) || !(h == f || (own && h == own) ? ht_tab_item(sv[k], hsz) : ht_tab_item(h, hsz))) { bad++; continue; }
         if (!write) continue;
+        if (own) f = own;
         if (h != f) sv[k] = h;          /* h == f: redirected before (object kept), Canon's pointer is still in sv */
         MEM(obj + hfr + 4 * k) = f;
     }
     return bad;
+}
+/* v5.132 research: sets above 1290 rows need longer tables than any Canon ships. ML's own: V offset 2 x s16 per row, all 0x4000
+ * (= no offset, what Canon's ISO group 0 holds); V grid = Canon's first FHD aperture table, its last 4-value node held up
+ * to 144 values. Both only shape the developed picture (screen / MP4): MEM1, i.e. the raw, is tapped before Hivshd. */
+#define HT_OWN_VO  (3840 * 4)           /* bytes: V offset for up to 3840 rows */
+#define HT_OWN_VG  (144 * 2)
+static uint32_t ht_own;                 /* uncached address of the V offset table, 0 = not allocated; grid right behind */
+static int ht_own_make(uint32_t ir)
+{
+    if (!ht_own)
+    {
+        void *b = fio_malloc(HT_OWN_VO + HT_OWN_VG + 64);
+        if (!b) return 0;
+        ht_own = (((uint32_t)b + 63) & ~63u) | 0x40000000u;
+    }
+    for (int i = 0; i < HT_OWN_VO; i += 4) MEM(ht_own + i) = 0x40004000;
+    volatile uint16_t *f = (volatile uint16_t *)MEM(ir + 0x148), *o = (volatile uint16_t *)(ht_own + HT_OWN_VO);
+    for (int i = 0; i < 144; i++) o[i] = f[i < 88 ? i : 84 + (i & 3)];
+    return MEM(ht_own) == 0x40004000 && o[143] == f[87];
+}
+/* where the HFR REC pointers go: ML's tables (on == 3) or Canon's FHD ones */
+static uint32_t ht_tab_v(uint32_t g, int k, int on)  { return on == 3 ? ht_own : MEM(g + 0x260 + 4 * k); }
+static uint32_t ht_tab_g(uint32_t ir, int k, int on) { return on == 3 ? ht_own + HT_OWN_VO : MEM(ir + 0x148 + 4 * k); }
+static int ht_tab_want(int sel)         /* sel = applied setting */
+{
+    uint32_t h = ht_rows[sel - 3];
+    return h == 786 ? 0 : h > 1290 ? 3 : hfrtall_tab;
 }
 static void ht_tab_restore(void)
 {
@@ -447,10 +527,10 @@ static void ht_tab_restore(void)
     int n = 0;
     if (ht_tab_obj(g))
         for (int k = 0; k < HT_T_NV; k++)
-            if (MEM(g + 0x270 + 4 * k) == MEM(g + 0x260 + 4 * k) && ht_tab_item(ht_tab_sv[k], 786 * 4)) { MEM(g + 0x270 + 4 * k) = ht_tab_sv[k]; n++; }
+            if (MEM(g + 0x270 + 4 * k) == ht_tab_v(g, k, ht_tab_on) && ht_tab_item(ht_tab_sv[k], 786 * 4)) { MEM(g + 0x270 + 4 * k) = ht_tab_sv[k]; n++; }
     if (ht_tab_obj(ir))
         for (int k = 0; k < HT_T_NI; k++)
-            if (MEM(ir + 0x1B0 + 4 * k) == MEM(ir + 0x148 + 4 * k) && ht_tab_item(ht_tab_sv[HT_T_NV + k], 112)) { MEM(ir + 0x1B0 + 4 * k) = ht_tab_sv[HT_T_NV + k]; n++; }
+            if (MEM(ir + 0x1B0 + 4 * k) == ht_tab_g(ir, k, ht_tab_on) && ht_tab_item(ht_tab_sv[HT_T_NV + k], 112)) { MEM(ir + 0x1B0 + 4 * k) = ht_tab_sv[HT_T_NV + k]; n++; }
     ht_tab_on = 0;
     ht_log("t=%d HFR tall tables: Canon's %d HFR pointers restored\n", get_ms_clock(), n);
 }
@@ -458,8 +538,8 @@ static void ht_tab_restore(void)
 static void ht_tab_sync(int want)
 {
     uint32_t g = MEM(HT_GD), ir = MEM(HT_IR);
-    if (ht_tab_on && !(ht_tab_obj(g) && MEM(g + 0x270) == MEM(g + 0x260) &&
-                       (ht_tab_on < 2 || (ht_tab_obj(ir) && MEM(ir + 0x1B0) == MEM(ir + 0x148)))))
+    if (ht_tab_on && !(ht_tab_obj(g) && MEM(g + 0x270) == ht_tab_v(g, 0, ht_tab_on) &&
+                       (ht_tab_on < 2 || (ht_tab_obj(ir) && MEM(ir + 0x1B0) == ht_tab_g(ir, 0, ht_tab_on)))))
     {
         ht_log("t=%d HFR tall tables: Canon rebuilt its objects (%x / %x): redirecting again\n", get_ms_clock(), (int)g, (int)ir);
         ht_tab_on = 0;                  /* a fresh object holds Canon's pointers; a kept one is handled per pointer */
@@ -468,19 +548,21 @@ static void ht_tab_sync(int want)
     if (ht_tab_on) ht_tab_restore();
     if (!want) { ht_tab_fail = 0; return; }
     if (ht_tab_fail == want) return;
-    int bad = ht_tab_obj(g) ? ht_tab_grp(g, 0x260, 0x270, HT_T_NV, 1290 * 4, 786 * 4, ht_tab_sv, 0) : 100;
-    if (want > 1) bad += ht_tab_obj(ir) ? ht_tab_grp(ir, 0x148, 0x1B0, HT_T_NI, 176, 112, ht_tab_sv + HT_T_NV, 0) : 100;
+    uint32_t ov = 0, og = 0;
+    int bad = ht_tab_obj(g) ? ht_tab_grp(g, 0x260, 0x270, HT_T_NV, 1290 * 4, 786 * 4, ht_tab_sv, 0, want == 3 ? ht_own : 0) : 100;
+    if (want > 1) bad += ht_tab_obj(ir) ? ht_tab_grp(ir, 0x148, 0x1B0, HT_T_NI, 176, 112, ht_tab_sv + HT_T_NV, 0, want == 3 && ht_own ? ht_own + HT_OWN_VO : 0) : 100;
+    if (!bad && want == 3) { if (ht_own_make(ir)) { ov = ht_own; og = ht_own + HT_OWN_VO; } else bad = 200; }
     if (bad)
     {
         ht_tab_fail = want;
         ht_log("t=%d HFR tall tables: %d pointers unexpected (objects %x / %x): Canon's tables kept, the line stays\n", get_ms_clock(), bad, (int)g, (int)ir);
         return;
     }
-    ht_tab_grp(g, 0x260, 0x270, HT_T_NV, 1290 * 4, 786 * 4, ht_tab_sv, 1);
-    if (want > 1) ht_tab_grp(ir, 0x148, 0x1B0, HT_T_NI, 176, 112, ht_tab_sv + HT_T_NV, 1);
+    ht_tab_grp(g, 0x260, 0x270, HT_T_NV, 1290 * 4, 786 * 4, ht_tab_sv, 1, ov);
+    if (want > 1) ht_tab_grp(ir, 0x148, 0x1B0, HT_T_NI, 176, 112, ht_tab_sv + HT_T_NV, 1, og);
     ht_tab_on = want; ht_tab_fail = 0;
-    ht_log("t=%d HFR tall tables: HFR REC V offset %x -> FHD's %x (4 ISO groups)%s, mode %d\n", get_ms_clock(), (int)ht_tab_sv[0],
-           (int)MEM(g + 0x270), want > 1 ? ", V grid -> FHD's (26 tables)" : "", (int)HT_SMODE());
+    ht_log("t=%d HFR tall tables: HFR REC V offset %x -> %s %x (4 ISO groups)%s, mode %d\n", get_ms_clock(), (int)ht_tab_sv[0],
+           want == 3 ? "ML's" : "FHD's", (int)MEM(g + 0x270), want == 3 ? ", V grid -> ML's (144 values)" : want > 1 ? ", V grid -> FHD's (26 tables)" : "", (int)HT_SMODE());
 }
 
 /* v5.52 RAM probe (hfr-desk.md 6h): v5.51 showed the magenta line is in RawPro's output (develop input rows 763/764 =
@@ -615,6 +697,7 @@ static int ht_cpu1_probe(uint32_t want)
     return !r && !r7 && v1 == want && v7 == want;
 }
 
+static void ht_restore(const char *why);
 /* standby (mode 8): check every old value, then write; 1 = applied */
 static int ht_apply(int sel)
 {
@@ -667,7 +750,9 @@ static int ht_apply(int sel)
     ht_log("  applied %d values%s, mode %d\n", (int)HT_NW, need_rec ? " + MEM1 records 3 / 7 alt (cpu1 sees them)" : "",
            (int)HT_SMODE());
     if (ht_view_wanted(sel)) ht_view_apply(ht_rows[col]);
-    ht_tab_sync(need_rec ? hfrtall_tab : 0);     /* v5.56 */
+    ht_tab_sync(ht_tab_want(sel));     /* v5.56 */
+    /* v5.132: above 1290 rows Canon's tables are too short: without ML's own the set must not run */
+    if (ht_tab_want(sel) == 3 && ht_tab_on != 3) { ht_restore("no long tables"); snprintf(ht_state, sizeof(ht_state), "no long tables: not applied"); return 0; }
     return 1;
 }
 
@@ -996,10 +1081,10 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
                (int)HT_SMODE(), hfrtall_okset == ht_rec_pending ? "yes" : "no (test set)");
         ht_rec_pending = 0;
     }
-    int want = ok && session_ok && sel >= 3 && sel <= 9 ? sel : 0;
+    int want = ok && session_ok && HT_SEL(sel) ? sel : 0;
     if (hfrtall_view > 1) hfrtall_view = 1;                           /* v5.58: v5.57's 'centred' (2) is gone */
     if (want != ht_auto_sel) { ht_auto_sel = want; ht_auto_phase = 0; ht_auto_t = get_ms_clock(); }
-    if (!session_ok && ok && sel >= 3 && sel <= 9) { snprintf(ht_state, sizeof(ht_state), "select it again (boot safety)"); return; }
+    if (!session_ok && ok && HT_SEL(sel)) { snprintf(ht_state, sizeof(ht_state), "select it again (boot safety)"); return; }
     uint32_t m = HT_SMODE();
     if (ht_applied && ht_applied != want && idle && m != 9) ht_restore(want ? "setting changed" : "setting off / raw off");
     /* PAL (slot 1 standby -> slot 11 REC) would send the 3x3 k2 words and the taller record with slot 11's 786-row
@@ -1024,7 +1109,7 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
             }
             if (ht_view_wanted(want) && (!ht_view_on || ht_view_cen != hfrtall_cen)) ht_view_apply(ht_rows[want - 3]);
             else if (!ht_view_wanted(want) && ht_view_on) ht_view_restore();
-            ht_tab_sync(ht_rows[want - 3] != 786 ? hfrtall_tab : 0);    /* v5.56: follows the menu, survives an LV restart */
+            ht_tab_sync(ht_tab_want(want));    /* v5.56: follows the menu, survives an LV restart */
         }
 #ifdef RT_RESEARCH
         if (idle && stby && ht_view_on && hfrtall_alt_ok() && !ht_od_have[0]) ht_od_grab(0);   /* v5.63 Opti dump */
