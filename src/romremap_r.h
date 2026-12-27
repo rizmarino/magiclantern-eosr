@@ -5,7 +5,11 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#ifdef RT_RESEARCH
+#define RR_NPAGES 19            /* v5.135 research: + page 0xE00BE000 (FUN_e00be4f2, every other HFR REC frame kept off the screen) */
+#else
 #define RR_NPAGES 18            /* v5.119: + page 0xE06C2000 (FUN_e06c2842, ImageSequence DAF flag; research-only since v5.36) in every build (Fast readout); v5.96: + 0xE0F61000 (EVF 3:2 Fit); v5.84: + 0xE00D0000 (F1 memif width code); v5.74: + 0xE0F65000, 0xE1DB2000 (3:2 screen test); v5.53: + 0xE0F29000 (defect geometry record); v5.49: + 0xE08F3000, 0xE08F4000, 0xE06E2000 (taller HFR code immediates) */
+#endif
 
 int romremap_init(void);                    /* 0, or a negative step number (sticky for this power-on) */
 int romremap_on(void);

@@ -267,7 +267,7 @@ const char *hfrtall_state(void) { return ht_state; }
  * ROM code immediates (switch on the SAP / captain mode), not from the MEM1 record. 4K's cases don't carry a height
  * (SapHivshd +0xc = 0 for 1:1 modes, Rshd factor 1), which is why taller 4K never needed them. Patched in the ROM remap
  * (pages 0xE08F3000 / 0xE08F4000 / 0xE06E2000), I-caches of both cores invalidated, only for sets with a taller MEM1. */
-enum { HC_MOVW, HC_MOVS, HC_BYTE };
+enum { HC_MOVW, HC_MOVS, HC_BYTE, HC_HW };
 struct ht_c { uint32_t a; uint8_t kind, rd; uint32_t old; };    /* MOVW/MOV.W old = hw1 | hw2 << 16 */
 static const struct ht_c ht_c[] = {
     { 0xE08F3A42, HC_MOVW, 0,  0x6024F240 },   /* SapHivshd case 3: +0xc = 2h (0x624) */
@@ -278,6 +278,10 @@ static const struct ht_c ht_c[] = {
     { 0xE06E239C, HC_MOVW, 11, 0x3B12F240 },   /* Warp (same file): 786 -> h */
     { 0xE06E26FC, HC_MOVW, 0,  0x3012F240 },   /* Warp size getter case 4 */
     { 0xE06E2758, HC_MOVW, 0,  0x3012F240 },   /* Warp size getter case 4 */
+#ifdef RT_RESEARCH
+    { 0xE00BE594, HC_HW,   0,  0xB110 },       /* v5.135 FUN_e00be4f2: cbz r0 -> b (same target): every HFR REC frame goes to the screen
+                                                * (camera v5.134: 11.9 of 23.9 /s, job +0x28 = 0 on every other one) */
+#endif
 };
 #define HT_NC (sizeof(ht_c) / sizeof(ht_c[0]))
 static int ht_code_on;
@@ -289,6 +293,7 @@ static uint32_t ht_c_val(unsigned i, uint32_t h)
         case 1: { uint32_t g = (h + 15) / 16 + 4; g = (g + 3) & ~3u; return MIN(g, 144); }   /* v5.132: 144 = Canon's longest (4K), also run at 2694 rows */
         case 2: return h - 26;
         case 3: return 0x0a;
+        case 8: return h >= 2214 ? 0xE002 : 0xB110;    /* 24..47 fps; shorter sets run above the 60 /s the screen path is known to do */
         default: return h;
     }
 }
@@ -297,6 +302,7 @@ static uint32_t ht_c_enc(unsigned i, uint32_t v)
     if (ht_c[i].kind == HC_MOVW)
         return (0xF240u | (((v >> 11) & 1) << 10) | ((v >> 12) & 0xF)) | ((((v >> 8) & 7) << 12 | (uint32_t)ht_c[i].rd << 8 | (v & 0xFF)) << 16);
     if (ht_c[i].kind == HC_MOVS) return 0x2000u | (v & 0xFF);
+    if (ht_c[i].kind == HC_HW) return v;
     return v & 0xFF;
 }
 static uint32_t ht_c_rd(unsigned i)
@@ -304,7 +310,7 @@ static uint32_t ht_c_rd(unsigned i)
     uint8_t *r = romremap_ram(ht_c[i].a);
     if (!r) return 0xDEADBEEF;
     if (ht_c[i].kind == HC_MOVW) return *(uint16_t *)r | (uint32_t)*(uint16_t *)(r + 2) << 16;
-    if (ht_c[i].kind == HC_MOVS) return *(uint16_t *)r;
+    if (ht_c[i].kind == HC_MOVS || ht_c[i].kind == HC_HW) return *(uint16_t *)r;
     return *r;
 }
 static void ht_c_wr(unsigned i, uint32_t w)
@@ -312,7 +318,7 @@ static void ht_c_wr(unsigned i, uint32_t w)
     uint8_t *r = romremap_ram(ht_c[i].a);
     if (!r) return;
     if (ht_c[i].kind == HC_MOVW) { *(uint16_t *)r = w; *(uint16_t *)(r + 2) = w >> 16; romremap_flush(r, 4); }
-    else if (ht_c[i].kind == HC_MOVS) { *(uint16_t *)r = w; romremap_flush(r, 2); }
+    else if (ht_c[i].kind == HC_MOVS || ht_c[i].kind == HC_HW) { *(uint16_t *)r = w; romremap_flush(r, 2); }
     else { *r = w; romremap_flush(r, 1); }
 }
 static void ht_code_sync(void)          /* new instructions visible to both cores (cpu1: the probe runs ICIALLU) */
@@ -327,7 +333,7 @@ static int ht_code_check(void)
     for (unsigned i = 0; i < HT_NC; i++)
     {
         uint32_t ram = ht_c_rd(i), rom = ht_c[i].kind == HC_MOVW ? (*(volatile uint16_t *)ht_c[i].a | (uint32_t)*(volatile uint16_t *)(ht_c[i].a + 2) << 16) :
-                       ht_c[i].kind == HC_MOVS ? *(volatile uint16_t *)ht_c[i].a : *(volatile uint8_t *)ht_c[i].a;
+                       ht_c[i].kind == HC_MOVS || ht_c[i].kind == HC_HW ? *(volatile uint16_t *)ht_c[i].a : *(volatile uint8_t *)ht_c[i].a;
         if (ram != ht_c[i].old || rom != ht_c[i].old) { bad++; ht_log("  code %08x: RAM %x view %x, want %x\n", (int)ht_c[i].a, (int)ram, (int)rom, (int)ht_c[i].old); }
     }
     return bad;
