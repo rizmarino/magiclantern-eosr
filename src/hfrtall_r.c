@@ -32,6 +32,7 @@
 #include "property.h"
 #include "bmp.h"
 #include "zebra.h"
+#include "consts.h"
 
 #ifndef MEM
 #define MEM(x) (*(volatile uint32_t *)(x))
@@ -658,6 +659,67 @@ static void ht_od_write(void)
     ht_log("t=%d Opti dump: ML/LOGS/HFRFILL.TXT written (standby %d, REC %d)\n", get_ms_clock(), ht_od_have[0], ht_od_have[1]);
 }
 #endif
+#ifdef RT_RESEARCH
+/* v5.134 screen frame counter (read-only, RAM only): how many live view frames reach the LCD / EVF. Polls for 2 s:
+ * the VRAM pointer Canon's display uses (3 buffers rotate: one change = one new picture), raw2yuv's frame counter
+ * (stage +0x70) and the 4 Epp jobs at 0x3AE10 (stride 0x14C): +0x14 frame, +0x24 / +0x28 / +0x30 per-frame flags,
+ * +0x64 display VRAM, +0x118 repeat count, as last seen before the job is reused. */
+#define HT_FC_N 24
+static volatile int ht_fc_busy;
+static void ht_fc_run(const char *what)
+{
+    static uint32_t rec[HT_FC_N][7];
+    static const uint16_t off[7] = { 0x14, 0x24, 0x28, 0x30, 0x64, 0x118, 0x20 };
+    uint32_t cur[4][7], mode = HT_SMODE(), st = MEM(0x83E0);
+    if (ht_fc_busy) return;
+    if (st < 0x1000 || st >= 0x3FFFFF00) { ht_log("  screen counter: no raw2yuv stage (%x)\n", (int)st); return; }
+    ht_fc_busy = 1;
+    int polls = 0, flips = 0, jobs = 0, shown = 0, nr = 0;
+    uint32_t t0 = get_ms_clock(), now = t0, prev = t0, gap = 0, tf = 0, fmin = 9999, fmax = 0;
+    uint32_t c0 = MEM(st + 0x70), va = YUV422_LV_BUFFER_DISPLAY_ADDR;
+    for (int j = 0; j < 4; j++) for (int k = 0; k < 7; k++) cur[j][k] = MEM(0x3AE10 + 0x14C * j + off[k]);
+    while (now - t0 < 2000 && HT_SMODE() == mode)
+    {
+        msleep(4);
+        now = get_ms_clock(); polls++;
+        if (now - prev > gap) gap = now - prev;
+        prev = now;
+        uint32_t v = YUV422_LV_BUFFER_DISPLAY_ADDR;
+        if (v != va)
+        {
+            va = v; flips++;
+            if (tf) { uint32_t d = now - tf; if (d < fmin) fmin = d; if (d > fmax) fmax = d; }
+            tf = now;
+        }
+        for (int j = 0; j < 4; j++)
+        {
+            uint32_t n[7];
+            for (int k = 0; k < 7; k++) n[k] = MEM(0x3AE10 + 0x14C * j + off[k]);
+            if (n[0] != cur[j][0])
+            {
+                jobs++; if (cur[j][4]) shown++;
+                if (nr < HT_FC_N) { for (int k = 0; k < 7; k++) rec[nr][k] = cur[j][k]; nr++; }
+            }
+            for (int k = 0; k < 7; k++) cur[j][k] = n[k];
+        }
+    }
+    uint32_t ms = now - t0, c1 = MEM(st + 0x70); if (!ms) ms = 1;
+    ht_log("t=%d screen counter %s: mode %d slot %d, %d ms, %d polls (longest gap %d ms), %s\n", (int)t0, what, (int)mode, (int)HT_SLOT(),
+           (int)ms, polls, (int)gap, R_LV_ON_EVF() ? "EVF" : "LCD");
+    ht_log("  new pictures %d = %d.%d /s (gap %d..%d ms); raw2yuv frames %d = %d.%d /s; jobs ended %d, with a screen buffer %d\n",
+           flips, (int)(flips * 1000 / ms), (int)(flips * 10000 / ms % 10), flips > 1 ? (int)fmin : 0, (int)fmax,
+           (int)(c1 - c0), (int)((c1 - c0) * 1000 / ms), (int)((c1 - c0) * 10000 / ms % 10), jobs, shown);
+    for (int i = 0; i < nr; i++)
+        ht_log("  job fr %d: +20 %d +24 %d +28 %d +30 %d vram %x rep %d\n", (int)rec[i][0], (int)rec[i][6], (int)rec[i][1], (int)rec[i][2],
+               (int)rec[i][3], (int)rec[i][4], (int)(rec[i][5] & 0xFF));
+    ht_fc_busy = 0;
+}
+static void ht_fc_task(void *unused)    /* standby reference, 1.5 s after the automatic HFR off / on */
+{
+    msleep(1500);
+    if (HT_SMODE() == 8) ht_fc_run("standby");
+}
+#endif
 static uint8_t *ht_ln_buf;
 static volatile int ht_ln_state;     /* 0 idle, 1 task running, 2 captured (write pending) */
 static uint32_t ht_ln_hdr[8];
@@ -666,7 +728,8 @@ static void ht_ln_task(void *unused)
 #ifdef RT_RESEARCH
     msleep(1000);                       /* v5.63: Opti register dump 1 s into REC (read-only) */
     if (HT_SMODE() == 9 && ht_view_on && MEM(0x18D90) == 0xE11D4C84u) ht_od_grab(1);
-    msleep(2000);
+    msleep(1000);
+    if (HT_SMODE() == 9) ht_fc_run("REC");  /* v5.134: 2 s */
 #else
     msleep(3000);
 #endif
@@ -899,6 +962,9 @@ static void ht_auto_step(int stby)
         {
             ht_log("t=%d auto HFR: HFR standby after %d ms, rows %s\n", now, now - ht_auto_t, hfrtall_alt_ok() ? "ok" : "WRONG");
             ht_auto_phase = hfrtall_alt_ok() ? 3 : 4;
+#ifdef RT_RESEARCH
+            task_create("ht_fc", 0x1e, 0x1000, ht_fc_task, 0);
+#endif
         }
         else if (now - ht_auto_t > 6000) { ht_log("t=%d auto HFR: no HFR standby 6 s after Enable (mode %d, prop %d): manual\n", now, (int)m, ht_hfr_prop); ht_auto_phase = 4; }
         break;
