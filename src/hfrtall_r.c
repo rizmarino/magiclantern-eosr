@@ -267,7 +267,7 @@ const char *hfrtall_state(void) { return ht_state; }
  * ROM code immediates (switch on the SAP / captain mode), not from the MEM1 record. 4K's cases don't carry a height
  * (SapHivshd +0xc = 0 for 1:1 modes, Rshd factor 1), which is why taller 4K never needed them. Patched in the ROM remap
  * (pages 0xE08F3000 / 0xE08F4000 / 0xE06E2000), I-caches of both cores invalidated, only for sets with a taller MEM1. */
-enum { HC_MOVW, HC_MOVS, HC_BYTE };
+enum { HC_MOVW, HC_MOVS, HC_BYTE, HC_HW };
 struct ht_c { uint32_t a; uint8_t kind, rd; uint32_t old; };    /* MOVW/MOV.W old = hw1 | hw2 << 16 */
 static const struct ht_c ht_c[] = {
     { 0xE08F3A42, HC_MOVW, 0,  0x6024F240 },   /* SapHivshd case 3: +0xc = 2h (0x624) */
@@ -278,6 +278,10 @@ static const struct ht_c ht_c[] = {
     { 0xE06E239C, HC_MOVW, 11, 0x3B12F240 },   /* Warp (same file): 786 -> h */
     { 0xE06E26FC, HC_MOVW, 0,  0x3012F240 },   /* Warp size getter case 4 */
     { 0xE06E2758, HC_MOVW, 0,  0x3012F240 },   /* Warp size getter case 4 */
+#ifdef RT_RESEARCH
+    { 0xE00921F6, HC_HW,   0,  0x62A5 },       /* v5.137 FUN_e0092140: live view path 6 flips 0xD11C per frame and clears job +0x28
+                                                * (display) on every other one: str r5,[r4,#0x28] -> nop */
+#endif
 };
 #define HT_NC (sizeof(ht_c) / sizeof(ht_c[0]))
 static int ht_code_on;
@@ -289,6 +293,7 @@ static uint32_t ht_c_val(unsigned i, uint32_t h)
         case 1: { uint32_t g = (h + 15) / 16 + 4; g = (g + 3) & ~3u; return MIN(g, 144); }   /* v5.132: 144 = Canon's longest (4K), also run at 2694 rows */
         case 2: return h - 26;
         case 3: return 0x0a;
+        case 8: return h >= 2214 ? 0xBF00 : 0x62A5;    /* 24..47 fps; shorter sets run above the 60 /s the screen path is known to do */
         default: return h;
     }
 }
@@ -297,6 +302,7 @@ static uint32_t ht_c_enc(unsigned i, uint32_t v)
     if (ht_c[i].kind == HC_MOVW)
         return (0xF240u | (((v >> 11) & 1) << 10) | ((v >> 12) & 0xF)) | ((((v >> 8) & 7) << 12 | (uint32_t)ht_c[i].rd << 8 | (v & 0xFF)) << 16);
     if (ht_c[i].kind == HC_MOVS) return 0x2000u | (v & 0xFF);
+    if (ht_c[i].kind == HC_HW) return v;
     return v & 0xFF;
 }
 static uint32_t ht_c_rd(unsigned i)
@@ -304,7 +310,7 @@ static uint32_t ht_c_rd(unsigned i)
     uint8_t *r = romremap_ram(ht_c[i].a);
     if (!r) return 0xDEADBEEF;
     if (ht_c[i].kind == HC_MOVW) return *(uint16_t *)r | (uint32_t)*(uint16_t *)(r + 2) << 16;
-    if (ht_c[i].kind == HC_MOVS) return *(uint16_t *)r;
+    if (ht_c[i].kind == HC_MOVS || ht_c[i].kind == HC_HW) return *(uint16_t *)r;
     return *r;
 }
 static void ht_c_wr(unsigned i, uint32_t w)
@@ -312,7 +318,7 @@ static void ht_c_wr(unsigned i, uint32_t w)
     uint8_t *r = romremap_ram(ht_c[i].a);
     if (!r) return;
     if (ht_c[i].kind == HC_MOVW) { *(uint16_t *)r = w; *(uint16_t *)(r + 2) = w >> 16; romremap_flush(r, 4); }
-    else if (ht_c[i].kind == HC_MOVS) { *(uint16_t *)r = w; romremap_flush(r, 2); }
+    else if (ht_c[i].kind == HC_MOVS || ht_c[i].kind == HC_HW) { *(uint16_t *)r = w; romremap_flush(r, 2); }
     else { *r = w; romremap_flush(r, 1); }
 }
 static void ht_code_sync(void)          /* new instructions visible to both cores (cpu1: the probe runs ICIALLU) */
@@ -327,7 +333,7 @@ static int ht_code_check(void)
     for (unsigned i = 0; i < HT_NC; i++)
     {
         uint32_t ram = ht_c_rd(i), rom = ht_c[i].kind == HC_MOVW ? (*(volatile uint16_t *)ht_c[i].a | (uint32_t)*(volatile uint16_t *)(ht_c[i].a + 2) << 16) :
-                       ht_c[i].kind == HC_MOVS ? *(volatile uint16_t *)ht_c[i].a : *(volatile uint8_t *)ht_c[i].a;
+                       ht_c[i].kind == HC_MOVS || ht_c[i].kind == HC_HW ? *(volatile uint16_t *)ht_c[i].a : *(volatile uint8_t *)ht_c[i].a;
         if (ram != ht_c[i].old || rom != ht_c[i].old) { bad++; ht_log("  code %08x: RAM %x view %x, want %x\n", (int)ht_c[i].a, (int)ram, (int)rom, (int)ht_c[i].old); }
     }
     return bad;
@@ -707,6 +713,7 @@ static void ht_fc_run(const char *what)
     uint32_t ms = now - t0, c1 = MEM(st + 0x70); if (!ms) ms = 1;
     ht_log("t=%d screen counter %s: mode %d slot %d, %d ms, %d polls (longest gap %d ms), %s\n", (int)t0, what, (int)mode, (int)HT_SLOT(),
            (int)ms, polls, (int)gap, R_LV_ON_EVF() ? "EVF" : "LCD");
+    ht_log("  live view path %d, toggle %d, code e00921f6 = %x\n", (int)MEM(0xD108), (int)MEM(0xD11C), (int)*(volatile uint16_t *)0xE00921F6);
     ht_log("  new pictures %d = %d.%d /s (gap %d..%d ms); raw2yuv frames %d = %d.%d /s; jobs ended %d, with a screen buffer %d\n",
            flips, (int)(flips * 1000 / ms), (int)(flips * 10000 / ms % 10), flips > 1 ? (int)fmin : 0, (int)fmax,
            (int)(c1 - c0), (int)((c1 - c0) * 1000 / ms), (int)((c1 - c0) * 10000 / ms % 10), jobs, shown);
@@ -720,31 +727,12 @@ static void ht_fc_task(void *unused)    /* standby reference, 1.5 s after the au
     msleep(1500);
     if (HT_SMODE() == 8) ht_fc_run("standby");
 }
-/* v5.136: Canon marks every other HFR REC frame "evfBadFrame" and FUN_e0081168 then gives it no display buffer (camera
- * v5.134 / v5.135: 12 of 24 pictures/s). Canon's own debug command lv_ignore_badframe (handler 0xE00BDE7A) sets
- * 0x1311C +0x18 = 1 (and +0x24 = 0); only FUN_e0081168 / FUN_e008146c read it. A/B in every taller clip: Canon's way
- * for the first count, then the switch until REC ends. RAM only; sets below 2214 rows run above 60 /s: left alone. */
-#define HT_BF      0x1311Cu
+/* v5.137: count the screen rate 2 s into every taller REC clip. */
 static volatile int ht_bf_busy;
 static void ht_bf_task(void *unused)
 {
     msleep(2000);
-    if (HT_SMODE() == 9) ht_fc_run("REC, Canon's way");
-    if (HT_SMODE() == 9 && ht_applied && hfrtall_rows() >= 2214)
-    {
-        uint32_t a = MEM(HT_BF + 0x18), b = MEM(HT_BF + 0x24);
-        if (a || b) ht_log("  bad-frame switch: %x / %x, want 0 / 0: left alone\n", (int)a, (int)b);
-        else
-        {
-            MEM(HT_BF + 0x18) = 1;
-            ht_log("t=%d bad-frame switch ON\n", get_ms_clock());
-            msleep(300);
-            if (HT_SMODE() == 9) ht_fc_run("REC, all frames");
-            while (HT_SMODE() == 9) msleep(50);
-            MEM(HT_BF + 0x18) = 0;
-            ht_log("t=%d bad-frame switch off (REC ended)\n", get_ms_clock());
-        }
-    }
+    if (HT_SMODE() == 9) ht_fc_run("REC");
     ht_bf_busy = 0;
 }
 #endif
