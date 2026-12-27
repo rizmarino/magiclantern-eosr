@@ -367,13 +367,28 @@ static const struct ht_vw ht_vw[] = {
     { 0xE123928C, 4 },          /* MvDevelop lookup {9, 0, 0, 4}: entry 4 -> 14 (HD 720p, record 0xE1239CF4 2240x1260) */
     { 0xE11D3FD8, 13 },         /* MvPostDevelop lookup {9, 0, 0, 0, 13}: entry 13 -> 10 (HD 720p, k -768 / -768) */
     { 0xE11D4D0C, 270 },        /* v5.59: PostDev entry 10 +0x88 Opti origin y (u16, +0x8A = 0); changed only by the centre test */
+    { 0xE122514C, 23 },         /* v5.133: REC cut y (1:1 rows: 45, below 46 OB rows; odd like Canon's) */
+    { 0xE123998C, 0xE1239CF4 }, /* v5.133: MvDev entry 14 record -> ML's copy with a 3-row read step (1:1 rows) */
 };
+/* v5.133 1:1 rows screen (hfr-desk.md): rows are 1/3 as tall as columns are wide, so the developer reads every 3rd row of
+ * the cut. Record +0x14 (right skip) only enters the read pitch (FUN_e091fcf4: +0x10 + +0x14 + 4 + 2240 + 4), so
+ * +0x14 = 2 * 2248 = pitch 3 rows; an odd step keeps the Bayer order. Standby (key 11, entry 4) and FHD (own entries)
+ * keep Canon's records: only entry 14 points at the copy. Raw (MEM1) is tapped before all this. */
+#define HT_V_REC    0xE1239CF4u
+#define HT_V_RECN   40                  /* words; the developer reads +0x00..+0x98 */
+#define HT_V_STEP   3
+#define HT_V_ROWS   1270                /* rows the developer reads (1260 + margins 3 + 3 + 4) */
+static uint32_t ht_v_rec[HT_V_RECN] __attribute__((aligned(64)));
+static int ht_view_11;                 /* the view words are the 1:1 rows ones */
 #define HT_NV (sizeof(ht_vw) / sizeof(ht_vw[0]))
 #define HT_V_CUTMAX 1266
 #define HT_V_BUF    0x658A0000u     /* MEMNAVI 0x10012 (uncached), 0xDE8FF4 B; 12-bit cut rows of 2248 px = 3372 B */
 #define HT_V_ROWB   3372u
 static uint32_t ht_view_on;           /* rows the view words were applied for, 0 = Canon's */
-static uint32_t ht_v_cut(uint32_t h) { return h - 24 < HT_V_CUTMAX ? h - 24 : HT_V_CUTMAX; }
+static uint32_t ht_v_cut(uint32_t h) { return ht_view_11 ? h - 46 : h - 24 < HT_V_CUTMAX ? h - 24 : HT_V_CUTMAX; }
+/* rows of the cut the developer sees / rows of the cut its read reaches (1:1 rows: every 3rd row) */
+static uint32_t ht_v_eff(uint32_t h) { uint32_t c = ht_view_11 ? ht_v_cut(h) / HT_V_STEP + 3 : ht_v_cut(h); return c < HT_V_CUTMAX ? c : HT_V_CUTMAX; }
+static uint32_t ht_v_need(void) { return ht_view_11 ? HT_V_STEP * (HT_V_ROWS - 1) + 1 : HT_V_CUTMAX; }
 /* v5.59 centre test (desk hfr-centre-desk.md, hfr-desk.md 6k): the developed picture is cut - 3 rows of the 1260-row
  * Opti input, at the top. Opti zooms about the input centre after adding the origin, so the origin acts in OUTPUT px
  * (fits v5.13 S1b): moving the picture to the middle of the 720-row output = origin y 270 - (1260 - (cut - 3)) / 3.5
@@ -387,12 +402,30 @@ static volatile int ht_od_have[2];      /* v5.63 Opti dump taken: [0] standby, [
 #endif
 static uint32_t ht_v_oy(uint32_t h, int cen)
 {
-    uint32_t c = ht_v_cut(h);
+    uint32_t c = ht_v_eff(h);
     if (!cen || c >= HT_V_CUTMAX) return 270;
     uint32_t d = 1260 - (c - 3);
     return cen == 1 ? 270 - (2 * d + 3) / 7 : 270 - d / 2;
 }
-static uint32_t ht_v_new(unsigned i, uint32_t h) { return i == 0 ? h : i < 3 ? ht_v_cut(h) : i == 3 ? 14 : i == 4 ? 10 : ht_v_oy(h, ht_view_cen); }
+static uint32_t ht_v_new(unsigned i, uint32_t h)
+{
+    if (i == 6) return ht_view_11 ? 45 : ht_vw[i].old;
+    if (i == 7) return ht_view_11 ? (uint32_t)ht_v_rec : ht_vw[i].old;
+    return i == 0 ? h : i < 3 ? ht_v_cut(h) : i == 3 ? 14 : i == 4 ? 10 : ht_v_oy(h, ht_view_cen);
+}
+/* ML's record copy; 0 = Canon's record is not the expected one or the cut doesn't fit the buffer */
+static int ht_v_mkrec(uint32_t h)
+{
+    static const struct { uint8_t o; uint16_t v; } w[] = { { 0x08, 0 }, { 0x0C, 0 }, { 0x10, 0 }, { 0x14, 0 }, { 0x18, 3 }, { 0x1C, 3 }, { 0x20, 4 },
+        { 0x24, 4 }, { 0x60, 2240 }, { 0x64, 0 }, { 0x6C, 0 }, { 0x70, 1260 }, { 0x74, 0 }, { 0x7C, 3 }, { 0x94, 2240 }, { 0x98, 1260 } };
+    for (unsigned i = 0; i < sizeof(w) / sizeof(w[0]); i++) if (MEM(HT_V_REC + w[i].o) != w[i].v) return 0;
+    uint32_t c = ht_v_cut(h), n = ht_v_need();
+    if (h < 1290 || 45 + c > h || (c > n ? c : n) * HT_V_ROWB > 0xDE8FF4) return 0;
+    for (int i = 0; i < HT_V_RECN; i++) ht_v_rec[i] = MEM(HT_V_REC + 4 * i);
+    ht_v_rec[0x14 / 4] = (HT_V_STEP - 1) * 2248;
+    romremap_flush(ht_v_rec, sizeof(ht_v_rec));
+    return 1;
+}
 static void ht_v_wr(unsigned i, uint32_t v)
 {
     uint32_t *r = (uint32_t *)romremap_ram(ht_vw[i].a);
@@ -410,7 +443,7 @@ static int ht_v_cpu1(uint32_t h)        /* cpu1 drops each line and reads it bac
     }
     return ok;
 }
-static int ht_view_wanted(int sel) { return hfrtall_view && (sel == 3 || sel == 4 || sel == 6); }
+static int ht_view_wanted(int sel) { return hfrtall_view && (sel == 3 || sel == 4 || sel == 6 || HT_11(sel - 3)); }
 static void ht_view_restore(void)
 {
     if (!ht_view_on) return;
@@ -419,10 +452,11 @@ static void ht_view_restore(void)
     ht_view_on = 0;
     ht_log("t=%d HFR tall screen: Canon's view words restored\n", get_ms_clock());
 }
-static void ht_view_apply(uint32_t h)
+static void ht_view_apply(uint32_t h, int r11)
 {
-    if (ht_view_on == h && ht_view_cen == hfrtall_cen) return;
+    if (ht_view_on == h && ht_view_cen == hfrtall_cen && ht_view_11 == r11) return;
     ht_view_restore();
+    ht_view_11 = r11;
     ht_view_cen = hfrtall_cen;
 #ifdef RT_RESEARCH
     ht_od_have[0] = 0;                  /* v5.63: a fresh standby dump for the new words */
@@ -436,6 +470,7 @@ static void ht_view_apply(uint32_t h)
     }
     if (MEM(0xE1239280) != 9 || MEM(0xE11D3FC8) != 9) bad++;     /* lookup keys */
     if (MEM(0xE11D4D08) != 0x01E00101 || MEM(0xE11D4D14) != 0xE11D3E4C) bad++;  /* v5.59: entry 10 origin x / RectSkip, k record */
+    if (r11 && !ht_v_mkrec(h)) { bad++; ht_log("  view: develop record not as expected\n"); }
     if (bad) { ht_log("t=%d HFR tall screen: %d words unexpected, Canon's view kept\n", get_ms_clock(), bad); return; }
     for (unsigned i = 0; i < HT_NV; i++) ht_v_wr(i, ht_v_new(i, h));
     if (!ht_v_cpu1(h))
@@ -446,8 +481,8 @@ static void ht_view_apply(uint32_t h)
         return;
     }
     ht_view_on = h;
-    ht_log("t=%d HFR tall screen: REC cut 2248x%d, develop 2240x1260 (MvDev 14), Opti -> 1280x720 k -768/-768 (PostDev 10), origin y %d (centre test %d); cpu1 sees all\n",
-           get_ms_clock(), (int)ht_v_cut(h), (int)ht_v_oy(h, ht_view_cen), ht_view_cen);
+    ht_log("t=%d HFR tall screen: REC cut 2248x%d, develop 2240x1260 (MvDev 14), Opti -> 1280x720 k -768/-768 (PostDev 10), origin y %d (centre test %d), read step %d; cpu1 sees all\n",
+           get_ms_clock(), (int)ht_v_cut(h), (int)ht_v_oy(h, ht_view_cen), ht_view_cen, r11 ? HT_V_STEP : 1);
 }
 
 /* v5.56: the magenta line at frame rows 786/787 (hfr-desk.md 6i, desk 2026-12-02). SapHivshd loads a per-row V-offset
@@ -679,11 +714,13 @@ void hfrtall_rec_settled(void)
     if (!ht_view_on) return;
     ht_log("  screen: PostDev entry %x (want e11d4c84), origin y word %x, Opti offset regs set0 %x set1 %x (centre test %d)\n",
            (int)MEM(0x18D90), (int)MEM(0xE11D4D0C), (int)*(volatile uint32_t *)0xD0450350, (int)*(volatile uint32_t *)0xD04505A0, ht_view_cen);
-    uint32_t c = ht_v_cut(ht_view_on);
-    if (c >= HT_V_CUTMAX) return;
+    uint32_t c = ht_v_cut(ht_view_on), n = ht_v_need();
+    if (ht_view_11) ht_log("  screen 1:1 rows: read pitch %d (want 6744), develop %dx%d, cut %d, rows read to %d\n", (int)MEM(0x2672C),
+                           (int)MEM(0x26740), (int)MEM(0x26744), (int)c, (int)n);
+    if (c >= n) return;
     if (MEM(0xD530)) { ht_log("  screen: Canon 10-bit output on, rows %d.. not cleared\n", (int)c); return; }
-    memset((void *)(HT_V_BUF + c * HT_V_ROWB), 0, (HT_V_CUTMAX - c) * HT_V_ROWB);
-    ht_log("t=%d HFR tall screen: rows %d..%d of the develop input cleared (black band under the picture)\n", get_ms_clock(), (int)c, HT_V_CUTMAX - 1);
+    memset((void *)(HT_V_BUF + c * HT_V_ROWB), 0, (n - c) * HT_V_ROWB);
+    ht_log("t=%d HFR tall screen: rows %d..%d of the develop input cleared (black band under the picture)\n", get_ms_clock(), (int)c, (int)n - 1);
 }
 
 static void ht_ses_mark(void);          /* v5.60 boot resume (below) */
@@ -749,7 +786,7 @@ static int ht_apply(int sel)
     ht_ses_mark();                      /* v5.60 boot resume */
     ht_log("  applied %d values%s, mode %d\n", (int)HT_NW, need_rec ? " + MEM1 records 3 / 7 alt (cpu1 sees them)" : "",
            (int)HT_SMODE());
-    if (ht_view_wanted(sel)) ht_view_apply(ht_rows[col]);
+    if (ht_view_wanted(sel)) ht_view_apply(ht_rows[col], HT_11(col));
     ht_tab_sync(ht_tab_want(sel));     /* v5.56 */
     /* v5.132: above 1290 rows Canon's tables are too short: without ML's own the set must not run */
     if (ht_tab_want(sel) == 3 && ht_tab_on != 3) { ht_restore("no long tables"); snprintf(ht_state, sizeof(ht_state), "no long tables: not applied"); return 0; }
@@ -1107,7 +1144,7 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
                 ht_dram_set(ht_rows[want - 3]);
                 ht_log("t=%d defect geometry copy: 786 -> %d (mode %d)\n", get_ms_clock(), (int)MEM(HT_DCOPY + 0x4C), (int)m);
             }
-            if (ht_view_wanted(want) && (!ht_view_on || ht_view_cen != hfrtall_cen)) ht_view_apply(ht_rows[want - 3]);
+            if (ht_view_wanted(want) && (!ht_view_on || ht_view_cen != hfrtall_cen)) ht_view_apply(ht_rows[want - 3], HT_11(want - 3));
             else if (!ht_view_wanted(want) && ht_view_on) ht_view_restore();
             ht_tab_sync(ht_tab_want(want));    /* v5.56: follows the menu, survives an LV restart */
         }

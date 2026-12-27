@@ -309,7 +309,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.132"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.133"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -4502,6 +4502,11 @@ int handle_rawrec_keys(struct event *event)
             NotifyBox(4000, hfrtall_auto_busy() ? "HFR rows: ML is restarting HFR, wait" : "HFR rows: Canon HFR off, then on");
             return rr_key_log(p, 1);
         }
+        if (rr_hfr33 >= 13 && !hfrtall_applied())
+        {   /* v5.133: not re-applied after a power-on: v5.132 recorded Canon's 786 rows here without a word */
+            NotifyBox(4000, "HFR rows not active: pick it again\n(refused? power off/on first)");
+            return rr_key_log(p, 1);
+        }
         const char *why = hfrsolo_gates();
         if (why) { NotifyBox(4000, "HFR: %s", why); return rr_key_log(p, 1); }
         rt_busy = 1; rr_hfr_req = 1; rr_solo_clip = 1;
@@ -4522,6 +4527,11 @@ int handle_rawrec_keys(struct event *event)
                 /* v5.44: standby was built for another height than Canon would switch to (v5.43 froze this way);
                  * v5.60: say so plainly, and that ML is on it when Auto Canon HFR is still switching */
                 NotifyBox(4000, hfrtall_auto_busy() ? "HFR rows: ML is restarting HFR, wait" : "HFR rows: Canon HFR off, then on");
+                return rr_key_log(p, 1);
+            }
+            else if (hfr == 1 && !rt_busy && rr_hfr33 >= 13 && !hfrtall_applied())
+            {   /* v5.133: as in Raw only */
+                NotifyBox(4000, "HFR rows not active: pick it again\n(refused? power off/on first)");
                 return rr_key_log(p, 1);
             }
             else if (hfr == 1 && !rt_busy)
