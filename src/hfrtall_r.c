@@ -23,6 +23,7 @@
  * read only for mode 9; HFR standby is mode 8 (photo LV list k1, slot 0, MEM1 record 7), so the set goes in while Canon
  * sits in HFR standby and comes out again only when Canon is not in mode 9. RAM / remap only; power-off restores. */
 #include "dryos.h"
+#include "tasks.h"
 #include "menu.h"
 #include "config.h"
 #include "fio-ml.h"
@@ -181,6 +182,7 @@ static void ht_recs(uint32_t h)         /* record 3 h and record 7 alt h; v5.53 
 
 static void ht_log(const char *fmt, ...)
 {
+    if (ml_shutdown_requested) return;  /* v5.139 */
     char b[200];
     va_list ap; va_start(ap, fmt);
     int n = vsnprintf(b, sizeof(b), fmt, ap);
@@ -404,9 +406,6 @@ static uint32_t ht_v_need(void) { return ht_view_11 ? HT_V_STEP * (HT_V_ROWS - 1
  * question the test answers. Not saved (a freeze must not come back at the next boot). */
 int hfrtall_cen = 1;                    /* v5.65: centred by default (camera-proven v5.59..v5.64) */
 static int ht_view_cen;                 /* centre variant the view words were applied with */
-#ifdef RT_RESEARCH
-static volatile int ht_od_have[2];      /* v5.63 Opti dump taken: [0] standby, [1] REC */
-#endif
 static uint32_t ht_v_oy(uint32_t h, int cen)
 {
     uint32_t c = ht_v_eff(h);
@@ -465,9 +464,6 @@ static void ht_view_apply(uint32_t h, int r11)
     ht_view_restore();
     ht_view_11 = r11;
     ht_view_cen = hfrtall_cen;
-#ifdef RT_RESEARCH
-    ht_od_have[0] = 0;                  /* v5.63: a fresh standby dump for the new words */
-#endif
     int bad = 0;
     for (unsigned i = 0; i < HT_NV; i++)
     {
@@ -607,81 +603,21 @@ static void ht_tab_sync(int want)
            want == 3 ? "ML's" : "FHD's", (int)MEM(g + 0x270), want == 3 ? ", V grid -> ML's (144 values)" : want > 1 ? ", V grid -> FHD's (26 tables)" : "", (int)HT_SMODE());
 }
 
-/* v5.52 RAM probe (hfr-desk.md 6h): v5.51 showed the magenta line is in RawPro's output (develop input rows 763/764 =
- * frame rows 786/787, rewritten every frame with per-CFA offsets ~+150/+75/+63/+121), raw and LTKIDS sizes clean. To find
- * what still carries Canon's 786 frame end, copy Canon's low RAM (driver state / register lists, 0x4000..0x7FFFF,
- * uncached) 3 s into ANY HFR REC (taller set or stock-height "3x3 top") -> ML/LOGS/HFRM<rows>.BIN after REC; desk diffs
- * the two for words still holding 786 forms. Read-only. */
-#define HT_M_A0    0x4000u
-#define HT_M_N     (0x80000u - HT_M_A0)
-#define HT_M_RN    (0x1000u + 0x2000u)  /* v5.54: + engine registers 0xD0413000..0xD0413FFF, 0xD041E000..0xD041FFFF */
-#ifdef RT_RESEARCH
-/* v5.63 Opti fill hunt (desk hfr-fill-desk.md route F step 1): the light-blue band above the centred picture is a
- * constant Opti paints for out-of-input taps; no Canon code writes it. Read-only dump of Engine::Opti (0xD0450000):
- * Rich + Lite globals 0x000..0x2FC and the per-set holes 0x358 / 0x35C / 0x590 (+0x250 n, n = 0..4), once in HFR
- * standby with the screen words applied and once 1 s into REC -> ML/LOGS/HFRFILL.TXT ("addr value", for
- * fill_decode.py). Plain reads of a block ML already reads (0x350 / 0x5A0 since v5.59); nothing is written. */
-/* v5.64: + the blocks v5.63 did not read (desk hfr-outbuf-desk.md: the fill is made in Opti -> Orca, not in RAM):
- * Opti 0x300..0x340 and 0xD94..0xFFC, Opti cache 0x1000..0x10FC, Orca output block 0xD045D000..0xDFFC. Still read-only. */
-static const uint32_t ht_od_rng[][2] = {        /* {first address, words} */
-    { 0xD0450000u, 192 }, { 0xD0450300u, 17 }, { 0xD0450D94u, 155 }, { 0xD0451000u, 64 }, { 0xD045D000u, 1024 },
-};
-#define HT_OD_NR  (sizeof(ht_od_rng) / sizeof(ht_od_rng[0]))
-#define HT_OD_N   (192 + 17 + 155 + 64 + 1024 + 15)
-static uint32_t *ht_od[2];              /* v5.64: heap (2 x 5.8 KB), allocated at the first grab */
-static uint32_t ht_od_meta[2][3];       /* ms clock, mode, PostDev entry pointer */
-static uint32_t ht_od_addr(int i)
-{
-    for (unsigned r = 0; r < HT_OD_NR; r++)
-    {
-        if (i < (int)ht_od_rng[r][1]) return ht_od_rng[r][0] + 4 * i;
-        i -= ht_od_rng[r][1];
-    }
-    static const uint16_t hole[3] = { 0x358, 0x35C, 0x590 };
-    return 0xD0450000u + hole[i % 3] + 0x250 * (i / 3);
-}
-static void ht_od_grab(int k)
-{
-    if (!ht_od[k]) ht_od[k] = malloc(HT_OD_N * 4);
-    if (!ht_od[k]) return;
-    for (int i = 0; i < HT_OD_N; i++) ht_od[k][i] = *(volatile uint32_t *)ht_od_addr(i);
-    ht_od_meta[k][0] = get_ms_clock(); ht_od_meta[k][1] = HT_SMODE(); ht_od_meta[k][2] = MEM(0x18D90);
-    ht_od_have[k] = 1;
-}
-static void ht_od_write(void)
-{
-    FILE *f = FIO_CreateFile("ML/LOGS/HFRFILL.TXT");
-    if (!f) { ht_log("  Opti dump: HFRFILL.TXT NOT written\n"); return; }
-    static const char *nm[2] = { "standby", "REC +1 s" };
-    for (int k = 0; k < 2; k++)
-    {
-        if (!ht_od_have[k]) continue;
-        my_fprintf(f, "# %s: t=%d mode %d PostDev entry %08x rows %d origin y word %d centre test %d\n", nm[k],
-                   (int)ht_od_meta[k][0], (int)ht_od_meta[k][1], (int)ht_od_meta[k][2], hfrtall_rows(),
-                   (int)MEM(0xE11D4D0C), ht_view_cen);
-        for (int i = 0; i < HT_OD_N; i++) my_fprintf(f, "%08x %08x\n", (int)ht_od_addr(i), (int)ht_od[k][i]);
-    }
-    FIO_CloseFile(f);
-    ht_log("t=%d Opti dump: ML/LOGS/HFRFILL.TXT written (standby %d, REC %d)\n", get_ms_clock(), ht_od_have[0], ht_od_have[1]);
-}
-#endif
 #ifdef RT_RESEARCH
 /* v5.134 screen frame counter (read-only, RAM only): how many live view frames reach the LCD / EVF. Polls for 2 s:
  * the VRAM pointer Canon's display uses (3 buffers rotate: one change = one new picture), raw2yuv's frame counter
  * (stage +0x70) and the 4 Epp jobs at 0x3AE10 (stride 0x14C): +0x14 frame, +0x24 / +0x28 / +0x30 per-frame flags,
  * +0x64 display VRAM, +0x118 repeat count, as last seen before the job is reused. */
-#define HT_FC_N 24
 #define HT_FC_K 10
 static volatile int ht_fc_busy;
 static void ht_fc_run(const char *what)
 {
-    static uint32_t rec[HT_FC_N][HT_FC_K];
     static const uint16_t off[HT_FC_K] = { 0x14, 0x24, 0x28, 0x30, 0x64, 0x118, 0x20, 0x34, 0x3C, 0xCC };   /* v5.136: + second-field, bad frame (x2) */
     uint32_t cur[4][HT_FC_K], mode = HT_SMODE(), st = MEM(0x83E0);
     if (ht_fc_busy) return;
     if (st < 0x1000 || st >= 0x3FFFFF00) { ht_log("  screen counter: no raw2yuv stage (%x)\n", (int)st); return; }
     ht_fc_busy = 1;
-    int polls = 0, flips = 0, jobs = 0, shown = 0, nr = 0;
+    int polls = 0, flips = 0, jobs = 0, shown = 0;
     uint32_t t0 = get_ms_clock(), now = t0, prev = t0, gap = 0, tf = 0, fmin = 9999, fmax = 0;
     uint32_t c0 = MEM(st + 0x70), va = YUV422_LV_BUFFER_DISPLAY_ADDR;
     for (int j = 0; j < 4; j++) for (int k = 0; k < HT_FC_K; k++) cur[j][k] = MEM(0x3AE10 + 0x14C * j + off[k]);
@@ -705,7 +641,6 @@ static void ht_fc_run(const char *what)
             if (n[0] != cur[j][0])
             {
                 jobs++; if (cur[j][4]) shown++;
-                if (nr < HT_FC_N) { for (int k = 0; k < HT_FC_K; k++) rec[nr][k] = cur[j][k]; nr++; }
             }
             for (int k = 0; k < HT_FC_K; k++) cur[j][k] = n[k];
         }
@@ -717,9 +652,6 @@ static void ht_fc_run(const char *what)
     ht_log("  new pictures %d = %d.%d /s (gap %d..%d ms); raw2yuv frames %d = %d.%d /s; jobs ended %d, with a screen buffer %d\n",
            flips, (int)(flips * 1000 / ms), (int)(flips * 10000 / ms % 10), flips > 1 ? (int)fmin : 0, (int)fmax,
            (int)(c1 - c0), (int)((c1 - c0) * 1000 / ms), (int)((c1 - c0) * 10000 / ms % 10), jobs, shown);
-    for (int i = 0; i < nr; i++)
-        ht_log("  job fr %d: +20 %d +24 %d +28 %d +30 %d vram %x rep %d +34 %d bad %d/%d\n", (int)rec[i][0], (int)rec[i][6], (int)rec[i][1], (int)rec[i][2],
-               (int)rec[i][3], (int)rec[i][4], (int)(rec[i][5] & 0xFF), (int)rec[i][7], (int)rec[i][8], (int)rec[i][9]);
     ht_fc_busy = 0;
 }
 static void ht_fc_task(void *unused)    /* standby reference, 1.5 s after the automatic HFR off / on */
@@ -736,48 +668,12 @@ static void ht_bf_task(void *unused)
     ht_bf_busy = 0;
 }
 #endif
-static uint8_t *ht_ln_buf;
-static volatile int ht_ln_state;     /* 0 idle, 1 task running, 2 captured (write pending) */
-static uint32_t ht_ln_hdr[8];
-static void ht_ln_task(void *unused)
-{
-#ifdef RT_RESEARCH
-    msleep(1000);                       /* v5.63: Opti register dump 1 s into REC (read-only) */
-    if (HT_SMODE() == 9 && ht_view_on && MEM(0x18D90) == 0xE11D4C84u) ht_od_grab(1);
-    msleep(2000);
-#else
-    msleep(3000);
-#endif
-    if (HT_SMODE() != 9) { ht_ln_state = 0; return; }
-    uint8_t *b = fio_malloc(HT_M_N + HT_M_RN);
-    if (!b) { ht_log("  RAM probe: no memory\n"); ht_ln_state = 0; return; }
-    memcpy(b, (const void *)(HT_M_A0 | 0x40000000u), HT_M_N);
-    volatile uint32_t *rg = (volatile uint32_t *)(b + HT_M_N);
-    for (int i = 0; i < 0x400; i++) rg[i] = *(volatile uint32_t *)(0xD0413000 + 4 * i);
-    for (int i = 0; i < 0x800; i++) rg[0x400 + i] = *(volatile uint32_t *)(0xD041E000 + 4 * i);
-    ht_ln_hdr[0] = 0x4D524854;  /* "HTRM" */
-    ht_ln_hdr[1] = hfrtall_rows(); ht_ln_hdr[2] = ht_applied; ht_ln_hdr[3] = HT_M_A0; ht_ln_hdr[4] = HT_M_N;
-    ht_ln_hdr[5] = ht_view_on; ht_ln_hdr[6] = get_ms_clock(); ht_ln_hdr[7] = HT_SLOT();
-    ht_ln_buf = b;
-    ht_ln_state = 2;
-}
-static void ht_ln_write(void)
-{
-#ifdef RT_RESEARCH
-    if (ht_od_have[1]) { ht_od_write(); ht_od_have[0] = ht_od_have[1] = 0; }
-#endif
-    char fn[32]; snprintf(fn, sizeof(fn), "ML/LOGS/HFRM%d.BIN", (int)ht_ln_hdr[1]);
-    FILE *f = FIO_CreateFile(fn);
-    if (f) { FIO_WriteFile(f, ht_ln_hdr, sizeof(ht_ln_hdr)); FIO_WriteFile(f, ht_ln_buf, HT_M_N + HT_M_RN); FIO_CloseFile(f); }
-    ht_log("t=%d RAM probe: %s %s (set %d, view %d)\n", get_ms_clock(), fn, f ? "written" : "NOT written", (int)ht_ln_hdr[2], (int)ht_ln_hdr[5]);
-    fio_free(ht_ln_buf); ht_ln_buf = 0; ht_ln_state = 0;
-}
 /* rectest, once the HFR REC switch has settled: RawPro now writes only cut rows; clear the rest of the 1266 rows the
  * developer reads (else the last FHD frame's bottom shows under the picture) */
 void hfrtall_rec_settled(void)
 {
-#ifdef RT_RESEARCH  /* v5.60: the RAM probe (500 KB copy 3 s into REC + HFRM<rows>.BIN per clip) only in research kits */
-    if (!ht_ln_state) { ht_ln_state = 1; task_create("ht_ram", 0x1e, 0x1000, ht_ln_task, 0); }
+#ifdef RT_RESEARCH  /* v5.139: v5.52's RAM probe and v5.63's Opti dump are gone: the dump wrote 2900 lines one by one, 27..30 s after
+                     * a clip, with this status task stuck in it ("stopping..." stayed up); riz switched off inside it (hang) */
     if (!ht_bf_busy) { ht_bf_busy = 1; task_create("ht_bf", 0x1e, 0x1000, ht_bf_task, 0); }
 #endif
     uint32_t h0 = MEM(HT_DCOPY + 0x4C);
@@ -1185,12 +1081,12 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
     /* v5.49 boot safety: nothing is applied until the setting has been changed in this power-on (a saved taller set
      * that froze the body would otherwise re-apply at every boot) */
     static int last_sel = -1, session_ok;
+    if (ml_shutdown_requested) return;  /* v5.139: no card writes or mode changes of ours while Canon powers off */
     ht_mp_tick(idle);                   /* v5.65 Canon MP4 cleanup */
 #ifndef RT_RESEARCH
     hfrtall_tab = 2;                    /* v5.60 product build: FHD V offset + grid (camera-proven fix), menu entry gone */
     hfrtall_cen = 1;                    /* v5.65: centred REC screen (camera-proven), band covered on screen */
 #endif
-    if (ht_ln_state == 2 && idle && HT_SMODE() != 9) ht_ln_write();     /* v5.52 RAM probe file, after REC */
     if (last_sel < 0) { last_sel = sel; session_ok = ht_boot_resume(sel); }
     else if (sel != last_sel) { session_ok = 1; last_sel = sel; }
     if (ht_rec_pending && idle && HT_SMODE() != 9)
@@ -1230,9 +1126,6 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
             else if (!ht_view_wanted(want) && ht_view_on) ht_view_restore();
             ht_tab_sync(ht_tab_want(want));    /* v5.56: follows the menu, survives an LV restart */
         }
-#ifdef RT_RESEARCH
-        if (idle && stby && ht_view_on && hfrtall_alt_ok() && !ht_od_have[0]) ht_od_grab(0);   /* v5.63 Opti dump */
-#endif
         int au = hfrtall_auto && ht_auto_phase < 3;
         if (hfrtall_auto && idle) ht_auto_step(stby);
         if (m == 7) snprintf(ht_state, sizeof(ht_state), au ? "set: ML turns HFR on (close menu)" : "set: now turn HFR on (Canon menu)");

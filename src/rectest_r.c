@@ -309,7 +309,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.138"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.139"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -375,6 +375,7 @@ static int rr_hfr_standby_now(void)
 /* card breadcrumbs for the HFR steps (file closed per line: survives a battery pull) */
 static void rr_hfr_bc(const char *fmt, ...)
 {
+    if (ml_shutdown_requested) return;  /* v5.139 */
     char b[200];
     va_list ap; va_start(ap, fmt);
     int n = vsnprintf(b, sizeof(b), fmt, ap);
