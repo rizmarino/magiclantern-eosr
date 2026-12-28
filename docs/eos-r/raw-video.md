@@ -30,7 +30,8 @@ Four raw modes. Turning one ON turns the others off; SET on the one that is ON t
 
 ML turns Canon's High Frame Rate on or off to match the mode, about 2 s after the ML menu closes. It doesn't change
 Canon's movie size: if that doesn't fit the mode, the menu line says what to set, and REC shows the same message and
-records nothing.
+records nothing. Canon can come back at **59.94p** when High Frame Rate goes off (seen on the camera): set it to 23.98p,
+25p or 29.97p before using 1080p raw.
 
 ![Movie tab with the four raw modes (PC render of ML's menu code)](img/menu-movie-raw-modes.png)
 ![Movie > 1080p raw submenu (PC render of ML's menu code)](img/menu-raw-sub.png)
@@ -78,8 +79,8 @@ view, so set Canon's Movie rec size first, then open the ML menu.
 
 ## 4K raw uncropped
 The whole sensor width at 23.98p. The sensor is read at full detail up and down, but every 3 columns come out as one
-pixel, so a clip is **2240x3780** and has to be stretched 3x sideways (6720x3780, 16:9). MLV App sets that stretch
-from the clip by itself. The picture is as sharp as cropped 4K up and down, and close to 1080p from left to right: about
+pixel, so a clip is **2240x3780** and has to be stretched 3x sideways (6720x3780, 16:9). The clip
+carries that stretch as capture info, which MLV App's code reads (not checked in its window; else set it by hand). The picture is as sharp as cropped 4K up and down, and close to 1080p from left to right: about
 half the fine-detail contrast of cropped 4K (measured on one scene).
 
 1. Canon: movie mode, video system NTSC, Movie rec size **Full HD**.
@@ -92,6 +93,7 @@ half the fine-detail contrast of cropped 4K (measured on one scene).
 - After one finished clip the mode comes back by itself at the next power-on. After a freeze it doesn't: turn it off
   and on.
 - Camera-tested at 10-bit: a 62.6 s daylight clip, 1503 frames, none lost, 112 MiB/s. 12-bit is offered but untested.
+- Switching from a normal HFR clip to this mode and back works without a restart (camera-tested, v5.143).
 
 ![Movie > 4K raw uncropped submenu (PC render of ML's menu code)](img/menu-uncropped-sub.png)
 
@@ -221,6 +223,8 @@ or stale rows and the frames decode bit-exact.
 | 4K | 3840x2160 | 10-bit | 23.98p, 29.97p | clean (29.97p: 3 drops in 483 frames) |
 | 4K | 3840x2160 | 12-bit | 23.98p | clean (373/374) |
 | FHD | Full frame 2256x1268 | 12-bit, 14-bit | 29.97p | clean |
+| FHD | 1920x1080 | 10-bit | 23.98p | all 207 frames recorded; one decoded and looked at (v5.142) |
+| FHD, HFR on | 4K raw uncropped 2240x3780 | 10-bit | 23.98p | 1503/1503 in 62.6 s; frames from the start and end decoded clean |
 | 4K | tall / wide sizes: 16:9, Tall, Wide, Wide 16:9, Open gate | 10-bit | 23.98p | clean, see [4k-frame-height.md](4k-frame-height.md) |
 
 **Uncompressed**

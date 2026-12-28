@@ -29,7 +29,8 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 - No dual ISO (no per-line ISO control found), no FPS override (other than recording Canon's own HFR), no follow focus / focus end point, no ML beeps in
   movie mode. Motion detect and trap focus use the frame centre only.
 - With a raw mode ON, REC records raw or, if Canon's movie size doesn't fit the mode, nothing (with HFR, Canon records
-  too unless Canon recording is Raw only). No raw at 1080p 50p / 59.94p.
+  too unless Canon recording is Raw only). No raw at 1080p 50p / 59.94p; Canon can come
+  back at 59.94p when its High Frame Rate goes off, so check the frame rate before 1080p raw.
 - Doom: one game per power-on; disable the module when not playing.
 - Lossless clips need the PC converter (Windows `crx2mlv-gui.exe` from the
   [crx2mlv release](https://github.com/rizmarino/magiclantern-eosr/releases/tag/crx2mlv-win-v1.0), or
