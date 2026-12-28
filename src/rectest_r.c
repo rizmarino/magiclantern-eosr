@@ -44,6 +44,7 @@
 #endif
 #include "hfrtall_r.h"   /* v5.43 taller HFR readout (host: glue.c stubs) */
 #include "hfrsolo_r.h"   /* v5.103 HFR raw without Canon's recording */
+#include "caf_r.h"       /* v5.146 contrast AF in 4K raw uncropped */
 
 #ifndef RT_HOST
 static void *(*const ErscCreateLockEntry)(uint32_t *ids, int n) = (void *)0xE054761F;
@@ -310,7 +311,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.145"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.146"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -1259,6 +1260,59 @@ static void rt_fps_of(uint32_t period_us, uint32_t *nom, uint32_t *den)
         uint32_t p = (uint32_t)(1000000ULL * c[i][1] / c[i][0]);
         if (period_us > p - p / 50 && period_us < p + p / 50) { *nom = c[i][0]; *den = c[i][1]; return; }
     }
+}
+
+/* v5.146 contrast AF (caf_r.c): sharpness of the centre of the frame just completed. 24 row pairs, 8 rows apart, 224 green pixels
+ * each, over the middle fifth: squared differences over 4 px and between the two rows, over the mean squared (so exposure
+ * doesn't matter). ~27 KB of uncached reads; the next frame overwrites these rows ~20 ms after the IRQ. */
+#define CAF_NPX 224
+static CONFIG_INT("r.rawrec.uncropaf", rr_caf_on, 1);
+int rr_caf_live(void)
+{
+    return rr_caf_on && rr_mode == RR_M_UNCROP && rr_active && c_hfr && rr_t0_ms && !rr_stop && hook_on && c_bpp <= 12 && c_bpp >= 10;
+}
+static void caf_row(uint32_t row, uint32_t x, int16_t *out)     /* green of an even row: odd columns; x multiple of 16 */
+{
+    const volatile uint32_t *p = (const volatile uint32_t *)(ubuf + row * pitch + x * c_bpp / 8);
+    uint64_t acc = 0;
+    int have = 0;
+    const uint32_t mask = (1u << c_bpp) - 1;
+    for (int i = 0; i < CAF_NPX * 2; i++)
+    {
+        if (have < c_bpp) { acc |= (uint64_t)*p++ << have; have += 32; }
+        if (i & 1) out[i >> 1] = (uint32_t)acc & mask;
+        acc >>= c_bpp; have -= c_bpp;
+    }
+}
+int rr_caf_sample(uint32_t *last)
+{
+    uint32_t n = irq_n;
+    if (!*last) *last = n;                                      /* start with the next frame */
+    if (n == *last) return RR_CAF_WAIT;
+    *last = n;
+    if (c_cw < CAF_NPX * 2 + 64 || c_ch < 400) return -1;
+    static int16_t a[CAF_NPX], b[CAF_NPX];
+    uint32_t x = ((c_x0 + c_cw / 2 - CAF_NPX) & ~15u), y0 = (c_y0 + c_ch * 2 / 5) & ~1u, dy = (c_ch / 5 / 24) & ~1u;
+    uint64_t sh = 0, sv = 0;
+    uint32_t sum = 0;
+    for (int r = 0; r < 24; r++)
+    {
+        caf_row(y0 + r * dy, x, a);
+        caf_row(y0 + r * dy + 8, x, b);
+        for (int i = 0; i < CAF_NPX; i++)
+        {
+            int d = a[i] - b[i];
+            sv += d * d; sum += a[i] + b[i];
+            if (i < 2) continue;
+            d = a[i] - a[i - 2]; sh += d * d;
+            d = b[i] - b[i - 2]; sh += d * d;
+        }
+    }
+    if (d20(RT_DMA_TIMER(), irq_t) > 14000) return RR_CAF_WAIT; /* started or ran late: maybe half the next frame */
+    const int black = RT_BLACK14 >> (14 - c_bpp);
+    int mean = (int)(sum / (24 * 2 * CAF_NPX)) - black;
+    if (mean < 2 << (c_bpp - 10)) return -2;
+    return (int)MIN((sh + 2 * sv) * 100000 / (24 * 2 * CAF_NPX) / (uint32_t)(mean * mean), 100000000);
 }
 
 static uint32_t rr_hfr_obt(void) { return RR_H33_11(hfrtall_33()) ? 46 : RR_OB_TOP_HFR; }   /* HFR MEM1: top optical-black rows */
@@ -4231,6 +4285,7 @@ done:
     rt_pack_restore();
     if (hfrsolo_held())                     /* v5.103 Raw only: back to HFR standby (Canon's RecStop mode change), tap still on */
     {
+        caf_wait_idle();                    /* v5.146 */
         int ms = 0, r = hfrsolo_leave(&ms);
         rt_printf("HFR raw only: switched back %s in %d ms: mode %d slot %d HD %d\n", r == 0 ? "OK" : r == 1 ? "by Canon HFR off/on" : "FAILED",
                   ms, RR_SMODE(), RR_SLOT(), RR_HD());
@@ -4591,6 +4646,7 @@ int handle_rawrec_keys(struct event *event)
     }
     if (!rr_on && !rr_hfr_on && !t4_pmode) return 1;   /* v5.67: RAW video (R), HFR raw (R), 4K tall/wide (R): one at a time */
     int p = event->param;
+    if (caf_key(p)) return rr_key_log(p, 1);    /* v5.146: half-press / AF-ON in an uncropped clip = ML's contrast AF */
     if (p == 0x9D) return 1;            /* GMT_OLC_INFO_CHANGED: Canon-internal, frequent */
     if (p != RR_KEY_REC_PRESS && p != RR_KEY_REC_NOTIFY && p != RR_KEY_REC_UNPRESS) return rr_key_log(p, 0);
     if (!lv || gui_menu_shown()) return rr_key_log(p, 0);
@@ -5717,6 +5773,13 @@ static struct menu_entry rr_menu[] = {
                 .update  = rr_hfrsh_update,
                 .help    = "Exposure of the clip: Canon's dial stops at 1/125 here.",
                 .help2   = "Standby can't go below ~1/60: the clip may be brighter.",
+            },
+            {
+                .name    = "Autofocus in REC",
+                .priv    = &rr_caf_on,
+                .max     = 1,
+                .help    = "Half-press or AF-ON while recording: focus once on the centre.",
+                .help2   = "The search shows in the clip. Lens on AF. Doesn't follow.",
             },
             {
                 .name    = "Data rate",

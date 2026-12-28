@@ -76,6 +76,7 @@ ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrc1_r.o     # v5.101 Debug > HFR C1 stage / 
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/d8_colour_probe.o   # v5.100 Debug > DIGIC 8 colour probe (done 2026-12-10; to R_OLD v5.127 for the CRX mem test's room)
 endif
 endif
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/caf_r.o        # v5.146 Movie > 4K raw uncropped > Autofocus in REC (contrast AF)
 ifdef R_LENS
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/lenstest_r.o   # v5.145 Debug > Lens test in REC (step 1 of ML contrast AF; test build only)
 endif
