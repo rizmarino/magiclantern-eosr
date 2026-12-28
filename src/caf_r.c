@@ -2,7 +2,7 @@
  *
  * Canon's HFR readout has no dual-pixel AF data, so Canon can't focus there. Canon does still move the lens on
  * PROP_LV_LENS_DRIVE_REMOTE (v5.145, clip M28-1428), so ML searches the contrast peak itself: half-press or AF-ON while
- * recording = one search in the centre of the picture (caf_core.h), then hold. The keys are kept from Canon meanwhile.
+ * recording = one search (caf_core.h) at Canon's AF point as it stood before the clip (v5.148; box on screen), then hold. The keys are kept from Canon meanwhile.
  * Contrast is read from MEM1, the frame being recorded, right after its frame-end IRQ (rr_caf_sample, rectest_r.c). */
 #include "dryos.h"
 #include "menu.h"
@@ -10,6 +10,8 @@
 #include "lens.h"
 #include "fio-ml.h"
 #include "propvalues.h"
+#include "bmp.h"
+#include "vram.h"
 #include "property.h"
 #include "caf_r.h"
 #include "caf_core.h"
@@ -18,8 +20,9 @@
 #define MEM(x) (*(volatile uint32_t *)(x))
 #endif
 #define CAF_LOG     "ML/LOGS/CAF.TXT"
-#define CAF_LOGLEN  4000
+#define CAF_LOGLEN  8000
 #define CAF_MAX_MS  12000
+#define CAF_PEEK_MS 100     /* from here on the frames may show the lens on its way */
 #define CAF_LAG_MS  190     /* step command -> first frame that shows it: 4-4.5 frames (M28-1428 vs LENSTEST.TXT) */
 
 extern int lens_focus(int num_steps, int stepsize, int wait, int extra_delay);
@@ -40,6 +43,69 @@ static void caf_add(const char *fmt, ...)
     caf_len += COERCE(n, 0, 158);
 }
 
+/* ---- v5.148 where to focus: Canon's AF point (PROP_LV_AFFRAME, 1240 bytes on the R, so ML's own handlers for it stay off).
+ * One read-only property slave copies the first words: sensor size 6720x4480, then x, y, w, h of the frame. The clip is the
+ * middle 3780 rows of the sensor. Fixed at the clip start: Canon's AF point doesn't follow the picture while recording. */
+extern void *_prop_cleanup(void *token, unsigned property);
+static volatile uint32_t caf_pt[6];
+static volatile int caf_pt_n;
+static void *caf_pt_token;
+static int caf_fx = 500, caf_fy = 500;      /* box centre in the picture, permille */
+static volatile int caf_res;                /* box: 0 idle, 1 searching, 2 in focus, 3 not found */
+static void caf_pt_tok(void *token) { caf_pt_token = token; }
+static void *caf_pt_handler(unsigned property, void *priv, void *addr, unsigned len)
+{
+    if (len >= 24) { memcpy((void *)caf_pt, addr, 24); caf_pt_n++; }
+    return _prop_cleanup(caf_pt_token, property);
+}
+static void caf_pt_place(void)
+{
+    int w = caf_pt[0], h = caf_pt[1], x = caf_pt[2] + caf_pt[4] / 2, y = caf_pt[3] + caf_pt[5] / 2;
+    caf_fx = caf_fy = 500;
+    if (!caf_pt_n || w != 6720 || h != 4480 || x <= 0 || x >= w || y <= 0 || y >= h) return;
+    caf_fx = COERCE(x * 1000 / w, 60, 940);
+    caf_fy = COERCE((y - 350) * 1000 / 3780, 60, 940);
+}
+
+/* the box on screen while an uncropped clip records (live view = the whole clip picture); every 250 ms from rr_status */
+static int caf_bx, caf_by, caf_bw, caf_bh, caf_bcol;
+static void caf_box(int col)
+{
+    bmp_draw_rect(col, caf_bx, caf_by, caf_bw, caf_bh);
+    bmp_draw_rect(col, caf_bx + 1, caf_by + 1, caf_bw - 2, caf_bh - 2);
+}
+void caf_tick(int uncrop, int standby, int menu, int tick)
+{
+    static int reg, was;
+    if (uncrop && standby && !reg)
+    {
+        static unsigned id[1] = { PROP_LV_AFFRAME };
+        reg = 1;
+        prop_register_slave(id, 1, caf_pt_handler, 0, caf_pt_tok);
+    }
+    int live = rr_caf_live() && !ml_shutdown_requested;
+    if (live && !was) { caf_pt_place(); rr_caf_place(caf_fx, caf_fy); caf_res = 0; }
+    was = live;
+    if (menu) { caf_bcol = 0; return; }     /* the menu wipes it */
+    if (!live)
+    {
+        if (caf_bcol) caf_box(COLOR_EMPTY);
+        caf_bcol = 0;
+        return;
+    }
+    int col = caf_res == 1 ? COLOR_YELLOW : caf_res == 2 ? COLOR_GREEN1 : caf_res == 3 ? COLOR_RED : COLOR_WHITE;
+    if (col == caf_bcol && tick % 8) return;
+    struct vram_info *v = get_yuv422_vram();        /* also refreshes the overlay geometry */
+    if (!v || !vram_lv.width || !vram_lv.height) return;
+    int x0 = LV2BM_X(vram_lv.width * (caf_fx - 50) / 1000), x1 = LV2BM_X(vram_lv.width * (caf_fx + 50) / 1000);
+    int y0 = LV2BM_Y(vram_lv.height * (caf_fy - 50) / 1000), y1 = LV2BM_Y(vram_lv.height * (caf_fy + 50) / 1000);
+    if (x1 - x0 < 8 || y1 - y0 < 8) return;
+    if (caf_bcol && (x0 != caf_bx || y0 != caf_by)) caf_box(COLOR_EMPTY);
+    caf_bx = x0; caf_by = y0; caf_bw = x1 - x0; caf_bh = y1 - y0;
+    caf_box(col);
+    caf_bcol = col;
+}
+
 static int caf_go(void) { return rr_caf_live() && !ml_shutdown_requested && !gui_menu_shown(); }
 
 /* one new frame's contrast; -1 = the clip ended, -2 = too dark */
@@ -56,30 +122,40 @@ static int caf_frame(uint32_t *last)
     return -1;
 }
 
+static struct caf_io caf_c;
 static int caf_measure(void)                /* wait until the lens is still: two frames within 2 % (at most 7) */
 {
     uint32_t last = 0;
-    while ((int)get_ms_clock() - caf_t_step < CAF_LAG_MS) { if (!caf_go()) return -1; msleep(10); }     /* before that it looks still */
-    int a = caf_frame(&last);
-    if (a < 0) return a;
+    int a;
+    while ((int)get_ms_clock() - caf_t_step < CAF_PEEK_MS) { if (!caf_go()) return -1; msleep(10); }
+    for (;;)                                /* before CAF_LAG_MS the picture can look still although the lens isn't */
+    {
+        a = caf_frame(&last);
+        if (a < 0) return a;
+        if (a > caf_c.peek) caf_c.peek = a;
+        if ((int)get_ms_clock() - caf_t_step >= CAF_LAG_MS) break;
+    }
     for (int i = 0; i < 6; i++)
     {
         int b = caf_frame(&last), d = b > a ? b - a : a - b;
         if (b < 0) return b;
         a = b;
+        if (a > caf_c.peek) caf_c.peek = a;
         if (d * 50 <= b) break;
     }
-    caf_add(" %d", a);
+    if (caf_c.peek > a + a / 4) caf_add(" (%d)%d", caf_c.peek, a);
+    else caf_add(" %d", a);
     return a > 0 ? a : 1;
 }
 
-static int caf_step_lens(int dir, int size)
+static int caf_step_lens(int dir, int size, int n)
 {
     if (!caf_go()) return 0;
-    caf_add(" %s%d", dir > 0 ? "+" : "-", size);
-    /* v5.147: the smallest step moves this lens ~1/16 of the middle one: 3 at a time (27-34 steps, 9-11.5 s in v5.146) */
-    int r = lens_focus(size == 1 ? dir * 3 : dir, size, 0, 0);
-    caf_t_step = (int)get_ms_clock() - 80;      /* lens_focus sleeps 80 ms after each */
+    caf_add(n > 1 ? " %s%dx%d" : " %s%d", dir > 0 ? "+" : "-", size, n);
+    int gap = size == 3 && n > 1 ? 160 : 80;    /* several big ones: as far apart as v5.145 sent them */
+    int r = 1;
+    for (int i = 0; i < n && r; i++) r = caf_go() && lens_focus(dir, size, 0, gap);     /* one by one: a stopped clip ends it at once */
+    caf_t_step = (int)get_ms_clock() - gap;     /* lens_focus sleeps that long after each */
     return r;
 }
 
@@ -88,18 +164,24 @@ static int caf_timeup(void) { return (int)get_ms_clock() - caf_t0 > CAF_MAX_MS; 
 static void caf_once(void)
 {
     static const char *res[] = { "in focus", "clip ended", "no peak found", "lens step refused", "took too long" };
-    struct caf_io c = { .step = caf_step_lens, .measure = caf_measure, .timeup = caf_timeup };
+    /* + = nearer. Close to the near end: the long way first. No distance known = nearer first */
+    int dist0 = lens_info.focus_dist;
+    caf_c = (struct caf_io){ .step = caf_step_lens, .measure = caf_measure, .timeup = caf_timeup, .dir = dist0 > 0 && dist0 < 100 ? -1 : 1 };
     caf_t0 = get_ms_clock();
     caf_t_step = caf_t0 - CAF_LAG_MS;
     uint32_t o = MEM(0x7B18);
     caf_add("\nAF at %d ms: %s, MF %d servo %d job %d, Canon AF state %d, dist %d\n ", caf_t0, lens_info.name, is_manual_focus(),
-            is_continuous_af(), (int)lens_info.job_state, o > 0x1000 && o < 0x40000000 ? (int)MEM(o + 0x1C) : -1, (int)lens_info.focus_dist);
+            is_continuous_af(), (int)lens_info.job_state, o > 0x1000 && o < 0x40000000 ? (int)MEM(o + 0x1C) : -1, dist0);
+    caf_add(" AF point %s: %d %d %d %d %d %d (%d changes) -> box centre %d %d permille\n ", caf_pt_n ? "read" : "NOT read", (int)caf_pt[0], (int)caf_pt[1],
+            (int)caf_pt[2], (int)caf_pt[3], (int)caf_pt[4], (int)caf_pt[5], caf_pt_n, caf_fx, caf_fy);
     if (is_manual_focus()) { caf_add("lens on MF\n"); NotifyBox(2000, "AF: the lens is set to MF"); return; }
     caf_dark = 0;
-    int r = caf_run(&c);
+    caf_res = 1;
+    int r = caf_run(&caf_c);
     if (!caf_go()) r = CAF_STOPPED;
-    caf_add("\n  %s: %d steps in %d ms, contrast start %d best %d end %d, dist %d\n", res[r], c.steps, (int)get_ms_clock() - caf_t0,
-            c.start, c.best, c.last, (int)lens_info.focus_dist);
+    caf_res = r == CAF_OK ? 2 : 3;
+    caf_add("\n  %s: %d steps in %d ms, contrast start %d best %d end %d, dist %d\n", res[r], caf_c.steps, (int)get_ms_clock() - caf_t0,
+            caf_c.start, caf_c.best, caf_c.last, (int)lens_info.focus_dist);
     if (caf_dark && caf_go()) { caf_add("  too dark\n"); NotifyBox(2000, "AF: too dark"); }
     else if (r != CAF_OK && r != CAF_STOPPED) NotifyBox(2000, "AF: no focus found");
 }

@@ -311,7 +311,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.147"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.148"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -1262,10 +1262,13 @@ static void rt_fps_of(uint32_t period_us, uint32_t *nom, uint32_t *den)
     }
 }
 
-/* v5.146 contrast AF (caf_r.c): sharpness of the centre of the frame just completed. 24 row pairs, 8 rows apart, 224 green pixels
- * each, over the middle fifth: squared differences over 4 px and between the two rows, over the mean squared (so exposure
- * doesn't matter). ~27 KB of uncached reads; the next frame overwrites these rows ~20 ms after the IRQ. */
-#define CAF_NPX 224
+/* v5.146 contrast AF (caf_r.c): sharpness of a box in the frame just completed (v5.148: a tenth of the picture each way, at
+ * Canon's AF point). 32 row pairs, 8 rows apart, 112 green pixels each: squared differences over 4 px and between the two rows, over the mean squared (so exposure
+ * doesn't matter). ~18 KB of uncached reads; the next frame overwrites these rows ~20 ms after the IRQ. */
+#define CAF_NPX 112
+#define CAF_NR  32
+static int rr_caf_fx = 500, rr_caf_fy = 500;
+void rr_caf_place(int fx, int fy) { rr_caf_fx = fx; rr_caf_fy = fy; }
 static CONFIG_INT("r.rawrec.uncropaf", rr_caf_on, 1);
 int rr_caf_live(void)
 {
@@ -1292,10 +1295,12 @@ int rr_caf_sample(uint32_t *last)
     *last = n;
     if (c_cw < CAF_NPX * 2 + 64 || c_ch < 400) return -1;
     static int16_t a[CAF_NPX], b[CAF_NPX];
-    uint32_t x = ((c_x0 + c_cw / 2 - CAF_NPX) & ~15u), y0 = (c_y0 + c_ch * 2 / 5) & ~1u, dy = (c_ch / 5 / 24) & ~1u;
+    uint32_t bh = c_ch / 10, dy = ((bh - 10) / CAF_NR) & ~1u;
+    uint32_t x = (c_x0 + COERCE((int)(c_cw * rr_caf_fx / 1000) - CAF_NPX, 0, (int)c_cw - 2 * CAF_NPX - 16) + 15) & ~15u;
+    uint32_t y0 = (c_y0 + COERCE((int)(c_ch * rr_caf_fy / 1000) - (int)bh / 2, 0, (int)(c_ch - bh))) & ~1u;
     uint64_t sh = 0, sv = 0;
     uint32_t sum = 0;
-    for (int r = 0; r < 24; r++)
+    for (int r = 0; r < CAF_NR; r++)
     {
         caf_row(y0 + r * dy, x, a);
         caf_row(y0 + r * dy + 8, x, b);
@@ -1310,9 +1315,9 @@ int rr_caf_sample(uint32_t *last)
     }
     if (d20(RT_DMA_TIMER(), irq_t) > 14000) return RR_CAF_WAIT; /* started or ran late: maybe half the next frame */
     const int black = RT_BLACK14 >> (14 - c_bpp);
-    int mean = (int)(sum / (24 * 2 * CAF_NPX)) - black;
+    int mean = (int)(sum / (CAF_NR * 2 * CAF_NPX)) - black;
     if (mean < 2 << (c_bpp - 10)) return -2;
-    return (int)MIN((sh + 2 * sv) * 100000 / (24 * 2 * CAF_NPX) / (uint32_t)(mean * mean), 100000000);
+    return (int)MIN((sh + 2 * sv) * 100000 / (CAF_NR * 2 * CAF_NPX) / (uint32_t)(mean * mean), 100000000);
 }
 
 static uint32_t rr_hfr_obt(void) { return RR_H33_11(hfrtall_33()) ? 46 : RR_OB_TOP_HFR; }   /* HFR MEM1: top optical-black rows */
@@ -4378,6 +4383,7 @@ static void rr_status_task(void *unused)
         hfrtall_canon_size(rr_canon_size_want(), rr_size_pick, !rr_active && !rr_hfr_req && !rt_busy && !RECORDING && lv && lv_movie_select == LVMS_ENABLE_MOVIE);
         hfrtall_canon_want(rr_canon_hfr_want(), rr_size_pick, !rr_active && !rr_hfr_req && !rt_busy && lv && lv_movie_select == LVMS_ENABLE_MOVIE);
         hfrtall_overlay_tick(gui_menu_shown(), tick);   /* v5.65: black bar over the light-blue band (HFR REC, centred) */
+        caf_tick(rr_mode == RR_M_UNCROP && rr_caf_on, !rr_active && !rr_hfr_req && !rt_busy && lv && lv_movie_select == LVMS_ENABLE_MOVIE, gui_menu_shown(), tick);   /* v5.148 */
         if (rr_h33_on && !rr_active && !rr_hfr_req && rr_h33_restore())   /* v5.42: Canon was still in mode 9 at the clip end */
             rr_hfr_bc("t=%d HFR rows: Canon's 3x5 words restored after Canon left mode 9\n", get_ms_clock());
         if (++tick % 4 == 0 && !rr_active && !rt_osd_run && !rt_busy && (rr_diag || sp_mode)) rr_key_flush();   /* no card writes of ours during a recording; v18: key log only with REC diagnostics; v20: or silent pictures on */
@@ -5778,8 +5784,8 @@ static struct menu_entry rr_menu[] = {
                 .name    = "Autofocus in REC",
                 .priv    = &rr_caf_on,
                 .max     = 1,
-                .help    = "Half-press or AF-ON while recording: focus once on the centre.",
-                .help2   = "The search shows in the clip. Lens on AF. Doesn't follow.",
+                .help    = "Half-press or AF-ON while recording: focus once in the box.",
+                .help2   = "Box = Canon's AF point, set it before REC. Lens on AF.",
             },
             {
                 .name    = "Data rate",
