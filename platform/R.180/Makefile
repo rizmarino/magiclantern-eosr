@@ -76,6 +76,9 @@ ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrc1_r.o     # v5.101 Debug > HFR C1 stage / 
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/d8_colour_probe.o   # v5.100 Debug > DIGIC 8 colour probe (done 2026-12-10; to R_OLD v5.127 for the CRX mem test's room)
 endif
 endif
+ifdef R_LENS
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/lenstest_r.o   # v5.145 Debug > Lens test in REC (step 1 of ML contrast AF; test build only)
+endif
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/tall4k_r.o     # v4.61 taller 4K: Movie > RAW video (R) > 4K frame height + Debug > Taller 4K tests
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/fastro_r.o     # v5.119 Movie > RAW video (R) / 4K tall/wide (R) > Fast readout (4K AF-off line HD 1270, card t_6215ae9b stage E)
 # v4.88: test-only code in crxtest_r / silenttest_r / rectest_r / tall4k_r sits under #ifdef R_TESTS (not built)
