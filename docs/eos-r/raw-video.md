@@ -83,7 +83,7 @@ from the clip by itself. The picture is as sharp as cropped 4K up and down, and 
 half the fine-detail contrast of cropped 4K (measured on one scene).
 
 1. Canon: movie mode, video system NTSC, Movie rec size **Full HD**.
-2. ML: Movie > **4K raw uncropped (less sharp)** ON, right after power-on (before any HFR clip). Close the ML menu and
+2. ML: Movie > **4K raw uncropped (less sharp)** ON. Close the ML menu and
    wait ~5 s: ML turns Canon's High Frame Rate on. The menu line then says "Ready".
 3. Press **REC** to start and again to stop. No audio, no Canon MP4.
 
@@ -118,10 +118,9 @@ fine horizontal detail.
 1. Canon: movie mode, Movie rec size **Full HD** (119.88P; 100P needs Video system PAL). ML turns High Frame Rate on.
    Manual focus: Canon's HFR recording has no AF.
 2. ML: Movie > **HFR** ON, **Canon recording: Raw only**, Bit depth **10-bit**. HFR clips are always lossless with the Direct source. No audio, no pre-record.
-3. For **3x3 1080p** or **3x3 full**: pick it right after power-on, **before the first HFR REC**, close the menu and
-   wait for "ready" on the HFR rows line (ML restarts Canon's HFR by itself, ~3 s). After any HFR REC Canon changes a
-   sensor timing value and the taller sets can't be applied until the next power-on (the menu line then says "not
-   applied: power off/on, pick first", and a clip recorded anyway is 786 rows; its end message says so). After one
+3. For **3x3 1080p** or **3x3 full**: pick it, close the menu and
+   wait for "ready" on the HFR rows line (ML restarts Canon's HFR by itself, ~3 s). If the menu line says "not
+   applied: power off/on, pick first", restart the camera and pick it again. After one
    clip with a taller set, it comes back by itself at the next power-on.
 4. Press **REC** to start and again to stop (`M<day>-<hhmm>.MLV`; the frame rate is in the file). With Canon MP4 +
    raw, letting Canon stop also stops ML. Between clips ML waits ~3 s for the camera to settle.
@@ -132,7 +131,7 @@ fine horizontal detail.
 
 | Entry | Choices | Notes |
 |---|---|---|
-| HFR rows | Canon 3 of 5, 3x3 top, 3x3 centred, 3x3 1080p ~89fps, 3x3 full ~78fps | 3x3 = square pixels (2304x786). 1080p (2304x1106, 89.18 fps) and full (2304x1290, 77.70 fps) read more rows at a lower rate, NTSC only, picked before the first HFR REC of a power-on (step 3); ML turns Canon's HFR off and on itself to switch |
+| HFR rows | Canon 3 of 5, 3x3 top, 3x3 centred, 3x3 1080p ~89fps, 3x3 full ~78fps | 3x3 = square pixels (2304x786). 1080p (2304x1106, 89.18 fps) and full (2304x1290, 77.70 fps) read more rows at a lower rate, NTSC only (step 3); ML turns Canon's HFR off and on itself to switch |
 | Bit depth | 14 / 12 / 10-bit | one setting for all raw modes; 14-bit records as 12 |
 | Canon recording | Canon MP4 + raw / Raw only | Raw only: no Canon clip, more card speed for raw, no 7:29 limit; works with every HFR rows setting |
 | HFR tall screen | Canon (stretched) / Square pixels | under **Advanced...**: REC screen and Canon MP4 for 1080p / full in square pixels (default), centred with black bars |

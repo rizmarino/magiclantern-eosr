@@ -752,6 +752,18 @@ static void ht_sh_sync(int rows)
     ht_log("t=%d HFR shutter: %d rows (0 = Canon's dial), code %x %x %x, mode %d\n", get_ms_clock(), rows, v[0], v[1], v[2], (int)HT_SMODE());
 }
 
+/* v5.143: after an HFR REC with Canon's 786 rows Canon leaves the frame length words of the active per-gain list (w28 0x50,
+ * w29 0x80; value in the high half, register in the low half) a line or two longer (camera v5.105, v5.132, v5.142: +1, +2).
+ * Every taller set replaces both words and ht_restore writes the ROM values, so only this small change is accepted. */
+static int ht_canon_trim(uint32_t rom, uint32_t ram, uint32_t old)
+{
+    if (rom < 0xE1C62B00u || rom > 0xE1C63064u) return 0;
+    uint32_t reg = old & 0xFFFF;
+    if ((reg != 0x1400 && reg != 0x2001) || (ram & 0xFFFF) != reg) return 0;
+    int d = (int)(ram >> 16) - (int)(old >> 16);
+    return d >= -4 && d <= 4;
+}
+
 static void ht_restore(const char *why);
 /* standby (mode 8): check every old value, then write; 1 = applied */
 static int ht_apply(int sel)
@@ -767,7 +779,10 @@ static int ht_apply(int sel)
     for (unsigned i = 0; i < HT_NW; i++)
     {
         uint32_t rom = ht_w[i].sz == 2 ? *(volatile uint16_t *)ht_w[i].rom : MEM(ht_w[i].rom);
-        if (ht_rd(i) != ht_w[i].old || rom != ht_w[i].old)
+        uint32_t ram = ht_rd(i);
+        if (rom == ht_w[i].old && ram != rom && ht_new(i, col) != ht_w[i].old && ht_canon_trim(ht_w[i].rom, ram, rom))
+            ht_log("  %08x: RAM %x, Canon's trim of %x: accepted\n", (int)ht_w[i].rom, (int)ram, (int)rom);
+        else if (ram != ht_w[i].old || rom != ht_w[i].old)
         { bad++; ht_log("  %08x: RAM %x ROM %x, want %x\n", (int)ht_w[i].rom, (int)ht_rd(i), (int)rom, (int)ht_w[i].old); }
     }
     int need_rec = ht_rows[col] != 786;
@@ -785,7 +800,6 @@ static int ht_apply(int sel)
         { bad++; ht_log("  MEM1 record 7: %s\n", ht_rec7 ? "unexpected" : "not mapped"); }
         if (!rc) bad += ht_code_check();
     }
-    /* v5.106: on the camera this has only been Canon's runtime 0x50 trim after an HFR REC (v5.50, v5.105) */
     if (bad) { snprintf(ht_state, sizeof(ht_state), "not applied: power off/on, pick first"); return 0; }
     if (need_rec && !ht_cpu1_probe(786)) { snprintf(ht_state, sizeof(ht_state), "cpu1 remap failed: not applied"); return 0; }
     for (unsigned i = 0; i < HT_NW; i++) if (ht_new(i, col) != ht_w[i].old) ht_wr(i, ht_new(i, col));

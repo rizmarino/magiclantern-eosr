@@ -24,8 +24,7 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 - C-RAW bursts held 10 s+ past a full buffer at a raised silent-burst rate can freeze the camera (RAW is fine).
 - LV silent pictures: 13 frames max; 12-bit tears in 4K.
 - **High frame rate raw** (Canon HFR, [raw-video.md](raw-video.md)): 2304x786 at 100 / 119.88 fps (binned, ~5 sensor
-  pixels per output pixel), or 2304x1106 / 2304x1290 at 89 / 78 fps (NTSC only, picked before the first HFR REC of a
-  power-on). Raw only keeps ~99.8 % of frames; with Canon's MP4 as well, ~70-77 %. Raw starts ~2.5-3 s after the REC
+  pixels per output pixel), or 2304x1106 / 2304x1290 at 89 / 78 fps (NTSC only). Raw only keeps ~99.8 % of frames; with Canon's MP4 as well, ~70-77 %. Raw starts ~2.5-3 s after the REC
   press; no audio, no AF. 12-bit at 119.88 fps in a detailed scene is at the card's limit (use 10-bit).
 - No dual ISO (no per-line ISO control found), no FPS override (other than recording Canon's own HFR), no follow focus / focus end point, no ML beeps in
   movie mode. Motion detect and trap focus use the frame centre only.
