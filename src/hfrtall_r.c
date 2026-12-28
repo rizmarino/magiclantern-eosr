@@ -140,11 +140,7 @@ static const struct ht_w ht_w[] = {
 static const uint16_t ht_rows[HT_NSEL] = { 1106, 1290, 786, 826, 786, 826, 786, 786, 786, 786, 1290, 2214, 2694, 3826 };   /* 7: records stay 786 */   /* MEM1 rows Canon switches to */
 static const uint16_t ht_vd[HT_NSEL]   = { 623, 715, 623, 623, 623, 623, 623, 463, 463, 463, 715, 1177, 1417, 2317 };
 static const uint8_t ht_col[HT_NSEL]   = { 0, 1, 2, 3, 3, 3, 3 };          /* 13..16: ht_new11 */
-#ifdef RT_RESEARCH
 #define HT_SEL(s) (((s) >= 3 && (s) <= 9) || ((s) >= 13 && (s) <= 16))
-#else
-#define HT_SEL(s) ((s) >= 3 && (s) <= 9)
-#endif
 static int ht_sensor_side(uint32_t rom) { return rom == 0xE1C61B5C || rom == 0xE1C61AA8 || rom == 0xE1C761A0 || rom == 0xE1C763A8; }
 static int ht_engine(uint32_t rom) { return rom >= 0xE1C67000 && rom < 0xE1C6B000; }
 static int ht_digic_side(uint32_t rom) { return ht_engine(rom) || rom == 0xE1C759F2; }
@@ -281,10 +277,8 @@ static const struct ht_c ht_c[] = {
     { 0xE06E239C, HC_MOVW, 11, 0x3B12F240 },   /* Warp (same file): 786 -> h */
     { 0xE06E26FC, HC_MOVW, 0,  0x3012F240 },   /* Warp size getter case 4 */
     { 0xE06E2758, HC_MOVW, 0,  0x3012F240 },   /* Warp size getter case 4 */
-#ifdef RT_RESEARCH
     { 0xE00921F6, HC_HW,   0,  0x62A5 },       /* v5.137 FUN_e0092140: live view path 6 flips 0xD11C per frame and clears job +0x28
                                                 * (display) on every other one: str r5,[r4,#0x28] -> nop */
-#endif
 };
 #define HT_NC (sizeof(ht_c) / sizeof(ht_c[0]))
 static int ht_code_on;
@@ -712,7 +706,6 @@ static int ht_cpu1_probe(uint32_t want)
     return !r && !r7 && v1 == want && v7 == want;
 }
 
-#ifdef RT_RESEARCH
 /* v5.140 HFR shutter (notes/hfr/shutter-decomp*.c): Canon's dial stops at 1/125 and its AE caps the exposure at the stock
  * 8341 us frame (table 0x022ED70C, slot 10), but the sensor side only needs exposure rows <= VD - 2 (FUN_e06caffc clamps).
  * FUN_e06c2786 hands AE's rows to the sensor state (0xEF48) for live view frames. ldr.w r0,[r4,#0x48]! + ldrh r0,[r0,#0xe]
@@ -758,7 +751,6 @@ static void ht_sh_sync(int rows)
     ht_sh_on = rows;
     ht_log("t=%d HFR shutter: %d rows (0 = Canon's dial), code %x %x %x, mode %d\n", get_ms_clock(), rows, v[0], v[1], v[2], (int)HT_SMODE());
 }
-#endif
 
 static void ht_restore(const char *why);
 /* standby (mode 8): check every old value, then write; 1 = applied */
@@ -825,9 +817,7 @@ static void ht_restore(const char *why)
     int col = ht_applied - 3;
     for (unsigned i = 0; i < HT_NW; i++) ht_wr(i, ht_w[i].old);
     if (ht_rows[col] != 786 && ht_rec && ht_rec7) ht_recs(786);
-#ifdef RT_RESEARCH
     ht_sh_sync(0);
-#endif
     ht_code_restore();
     ht_view_restore();
     ht_tab_sync(0);
@@ -898,6 +888,8 @@ void hfrtall_hb_start(void)
 CONFIG_INT("r.rawrec.hfrauto", hfrtall_auto, 1);
 static volatile int ht_hfr_prop = -1;
 PROP_HANDLER(PROP_MOVIE_HFR) { ht_hfr_prop = buf[0]; }
+int hfrtall_auto_force;                 /* v5.142: 4K raw uncropped: always automatic, whatever Auto Canon HFR says */
+#define HT_AUTO (hfrtall_auto || hfrtall_auto_force)
 static int ht_auto_sel = -1, ht_auto_phase, ht_auto_t;    /* phase 0 watch, 1 off sent, 2 on sent, 3 done, 4 gave up */
 static void ht_auto_req(int v, const char *why)
 {
@@ -937,7 +929,28 @@ static void ht_auto_step(int stby)
     }
 }
 
-int hfrtall_auto_busy(void) { return hfrtall_auto && ht_auto_sel > 0 && ht_auto_phase < 3; }   /* v5.60: REC message */
+/* v5.142 (riz): the raw mode picked in ML's menu sets Canon's High Frame Rate: want 1 on, 0 off, -1 leave it. Requests stop
+ * once Canon has it (or after 3 tries) until want changes, so a later change in Canon's own menu is never fought. Taller
+ * sets have their own sequence (ht_auto_step). Nothing is sent while a taller set is still in Canon's tables. Standby
+ * built for other rows (a taller set was just dropped): off, then on again. */
+void hfrtall_canon_want(int want, int ready)
+{
+    static int last = -2, done, tries; static uint32_t t;
+    uint32_t now = get_ms_clock(), m = HT_SMODE();
+    if (want != last) { last = want; done = 0; tries = 0; t = now; }
+    if (want < 0 || done || ml_shutdown_requested) return;
+    if (!ready || gui_menu_shown() || ht_applied || ht_hfr_prop < 0) { t = now; return; }
+    int bad = want == 1 && ht_hfr_prop == 1 && m == 8 && !hfrtall_alt_ok();
+    if (ht_hfr_prop == want && !bad) { done = 1; return; }
+    int v = bad ? 0 : want;
+    if (m != (v ? 7u : 8u)) { t = now; return; }         /* on: from FHD movie; off: from HFR standby */
+    if (now - t < 1500) return;
+    if (++tries > 3) { done = 1; ht_log("t=%d raw mode: Canon HFR still %d, giving up\n", (int)now, ht_hfr_prop); return; }
+    t = now;
+    ht_auto_req(v, bad ? "standby has other rows" : "raw mode picked in ML's menu");
+}
+
+int hfrtall_auto_busy(void) { return HT_AUTO && ht_auto_sel > 0 && ht_auto_phase < 3; }   /* v5.60: REC message */
 
 /* v5.60 boot resume: the camera-proven taller sets (3 1080p, 4 full) come back by themselves at the next power-on once
  * the set has finished an HFR REC, instead of 'select it again (boot safety)'. Not after a power-on that applied a set
@@ -970,7 +983,7 @@ static int ht_boot_resume(int sel)      /* first tick of the power-on: 1 = apply
     int saved = hfrtall_ses, last = ht_ses_read();
     int clean = last <= saved;          /* also: no file (-1) */
     hfrtall_ses = MAX(saved, last) + 1;
-    int ok = clean && (sel == 3 || sel == 4) && sel == hfrtall_okset;
+    int ok = clean && (sel == 3 || sel == 4 || sel == 16) && sel == hfrtall_okset;   /* v5.142: 16 = 4K raw uncropped */
     if (!clean) hfrtall_okset = 0;      /* proven again only by a REC that finishes */
     if (sel >= 3 || !clean)
         ht_log("t=%d boot: power-on %d, last apply in %d, last clean shutdown %d: %s, set %d (proven %d): %s\n", get_ms_clock(),
@@ -1145,7 +1158,7 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
     else if (sel != last_sel) { session_ok = 1; last_sel = sel; }
     if (ht_rec_pending && idle && HT_SMODE() != 9)
     {   /* v5.60: Canon is back out of HFR REC and ML's clip ended: the body survived a REC with this set */
-        if (ht_rec_pending == 3 || ht_rec_pending == 4) hfrtall_okset = ht_rec_pending;
+        if (ht_rec_pending == 3 || ht_rec_pending == 4 || ht_rec_pending == 16) hfrtall_okset = ht_rec_pending;
         ht_log("t=%d REC with set %d finished (mode %d), back at the next power-on: %s\n", get_ms_clock(), ht_rec_pending,
                (int)HT_SMODE(), hfrtall_okset == ht_rec_pending ? "yes" : "no (test set)");
         ht_rec_pending = 0;
@@ -1153,7 +1166,7 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
     int want = ok && session_ok && HT_SEL(sel) ? sel : 0;
     if (hfrtall_view > 1) hfrtall_view = 1;                           /* v5.58: v5.57's 'centred' (2) is gone */
     if (want != ht_auto_sel) { ht_auto_sel = want; ht_auto_phase = 0; ht_auto_t = get_ms_clock(); }
-    if (!session_ok && ok && HT_SEL(sel)) { snprintf(ht_state, sizeof(ht_state), "select it again (boot safety)"); return; }
+    if (!session_ok && ok && HT_SEL(sel)) { snprintf(ht_state, sizeof(ht_state), "turn it off and on (boot safety)"); return; }
     uint32_t m = HT_SMODE();
     if (ht_applied && ht_applied != want && idle && m != 9) ht_restore(want ? "setting changed" : "setting off / raw off");
     /* PAL (slot 1 standby -> slot 11 REC) would send the 3x3 k2 words and the taller record with slot 11's 786-row
@@ -1179,12 +1192,10 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
             if (ht_view_wanted(want) && (!ht_view_on || ht_view_cen != hfrtall_cen)) ht_view_apply(ht_rows[want - 3], HT_11(want - 3));
             else if (!ht_view_wanted(want) && ht_view_on) ht_view_restore();
             ht_tab_sync(ht_tab_want(want));    /* v5.56: follows the menu, survives an LV restart */
-#ifdef RT_RESEARCH
             ht_sh_sync(ht_sh_rows(want));      /* v5.140 */
-#endif
         }
-        int au = hfrtall_auto && ht_auto_phase < 3;
-        if (hfrtall_auto && idle) ht_auto_step(stby);
+        int au = HT_AUTO && ht_auto_phase < 3;
+        if (HT_AUTO && idle) ht_auto_step(stby);
         if (m == 7) snprintf(ht_state, sizeof(ht_state), au ? "set: ML turns HFR on (close menu)" : "set: now turn HFR on (Canon menu)");
         else if (stby) snprintf(ht_state, sizeof(ht_state), hfrtall_alt_ok() ? "ready: 2304x%d" :
                                 au ? "ML turns HFR off/on (close menu)" : "turn HFR off and on (Canon menu)", hfrtall_rows());

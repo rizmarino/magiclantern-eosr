@@ -4,9 +4,9 @@ Tested on one EOS R (firmware 1.8.0, build 7.3.9) with two cards. Expect differe
 cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 
 ## Limitations (by design or not solvable so far)
-- **Lossless 12-bit 4K 29.97p** drops ~1 frame in 3: RAW video (R) offers 10-bit only there (since v5.118 the menu
+- **Lossless 12-bit 4K 29.97p** drops ~1 frame in 3: 4K raw cropped offers 10-bit only there (since v5.118 the menu
   lists only camera-tested combinations, see [raw-video.md](raw-video.md#only-tested-settings-are-offered)).
-- **4K tall/wide (R)** (16:9, Tall, Open gate, Wide, Wide 16:9): 23.98p only, lossless 10-bit, an AF method with
+- **4K tall / wide sizes** (16:9, Tall, Open gate, Wide, Wide 16:9): 23.98p only, lossless 10-bit, an AF method with
   magnify (1-point AF).
 - **ML overlays pause while a raw clip records** (zebras, peaking, histograms; they come back when it stops): with them
   drawing, 4K Tall lost half its frames (v5.121). The REC line, crop marker and Frame guide stay.
@@ -17,7 +17,8 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 - **4K tall/wide, 3:2 screen and Wide letterbox**: Canon's grid and AF frame keep their 16:9 positions. The 3:2 screen
   also fits the EVF (black bars left and right); the Wide letterbox's EVF picture and HDMI are not adapted.
 - **Wide** modes: the picture is not centred on the lens axis (extra columns on the right; needed for AF).
-- Taller/wider frames stay at the 4K crop (~1.7x): no full-sensor-width 4K raw.
+- Tall / wide 4K sizes stay at the 4K crop (~1.7x). **4K raw uncropped** has the full sensor width, but only a third of
+  the columns (softer left to right), at 23.98p in NTSC, without audio.
 - Lossless in photo-mode live view drops ~20 % of frames: use movie mode.
 - Pre-record clips have no audio. Many clips drop 1-3 frames in the first ~0.1 s (marked in the clip).
 - C-RAW bursts held 10 s+ past a full buffer at a raised silent-burst rate can freeze the camera (RAW is fine).
@@ -28,10 +29,10 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
   press; no audio, no AF. 12-bit at 119.88 fps in a detailed scene is at the card's limit (use 10-bit).
 - No dual ISO (no per-line ISO control found), no FPS override (other than recording Canon's own HFR), no follow focus / focus end point, no ML beeps in
   movie mode. Motion detect and trap focus use the frame centre only.
-- With RAW video (R) or 4K tall/wide (R) ON, REC always records raw (with HFR raw (R), Canon records too unless Canon
-  recording is Raw only); ML can't see Canon's own recording otherwise. Only one of the three can be ON.
+- With a raw mode ON, REC records raw or, if Canon's movie size doesn't fit the mode, nothing (with HFR, Canon records
+  too unless Canon recording is Raw only). No raw at 1080p 50p / 59.94p.
 - Doom: one game per power-on; disable the module when not playing.
-- Lossless clips (also HFR raw and 4K tall/wide) need the PC converter (Windows `crx2mlv-gui.exe` from the
+- Lossless clips need the PC converter (Windows `crx2mlv-gui.exe` from the
   [crx2mlv release](https://github.com/rizmarino/magiclantern-eosr/releases/tag/crx2mlv-win-v1.0), or
   `tools/eosr/lossless/crx2mlv.py`) before MLV App / mlv_dump can read them: unconverted, MLV App shows static.
   Exception: [MLV App with CRX support](https://github.com/rizmarino/MLV-App/releases/tag/eosr-crx-build1) (Windows) opens them directly, with slower playback.
@@ -42,7 +43,7 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
   `EvfState.c:1790`. Cause not found.
 - The ML menu froze once for ~26 s after a SET in movie mode, then recovered (Canon `ImageController.c:981`).
 - A 4K tall/wide switch occasionally refuses with "cpu1 check failed" and retries once by itself; after a refusal,
-  set it to OFF and back.
+  turn the mode off and on.
 - Wide 16:9 stalled once after a Canon dialog had ended the taller frame; a power cycle cleared it.
 
 ## Memory

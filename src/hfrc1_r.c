@@ -194,7 +194,7 @@ static int c1_menu_open(void) { return gui_menu_shown() || c1_cancel; }
 static const char *c1_gates(void)
 {
     if (get_config_var("r.rawrec.rec") || get_config_var("r.rawrec.hfrraw") || get_config_var("t4.mode"))
-        return "RAW/HFR raw/4K tall is ON";
+        return "a raw mode is ON";
     if (hfrtall_applied()) return "taller HFR set applied";
     if (c1_mode() != 8) return "not in HFR standby";
     if (c1_slot() > 1) return "slot not 0/1";

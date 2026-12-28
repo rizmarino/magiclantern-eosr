@@ -9,6 +9,8 @@ int hfrtall_shutter_x10(int sel);       /* resulting 1/x * 10 for that rows sett
 int hfrtall_33(void);                   /* the applied set reads 3x3 rows */
 const char *hfrtall_state(void);        /* menu text */
 void hfrtall_hb_start(void);           /* v5.46: heartbeat log + card LED from the REC press */
+extern int hfrtall_auto_force;          /* v5.142: 4K raw uncropped */
+void hfrtall_canon_want(int want, int ready);   /* v5.142: status task */
 int hfrtall_auto_busy(void);            /* v5.60: Auto Canon HFR is still switching Canon's HFR for the chosen set */
 int hfrtall_alt_ok(void);              /* v5.44: not in HFR standby, or its alt rows (+0x24) = hfrtall_rows() */
 void hfrtall_tick(int sel, int ok, int idle, int lvok);

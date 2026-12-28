@@ -185,11 +185,12 @@ static int rr_crx_ok(int k4, int fc, int r, int ll)
 static int rr_src_ok(int k4, int fc, int src) { return src != 0 || (k4 == 1 && fc == RR_F24); }   /* Copy: tested in 4K 23.98p only */
 static int rr_hfr_fmt(void) { return rt_fmt_sel == 3 ? 3 : 2; }   /* HFR raw (R): 10 / 12-bit tested; 14-bit -> 12 */
 /* rt_crop_sel -> menu Resolution index; a research 2560/2880 crop shows in Full frame's slot */
-static int rr_res_index(void)
+static int rr_res_index_of(int crop)
 {
-    for (int k = 0; k < COUNT(rr_res_list); k++) if (rr_res_list[k] == rt_crop_sel) return k;
+    for (int k = 0; k < COUNT(rr_res_list); k++) if (rr_res_list[k] == crop) return k;
     return COUNT(rr_res_list) - 2;
 }
+static int rr_res_index(void) { return rr_res_index_of(rt_crop_sel); }
 /* Canon movie size + rate from m_SensorMode (7 FHD, 12 4K, 8 HFR standby / photo LV, 9 HFR REC, 13 magnify; notes
  * lv-survey.md) and the SensorDrive fps slot (4 23.98, 9 24.00, 3 25, 2 29.97, 1 50, 0 59.94): 1 4K, 0 FHD, -1 not
  * known. MEM1's size (Mem1Path +0x10/+0x14) is no use here: it is filled only once ML's raw tap runs. */
@@ -309,7 +310,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.141"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.142"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -327,11 +328,7 @@ static char rt_last[80] = "";
 #endif
 #define RR_HFR_W         2304
 #define RR_HFR_H         786
-#ifdef RT_RESEARCH
 #define RR_HFR_HMAX      3826           /* v5.132: 1:1 rows sets */
-#else
-#define RR_HFR_HMAX      1290
-#endif
 #define RR_HFR_HSTBY     922            /* standby (59.94 / 50) rows */
 #define RR_HFR_SETTLE_MS 250
 #define RR_HFR_WAIT_MS   6000           /* REC press -> Canon in mode 9 */
@@ -404,11 +401,73 @@ static CONFIG_INT("r.rawrec.hfrcut", rr_hfr_cut, 0);
 #else
 #define rr_hfr_cut 0
 #endif
-#ifdef RT_RESEARCH
-#define RR_H33_MAX 16                   /* v5.60: research kits: + timing / +40 / bisection test sets */
-#else
-#define RR_H33_MAX 4                    /* v5.60: product: up to 3x3 full (camera-proven sets only) */
-#endif
+#define RR_H33_MAX 16                   /* 0..4 menu, 5..15 research tests, 16 4K raw uncropped */
+/* v5.142 (riz): Movie menu = 1080p raw / 4K raw cropped / 4K raw uncropped / HFR, one saved mode. It drives the switches the
+ * recorder and tall4k_r.c read (rr_on, t4_pmode, rr_hfr_on, rt_crop_sel); turning one on turns the others off.
+ * Uncropped = the 1:1 3826-row HFR set, border cut at 48, Raw only (camera-proven v5.141); HFR keeps its own settings. */
+enum { RR_M_OFF, RR_M_1080, RR_M_4K, RR_M_UNCROP, RR_M_HFR };
+static CONFIG_INT("r.rawrec.mode", rr_mode, -1);         /* -1: not set yet, taken from the older switches at init */
+static CONFIG_INT("r.rawrec.res1080", rr_res1080, 3);    /* rt_crop_wh index 0..3 */
+static CONFIG_INT("r.rawrec.res4k", rr_res4k, 0);        /* 0 3840x2160, 1 full frame, 2..6 = t4_pmode 1..5, 7 1920x1080 */
+static int rr_h33_test;                                  /* research: 0 OFF, else HFR rows set 4 + n; OFF at every power-on */
+static int rr_rows_sel(void) { return rr_mode == RR_M_UNCROP ? 16 : rr_h33_test ? 4 + rr_h33_test : rr_hfr33; }
+static int rr_cut_sel(void)  { return rr_mode == RR_M_UNCROP ? 1 : rr_rows_sel() >= 13 ? rr_hfr_cut : 0; }   /* else: 1:1 rows sets only */
+static int rr_solo_sel(void) { return rr_mode == RR_M_UNCROP ? 1 : rr_hfr_solo; }
+extern int t4_pmode;
+static const int8_t rr_res4k_crop[] = { 7, RT_CROP_FULL, RT_CROP_FULL, RT_CROP_FULL, RT_CROP_FULL, RT_CROP_FULL, RT_CROP_FULL, 0 };
+static int rr_m_on[5];                                   /* menu ON / OFF per mode */
+static int rr_t4_of(void) { return rr_res4k >= 2 && rr_res4k <= 6 ? rr_res4k - 1 : 0; }   /* t4_pmode of the 4K size picked */
+static void rr_mode_sync(void)                           /* saved mode -> the switches */
+{
+    if (rr_mode < 0) return;
+    rr_hfr_on = rr_mode == RR_M_UNCROP || rr_mode == RR_M_HFR;
+    t4_pmode = rr_mode == RR_M_4K ? rr_t4_of() : 0;
+    rr_on = rr_mode == RR_M_1080 || (rr_mode == RR_M_4K && !t4_pmode);
+    if (rr_mode == RR_M_1080) rt_crop_sel = rr_res1080;
+    if (rr_mode == RR_M_4K) rt_crop_sel = rr_res4k_crop[rr_res4k];
+    for (int m = 1; m < COUNT(rr_m_on); m++) rr_m_on[m] = rr_mode == m;
+}
+static void rr_mode_init(void)
+{
+    if (rr_mode < 0 || rr_mode > RR_M_HFR)
+    {   /* first start of v5.142: take over the older switches */
+        if (rt_crop_sel >= 0 && rt_crop_sel <= 3) rr_res1080 = rt_crop_sel;
+        if (t4_pmode >= 1 && t4_pmode <= 5) rr_res4k = t4_pmode + 1;
+        rr_mode = rr_on ? (rt_crop_sel == 7 ? RR_M_4K : RR_M_1080) : t4_pmode ? RR_M_4K :
+                  rr_hfr_on ? (rr_hfr33 >= 13 ? RR_M_UNCROP : RR_M_HFR) : RR_M_OFF;
+        if (rr_on && rt_crop_sel == 7) rr_res4k = 0;
+    }
+    if (rr_hfr33 < 0 || rr_hfr33 > 4) rr_hfr33 = 0;      /* test sets are no longer saved */
+    if (rr_res1080 < 0 || rr_res1080 > 3) rr_res1080 = 3;
+    if (rr_res4k < 0 || rr_res4k >= COUNT(rr_res4k_crop)) rr_res4k = 0;
+    rr_mode_sync();
+}
+static int rr_canon_hfr_want(void)                       /* hfrtall_canon_want: 1 on, 0 off, -1 leave it */
+{
+    int s = rr_rows_sel();
+    if (rr_mode <= 0 || rr_mode == RR_M_UNCROP || !hfrtall_auto) return -1;
+    if (rr_mode != RR_M_HFR) return 0;
+    return s < 3 || (s >= 10 && s <= 12) ? 1 : -1;       /* taller sets: ht_auto_step */
+}
+/* what Canon has to be set to for the mode, 0 = fine. k4 / fc: rr_cm_class, hfr: Canon is in HFR standby */
+static const char *rr_canon_need(int m, int k4, int fc, int hfr)
+{
+    if (m == RR_M_1080 || m == RR_M_4K)
+    {
+        if (hfr) return "Set Canon's High Frame Rate: Disable";
+        if (m == RR_M_1080) return k4 == 1 ? "Set Canon's movie size to Full HD" :
+                                   k4 == 0 && fc == RR_F60 ? "Set Canon to 23.98p, 25p or 29.97p" : 0;
+        return k4 == 0 ? "Set Canon's movie size to 4K" : k4 == 1 && rr_t4_of() && fc != RR_F24 ? "This size needs Canon 4K 23.98p" : 0;
+    }
+    if (m == RR_M_UNCROP || m == RR_M_HFR)
+        return k4 == 1 ? "Set Canon's movie size to Full HD" : k4 == 0 && !hfr ? "Canon HFR is off: wait 5 s or Enable it" : 0;
+    return 0;
+}
+static const char *rr_mode_name(int m)
+{
+    static const char *n[] = { "RAW", "1080p raw", "4K raw cropped", "4K raw uncropped", "HFR" };
+    return n[m > 0 && m <= RR_M_HFR ? m : 0];
+}
 struct rr_h33w { uint32_t ram, old, top, ctr; };
 static const struct rr_h33w rr_h33w[] = {
     { 0x415012F4, 0x19201244, 0x19201242, 0x19201242 },   /* k2 w21 reg 0x64 row pattern (ROM 0xE1C61AF4) */
@@ -3402,12 +3461,12 @@ static void rt_task(void *unused)
                   RR_SMODE(), RR_SLOT(), RR_HD(), MEM(RT_PATH + 0x1c), MEM(RT_PATH + 0x20),
                   MEM(RT_PATH + 0x24), MEM(RT_PATH + 0x28), c_crx ? "lossless" : "uncompressed", c_crxd, c_bpp,
                   rr_crx_src == 2 ? " (verify off in HFR)" : "", rr_audio ? ", no audio (Canon HFR has no sound)" : "",
-                  rr_hfr33 >= 13 ? "1:1 rows, taller" : rr_hfr33 == 12 ? "1:1 rows test C" : rr_hfr33 == 11 ? "1:1 rows test B" : rr_hfr33 == 10 ? "1:1 rows test A" : rr_hfr33 == 9 ? "3x3 slow control" : rr_hfr33 == 8 ? "+40 sensor+records" : rr_hfr33 == 7 ? "+40 sensor+engine" : rr_hfr33 == 6 ? "3x3 +40 rows test" : rr_hfr33 == 5 ? "3x5 timing test" : rr_hfr33 == 4 ? "3x3 full 1290" : rr_hfr33 == 3 ? "3x3 1080p" : rr_hfr33 == 2 ? "3x3 centred" : rr_hfr33 ? "3x3 top" : "Canon 3 of 5",
+                  rr_rows_sel() >= 13 ? "1:1 rows, taller" : rr_rows_sel() == 12 ? "1:1 rows test C" : rr_rows_sel() == 11 ? "1:1 rows test B" : rr_rows_sel() == 10 ? "1:1 rows test A" : rr_rows_sel() == 9 ? "3x3 slow control" : rr_rows_sel() == 8 ? "+40 sensor+records" : rr_rows_sel() == 7 ? "+40 sensor+engine" : rr_rows_sel() == 6 ? "3x3 +40 rows test" : rr_rows_sel() == 5 ? "3x5 timing test" : rr_rows_sel() == 4 ? "3x3 full 1290" : rr_rows_sel() == 3 ? "3x3 1080p" : rr_rows_sel() == 2 ? "3x3 centred" : rr_rows_sel() ? "3x3 top" : "Canon 3 of 5",
                   rr_h33_res < 0 ? " REFUSED (Canon's words not as expected): Canon's 3x5" : rr_h33_on ? " (words patched)" :
-                  hfrtall_applied() ? " (taller set applied in standby)" : rr_hfr33 >= 3 ? " (taller set NOT applied: Canon's 786)" : "");
+                  hfrtall_applied() ? " (taller set applied in standby)" : rr_rows_sel() >= 3 ? " (taller set NOT applied: Canon's 786)" : "");
         c_h33 = rr_h33_on ? rr_h33_on : hfrtall_33();   /* v5.42 HFR rows 3x3 (RAWC); v5.43: or a taller 3x3 set */
         rr_hfr_bc("t=%d " RT_VER " HFR armed: mode %d slot %d HD %d +1c %d +28 %d, %d-bit, source %d, rows %d/%d/%d, tall %d (%d rows, VD %d)\n", get_ms_clock(),
-                  RR_SMODE(), RR_SLOT(), RR_HD(), MEM(RT_PATH + 0x1c), MEM(RT_PATH + 0x28), c_bpp, c_crxd, rr_hfr33, rr_h33_on, rr_h33_res,
+                  RR_SMODE(), RR_SLOT(), RR_HD(), MEM(RT_PATH + 0x1c), MEM(RT_PATH + 0x28), c_bpp, c_crxd, rr_rows_sel(), rr_h33_on, rr_h33_res,
                   hfrtall_applied(), hfrtall_rows(), hfrtall_vd());
         if (!c_crx || !c_crxd)
         {
@@ -3456,7 +3515,7 @@ static void rt_task(void *unused)
     if (c_hfr)                          /* v5.29: the tap is on in standby (as in the v5.28 probe); wait for Canon's REC */
     {
         rr_hfr_wait = 1;
-        rr_tall_miss = ((rr_hfr33 >= 3 && rr_hfr33 <= 4) || rr_hfr33 >= 13) && !hfrtall_applied();   /* v5.106: end box says so */
+        rr_tall_miss = ((rr_rows_sel() >= 3 && rr_rows_sel() <= 4) || rr_rows_sel() >= 13) && !hfrtall_applied();   /* v5.106: end box says so */
         if (rr_solo_clip)               /* v5.103 Raw only: ML does Canon's REC-start mode change itself */
         {
             const char *why = 0;
@@ -3567,11 +3626,11 @@ static void rt_task(void *unused)
         x0 = 256; y0 = 90;
     }
     else if (og) rt_printf("v5.70 open gate: MEM1 %dx%d is not the 4256x2694 Tall frame: %dx%d centred on MEM1\n", m1_w, m1_h, crop_w, crop_h);
-    if (c_hfr && rr_hfr_cut)
+    if (c_hfr && rr_cut_sel())
     {   /* v5.141: picture only: columns 48..2287 (or 64..2271, width a multiple of 32 like 4K's 4256), rows from the first
          * one below the optical black */
-        x0 = rr_hfr_cut == 1 ? RT_OB_LEFT : 64;
-        crop_w = rr_hfr_cut == 1 ? RR_HFR_W - RR_HFR_PADR - RT_OB_LEFT : 2208;
+        x0 = rr_cut_sel() == 1 ? RT_OB_LEFT : 64;
+        crop_w = rr_cut_sel() == 1 ? RR_HFR_W - RR_HFR_PADR - RT_OB_LEFT : 2208;
         y0 = rr_hfr_obt();
         crop_h = (m1_h - y0) & ~1;
     }
@@ -4240,19 +4299,23 @@ static void rr_status_task(void *unused)
     /* on-screen status while a REC-button run is active. v16 redrew every 250 ms and that run wrote
      * 93 MiB/s against 110 for a run without it (DMA copies slower too): redraw only when the text
      * changes, at most once a second. */
-    int shown = 0, tick = 0;
+    int shown = 0, tick = 0, t4_gone = 0;
     char last[40] = "";
     for (;;)
     {
         msleep(250);
         tall4k_tick();                     /* v4.81: Taller 4K mode watcher (no task of its own: DryOS task limit) */
         fro_tick();                        /* v5.119: Fast readout watcher in normal 4K (same rule) */
-#if !defined(RT_RESEARCH) && !defined(RT_HOST)
-        if (rr_hfr33 > RR_H33_MAX) rr_hfr33 = 0;   /* v5.60: product build: a test set saved by a research kit is not kept */
-#endif
-        hfrtall_tick(rr_hfr33, rr_hfr_on,   /* v5.67: HFR raw is its own switch */
+        if (rr_mode == RR_M_4K && rr_t4_of() && !t4_pmode)
+        {   /* v5.142: tall4k_r.c turned its size off (froze at the last switch): the mode goes OFF too, not back on at the next start */
+            if (++t4_gone >= 2) { rr_mode = RR_M_OFF; rr_mode_sync(); t4_gone = 0; }
+        }
+        else t4_gone = 0;
+        hfrtall_auto_force = rr_mode == RR_M_UNCROP;
+        hfrtall_tick(rr_hfr_on ? rr_rows_sel() : 0, rr_hfr_on,   /* v5.67: HFR raw is its own switch; v5.142: 0 while off: turning it on counts as picking the set */
                       !rr_active && !rr_hfr_req && !rt_busy,   /* v5.60: HFR = lossless Direct always */
                      lv && lv_movie_select == LVMS_ENABLE_MOVIE);   /* v5.44: set in FHD movie (mode 7) or HFR standby, checks inside */
+        hfrtall_canon_want(rr_canon_hfr_want(), !rr_active && !rr_hfr_req && !rt_busy && lv && lv_movie_select == LVMS_ENABLE_MOVIE);
         hfrtall_overlay_tick(gui_menu_shown(), tick);   /* v5.65: black bar over the light-blue band (HFR REC, centred) */
         if (rr_h33_on && !rr_active && !rr_hfr_req && rr_h33_restore())   /* v5.42: Canon was still in mode 9 at the clip end */
             rr_hfr_bc("t=%d HFR rows: Canon's 3x5 words restored after Canon left mode 9\n", get_ms_clock());
@@ -4505,6 +4568,11 @@ static int rr_hfr_keys(void)
     if (RR_SMODE() == 9 && rr_hfr_slot_ok(RR_SLOT())) return 2;
     return 0;
 }
+static void rr_rows_box(void)
+{
+    const char *st = hfrtall_state();
+    NotifyBox(4000, "%s not ready:\n%s", rr_mode == RR_M_UNCROP ? "4K uncropped" : "HFR rows", st[0] ? st : "turn it off and on");
+}
 int handle_rawrec_keys(struct event *event)
 {
     int p0 = event->param;
@@ -4521,7 +4589,18 @@ int handle_rawrec_keys(struct event *event)
     if (p != RR_KEY_REC_PRESS && p != RR_KEY_REC_NOTIFY && p != RR_KEY_REC_UNPRESS) return rr_key_log(p, 0);
     if (!lv || gui_menu_shown()) return rr_key_log(p, 0);
     int hfr = lv_movie_select == LVMS_ENABLE_MOVIE ? rr_hfr_keys() : 0;
-    if (hfr && (rr_solo_clip || (hfr == 1 && rr_hfr_solo && !rr_active && !rt_busy)))
+    if (rr_mode > 0 && lv_movie_select == LVMS_ENABLE_MOVIE && !hfr && !rr_active && !rt_busy && !RECORDING && !tall4k_active())
+    {   /* v5.142 (riz): Canon set for another mode: say what to change, record nothing (neither raw nor Canon's MP4) */
+        int fc, k4 = rr_cm_class(RR_SMODE(), RR_SLOT(), &fc);
+        const char *need = rr_canon_need(rr_mode, k4, fc, RR_SMODE() == 8);
+        if (!need && rr_hfr_on) need = "Not ready, wait";
+        if (need)
+        {
+            if (p == RR_KEY_REC_PRESS) NotifyBox(4000, "%s:\n%s", rr_mode_name(rr_mode), need);
+            return rr_key_log(p, 1);
+        }
+    }
+    if (hfr && (rr_solo_clip || (hfr == 1 && rr_solo_sel() && !rr_active && !rt_busy)))
     {
         /* v5.103 Raw only: every REC event stays with ML (Canon never records); ML switches to the HFR readout */
         if (p != RR_KEY_REC_PRESS) return rr_key_log(p, RECORDING ? 0 : 1);
@@ -4531,9 +4610,9 @@ int handle_rawrec_keys(struct event *event)
             NotifyBox(4000, hfrtall_auto_busy() ? "HFR rows: ML is restarting HFR, wait" : "HFR rows: Canon HFR off, then on");
             return rr_key_log(p, 1);
         }
-        if (rr_hfr33 >= 13 && !hfrtall_applied())
+        if (rr_rows_sel() >= 13 && !hfrtall_applied())
         {   /* v5.133: not re-applied after a power-on: v5.132 recorded Canon's 786 rows here without a word */
-            NotifyBox(4000, "HFR rows not active: pick it again\n(refused? power off/on first)");
+            rr_rows_box();
             return rr_key_log(p, 1);
         }
         const char *why = hfrsolo_gates();
@@ -4542,7 +4621,7 @@ int handle_rawrec_keys(struct event *event)
         hfrtall_hb_start();             /* v5.105: taller set: 'finished a REC' bookkeeping (boot resume), as Canon REC */
         /* v5.105: 3x3 top / centred words go in before ML's mode change, as before Canon's (its 8 -> 9 rebuild sends k2);
          * rr_task puts Canon's back once the camera is out of mode 9. Taller sets are already applied in standby. */
-        rr_h33_res = RR_H33_WORDS(rr_hfr33) ? rr_h33_apply(rr_hfr33) : 0;
+        rr_h33_res = RR_H33_WORDS(rr_rows_sel()) ? rr_h33_apply(rr_rows_sel()) : 0;
         task_create("rr_task", 0x1e, 0x2000, rr_task, 0);
         return rr_key_log(p, 1);
     }
@@ -4558,16 +4637,16 @@ int handle_rawrec_keys(struct event *event)
                 NotifyBox(4000, hfrtall_auto_busy() ? "HFR rows: ML is restarting HFR, wait" : "HFR rows: Canon HFR off, then on");
                 return rr_key_log(p, 1);
             }
-            else if (hfr == 1 && !rt_busy && rr_hfr33 >= 13 && !hfrtall_applied())
+            else if (hfr == 1 && !rt_busy && rr_rows_sel() >= 13 && !hfrtall_applied())
             {   /* v5.133: as in Raw only */
-                NotifyBox(4000, "HFR rows not active: pick it again\n(refused? power off/on first)");
+                rr_rows_box();
                 return rr_key_log(p, 1);
             }
             else if (hfr == 1 && !rt_busy)
             {
                 rt_busy = 1; rr_hfr_req = 1;
                 hfrtall_hb_start();             /* v5.46: heartbeat log + LED from the press (taller set applied only) */
-                rr_h33_res = RR_H33_WORDS(rr_hfr33) ? rr_h33_apply(rr_hfr33) : 0;   /* v5.42: before Canon sees the press (its 8 -> 9 rebuild sends k2); v5.43: 3-5 applied in standby (hfrtall) */
+                rr_h33_res = RR_H33_WORDS(rr_rows_sel()) ? rr_h33_apply(rr_rows_sel()) : 0;   /* v5.42: before Canon sees the press (its 8 -> 9 rebuild sends k2); v5.43: 3-5 applied in standby (hfrtall) */
                 task_create("rr_task", 0x1e, 0x2000, rr_task, 0);
             }
         }
@@ -4576,7 +4655,7 @@ int handle_rawrec_keys(struct event *event)
     if (!rr_on && !t4_pmode) return rr_key_log(p, 0);   /* v5.67: HFR raw only: outside Canon HFR the REC button is Canon's */
     if (!rr_on && !tall4k_active() && !rr_active && p == RR_KEY_REC_PRESS)
     {   /* v5.67: 4K tall/wide (R) ON but the taller frame isn't held: no normal-4K raw clip, no Canon clip either */
-        NotifyBox(3000, "4K tall/wide: not ready, see ML menu");
+        NotifyBox(3000, "4K raw cropped: size not ready,\nsee the ML menu");
         return rr_key_log(p, 1);
     }
     if (p != RR_KEY_REC_PRESS) return rr_key_log(p, RECORDING ? 0 : 1);  /* if Canon records anyway, let its notices through */
@@ -4769,11 +4848,12 @@ static MENU_UPDATE_FUNC(rt_update)
 }
 
 /* ---- v18: Movie > RAW video (R): the user front end for REC-button clips ---- */
+static int rr_ctx;                       /* v5.142: raw mode whose submenu is drawn / edited (RR_CTX), 0 = the live mode */
 /* data rate in MiB/s x10 at 23.976p (fps30 = 0) or 29.97p; full frame = the FHD frame (4K full can't be recorded) */
 static uint32_t rr_rate10(int sel, int bpp, int ll, int fps30)   /* v5.118: ll = the compression REC uses */
 {
     uint32_t w = rt_crop_wh[sel][0], h = rt_crop_wh[sel][1];
-    if (!w) { w = 2304; h = 1290; }
+    if (!w) { w = rr_ctx == RR_M_4K ? 4256 : 2304; h = rr_ctx == RR_M_4K ? 2214 : 1290; }
     uint64_t b = (uint64_t)w * h * bpp / 8;
     if (ll) b = (uint64_t)w * h * (bpp == 10 ? 449 : bpp == 12 ? 645 : 844) / 800;   /* v4.25: lossless, typical scene */
     return (uint32_t)(b * 10 * (fps30 ? 30000 : 24000) / 1001 / (1024 * 1024));
@@ -4800,63 +4880,69 @@ static int rr_hfr_menu_mode(void)
 {
     return MEM(RT_PATH + 0x28) == 1 && MEM(RT_PATH + 0x20) == RR_HFR_W && MEM(RT_PATH + 0x24) >= RR_HFR_H && MEM(RT_PATH + 0x24) <= RR_HFR_HMAX;
 }
-/* v5.67 (riz): RAW video (R), HFR raw (R) and 4K tall/wide (R) are separate Movie entries with their own settings;
- * one ON blocks the others (rr_other_on: the name of the one that is ON, else 0) */
-static const char *rr_other_on(int *self)
+/* v5.142 (riz): Movie > 1080p raw / 4K raw cropped / 4K raw uncropped / HFR: turning one on turns the others off */
+static int rr_mode_locked(void)
 {
-    if (self != &rr_on && rr_on) return "RAW video (R)";
-    if (self != &rr_hfr_on && rr_hfr_on) return "HFR raw (R)";
-    if (self != &t4_pmode && t4_pmode) return "4K tall/wide (R)";
-    return 0;
+    if (!rr_active && !rr_hfr_req && !rt_busy) return 0;
+    NotifyBox(2000, "Stop recording first");
+    return 1;
 }
-static void rr_blocked_box(const char *who) { NotifyBox(2000, "Turn off %s first", who); }
-static MENU_SELECT_FUNC(rr_on_select)
+static void rr_mode_toggle(int m)
 {
-    const char *o = rr_other_on(&rr_on);
-    if (!rr_on && o) { rr_blocked_box(o); return; }
-    rr_on = !rr_on;
+    if (rr_mode_locked()) return;
+    rr_mode = rr_mode == m ? RR_M_OFF : m;
+    rr_mode_sync();
 }
-static MENU_SELECT_FUNC(rr_hfr_select)
+static MENU_SELECT_FUNC(rr_1080_select)   { rr_mode_toggle(RR_M_1080); }
+static MENU_SELECT_FUNC(rr_4k_select)     { rr_mode_toggle(RR_M_4K); }
+static MENU_SELECT_FUNC(rr_uncrop_select) { rr_mode_toggle(RR_M_UNCROP); }
+static MENU_SELECT_FUNC(rr_hfr_select)    { rr_mode_toggle(RR_M_HFR); }
+static int rr_wrap(int v, int delta, int max) { v += delta < 0 ? -1 : 1; return v < 0 ? max : v > max ? 0 : v; }
+static MENU_SELECT_FUNC(rr_res1080_select) { if (!rr_mode_locked()) { rr_res1080 = rr_wrap(rr_res1080, delta, 3); rr_mode_sync(); } }
+static MENU_SELECT_FUNC(rr_res4k_select)   { if (!rr_mode_locked()) { rr_res4k = rr_wrap(rr_res4k, delta, COUNT(rr_res4k_crop) - 1); rr_mode_sync(); } }
+static int rr_cm_k4 = -1, rr_cm_fc = -1;   /* Canon movie size / rate, last read in movie LiveView with the ML menu closed */
+static int rr_need_warn(struct menu_entry *entry, struct menu_display_info *info, int m)   /* Canon set for another mode: say so on the mode's line */
 {
-    const char *o = rr_other_on(&rr_hfr_on);
-    if (!rr_hfr_on && o) { rr_blocked_box(o); return; }
-    rr_hfr_on = !rr_hfr_on;
+    const char *need = rr_canon_need(m, rr_cm_k4, rr_cm_fc, rr_hfr_menu_mode());
+    if (need) MENU_SET_WARNING(MENU_WARN_ADVICE, "%s.", need);
+    return need != 0;
 }
-static MENU_SELECT_FUNC(rr_t4_select)
+/* Classic menu style: a value that does not fit is drawn over the name, so the entry that is ON uses its short name */
+static void rr_short_name(struct menu_display_info *info, int m)
 {
-    const char *o = rr_other_on(&t4_pmode);
-    if (!t4_pmode && o) { rr_blocked_box(o); return; }
-    int v = t4_pmode + (delta < 0 ? -1 : 1);   /* wraps like ML's menu_numeric_toggle (not in the host stubs) */
-    t4_pmode = v < 0 ? 5 : v > 5 ? 0 : v;   /* v5.70: 5 = Open gate 3:2 */
+#ifndef RT_HOST
+    extern int menu_style;
+    if (menu_style == 0) MENU_SET_NAME("%s", rr_mode_name(m));
+#endif
 }
-static MENU_UPDATE_FUNC(rr_t4_update)
+static MENU_UPDATE_FUNC(rr_uncrop_update)
 {
-    if (!t4_pmode)
-    {
-        const char *o = rr_other_on(&t4_pmode);
-        if (o) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "%s is ON: turn it off first.", o);
-        return;
-    }
-    if (tall4k_active()) MENU_SET_VALUE(t4_pmode == 1 ? "16:9 4104x2312, 10-bit" : t4_pmode == 3 ? "Wide 4320x2168, 10-bit" : t4_pmode == 4 ? "Wide 16:9 4320x2430, 10-bit" : t4_pmode == 5 ? "Open gate 3840x2560, 10-bit" : "Tall 4104x2648, 10-bit");
-    if (rr_active) MENU_SET_RINFO("REC");
-    else tall4k_height_update(entry, info);
+    if (rr_mode != RR_M_UNCROP) return;
+    rr_short_name(info, RR_M_UNCROP);
+    MENU_SET_VALUE("2240x3780, %d-bit", rt_fmt_bpp[rr_hfr_fmt()]);
+    if (rr_active || rr_hfr_req) { MENU_SET_RINFO("REC"); return; }
+    if (rr_need_warn(entry, info, RR_M_UNCROP)) return;
+    const char *st = hfrtall_state();
+    if (hfrtall_applied() == 16 && hfrtall_alt_ok()) MENU_SET_WARNING(MENU_WARN_INFO, "Ready. 23.98p, no audio. Stretch 3x sideways (MLV App does).");
+    else MENU_SET_WARNING(MENU_WARN_ADVICE, "Not ready: %s.", st[0] ? st : "close the menu and wait 5 s");
 }
 static MENU_UPDATE_FUNC(rr_hfr_update)
 {
-    if (!rr_hfr_on)
-    {
-        const char *o = rr_other_on(&rr_hfr_on);
-        if (o) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "%s is ON: turn it off first.", o);
-        return;
-    }
+    if (rr_mode != RR_M_HFR) return;
     int bpp = rt_fmt_bpp[rr_hfr_fmt()];   /* v5.118: 14-bit is recorded as 12 */
-    int cut = rr_hfr_cut;                 /* v5.141 */
+    int cut = rr_cut_sel();                 /* v5.141 */
     MENU_SET_VALUE("%dx%d, %d-bit", cut == 1 ? 2240 : cut ? 2208 : 2304, (int)RR_HFR_ROWS() - (cut ? (int)rr_hfr_obt() : 0), bpp);
-    if (rr_active || rr_hfr_req) MENU_SET_RINFO("REC");
-    if (rr_hfr_menu_mode()) MENU_SET_WARNING(MENU_WARN_INFO, rr_hfr_solo ? "HFR: REC records raw only, no Canon MP4 (lossless, Direct)." :
-                                                                      "HFR: REC starts Canon 720p + raw (always lossless, Direct).");   /* v5.60; v5.103 */
-    else MENU_SET_WARNING(MENU_WARN_INFO, "Set Canon's High Frame Rate: Enable. Else REC is Canon's.");
+    if (rr_active || rr_hfr_req) { MENU_SET_RINFO("REC"); return; }
+    if (rr_need_warn(entry, info, RR_M_HFR)) return;
+    MENU_SET_WARNING(MENU_WARN_INFO, rr_solo_sel() ? "HFR: REC records raw only, no Canon MP4 (lossless, Direct)." :
+                                                      "HFR: REC starts Canon 720p + raw (always lossless, Direct).");   /* v5.60; v5.103 */
 }
+/* v5.142: the 1080p raw and 4K raw cropped submenus share these entries; rr_ctx = whose submenu is drawn / edited (0: the
+ * live mode). Rules and sizes follow that mode; the frame rate is Canon's current one when Canon is on that size, else 23.98p. */
+static int rr_vk4(void) { return rr_ctx == RR_M_1080 ? 0 : rr_ctx == RR_M_4K ? 1 : rr_cm_k4; }
+static int rr_vfc(void) { return !rr_ctx || (rr_cm_k4 == rr_vk4() && rr_cm_fc >= 0 && rr_cm_fc != RR_F60) ? rr_cm_fc : RR_F24; }
+static int rr_vcrop(void) { return rr_ctx == RR_M_1080 ? rr_res1080 : rr_ctx == RR_M_4K ? rr_res4k_crop[rr_res4k] : rt_crop_sel; }
+static int rr_vt4(void) { return rr_ctx == RR_M_4K ? rr_t4_of() : 0; }
 /* v5.69 (riz): RAW video Resolution offers 1920x1080 / 1920x960 / 1920x800 / Full frame / 3840x2160 only; the 2560 and
  * 2880 crops (rt_crop_wh 4-6) stay for the research LV record test. Same config key, stepped over here.
  * v5.71: the menu entry edits its own index (camera v5.70: editing rt_crop_sel directly with no .choices made ML's
@@ -4865,9 +4951,8 @@ static MENU_UPDATE_FUNC(rr_hfr_update)
  * rate read in movie LiveView: each entry edits an index into its own list (struct rr_dyn, rebuilt by the update
  * function every time the entry is drawn), the select writes the saved setting. One choice left = an action entry:
  * SET says why. */
-static int rr_cm_k4 = -1, rr_cm_fc = -1;   /* Canon movie size / rate, last read in movie LiveView with the ML menu closed */
 struct rr_dyn { int ui, n; int8_t val[5]; const char *name[5]; };
-static struct rr_dyn rr_dres = { .ui = 3 }, rr_dcrx, rr_dfmt, rr_dhfmt;
+static struct rr_dyn rr_dcrx, rr_dfmt, rr_dhfmt;
 static const char *rr_crx_names[] = { "OFF", "Lossless" };
 static const char *rr_fmt_names[] = { "14-bit", "14-bit", "12-bit", "10-bit" };   /* by rt_fmt_sel */
 static const char *rr_src_names[] = { "Copy", "Direct", "Direct+verify" };
@@ -4890,51 +4975,30 @@ static int rr_dyn_step(struct rr_dyn *d, int delta)  /* next value in the list (
 }
 static struct rr_set rr_menu_eff(int *chg)
 {
-    struct rr_set s = { rr_res_index(), rr_crx ? 1 : 0, rt_fmt_sel, rr_crx_src };
-    int c = rr_eff(rr_cm_k4, rr_cm_fc, &s);
+    struct rr_set s = { rr_res_index_of(rr_vcrop()), rr_crx ? 1 : 0, rt_fmt_sel, rr_crx_src };
+    int c = rr_eff(rr_vk4(), rr_vfc(), &s);
     if (chg) *chg = c;
     return s;
 }
 static int rr_menu_crop(void)   /* rt_crop_wh index REC would use */
 {
     int chg; struct rr_set s = rr_menu_eff(&chg);
-    return (chg & 1) ? rr_res_list[s.res] : rt_crop_sel;
+    return (chg & 1) ? rr_res_list[s.res] : rr_vcrop();
 }
 static int rr_menu_bpp(void) { struct rr_set s = rr_menu_eff(0); return rt_fmt_bpp[s.fmt]; }
-static void rr_one_box(struct rr_dyn *d) { NotifyBox(3000, "Only %s is tested at %s", d->name[0], rr_cm_name(rr_cm_k4, rr_cm_fc)); }
-static MENU_SELECT_FUNC(rr_res_select)
+static void rr_one_box(struct rr_dyn *d) { NotifyBox(3000, "Only %s is tested at %s", d->name[0], rr_cm_name(rr_vk4(), rr_vfc())); }
+static MENU_UPDATE_FUNC(rr_res1080_update)
 {
-    if (!rr_dres.n)
-    {   /* not drawn yet: full list */
-        int i = rr_res_index() + (delta < 0 ? -1 : 1);
-        rr_dres.ui = (i + COUNT(rr_res_list)) % COUNT(rr_res_list);
-        rt_crop_sel = rr_res_list[rr_dres.ui];
-        return;
-    }
-    int v = rr_dyn_step(&rr_dres, delta);
-    if (v < 0) rr_one_box(&rr_dres);
-    else rt_crop_sel = rr_res_list[v];
+    int chg; struct rr_set s = rr_menu_eff(&chg);
+    if (chg & 1) MENU_SET_WARNING(MENU_WARN_ADVICE, "Not tested at %s: %s used.", rr_cm_name(rr_vk4(), rr_vfc()), rr_res_names[s.res]);
 }
-/* v5.60: Resolution: say what a choice needs instead of leaving it to the data rate line / the clip result */
-static MENU_UPDATE_FUNC(rr_res_update)
+static MENU_UPDATE_FUNC(rr_res4k_update)
 {
-    struct menu_entry *e = (struct menu_entry *)entry;
-    if (rt_crop_sel < 0 || rt_crop_sel >= COUNT(rt_crop_wh)) rt_crop_sel = 0;
-    int chg, on = rr_rules_on(rr_cm_k4, rr_cm_fc), saved = rr_res_index();
-    struct rr_set s = rr_menu_eff(&chg);
-    rr_dres.n = 0;
-    for (int r = 0; r < COUNT(rr_res_list); r++) if (!on || rr_res_ok(rr_cm_k4, rr_cm_fc, r)) rr_dyn_add(&rr_dres, r, rr_res_names[r]);
-    rr_dyn_apply(e, &rr_dres, s.res, IT_DICE);
-    MENU_SET_VALUE("%s", rr_dres.name[rr_dres.ui]);   /* ML filled the value from the old index */
-    if (!(chg & 1) && rr_res_list[saved] != rt_crop_sel) MENU_SET_VALUE("%dx%d", rt_crop_wh[rt_crop_sel][0], rt_crop_wh[rt_crop_sel][1]);
-    if (chg & 1)
-        MENU_SET_WARNING(MENU_WARN_ADVICE, "%s not tested at %s: %s used.", rr_res_names[saved], rr_cm_name(rr_cm_k4, rr_cm_fc), rr_res_names[s.res]);
-    else if (on && rr_dres.n < COUNT(rr_res_list))
-        MENU_SET_WARNING(MENU_WARN_INFO, "Shows the sizes tested at %s (Canon movie size / rate).", rr_cm_name(rr_cm_k4, rr_cm_fc));
-    else if (rt_crop_sel == 7 && !rr_crx)
-        MENU_SET_WARNING(MENU_WARN_ADVICE, "3840x2160 uncompressed is too fast for any card: use Lossless.");
-    else if (rt_crop_sel == 7)
-        MENU_SET_WARNING(MENU_WARN_INFO, "Needs Canon movie size 4K (FHD: records the 2256x1268 frame).");
+    int chg, t4 = rr_t4_of(), fc = rr_vfc(); struct rr_set s = rr_menu_eff(&chg);
+    if (t4 && fc != RR_F24) MENU_SET_WARNING(MENU_WARN_ADVICE, "This size needs Canon 4K 23.98p (now %s).", rr_cm_name(rr_vk4(), fc));
+    else if (t4 && rr_mode == RR_M_4K) tall4k_height_update(entry, info);
+    else if (t4) MENU_SET_WARNING(MENU_WARN_INFO, "4K 23.98p, AF 1-point, 10-bit lossless.");
+    else if (chg & 1) MENU_SET_WARNING(MENU_WARN_ADVICE, "Not tested at %s: %s used.", rr_cm_name(rr_vk4(), fc), rr_res_names[s.res]);
 }
 static MENU_SELECT_FUNC(rr_crx_select)
 {
@@ -4943,19 +5007,30 @@ static MENU_SELECT_FUNC(rr_crx_select)
     if (v < 0) rr_one_box(&rr_dcrx);
     else rr_crx = v;
 }
+static int rr_t4_fixed(struct menu_entry *entry, struct menu_display_info *info, struct rr_dyn *d, int v, const char *name)
+{   /* tall / wide sizes: one bit depth and compression */
+    if (!rr_vt4()) return 0;
+    d->n = 0;
+    rr_dyn_add(d, v, name);
+    rr_dyn_apply(entry, d, v, IT_DICE);
+    MENU_SET_VALUE("%s", name);
+    MENU_SET_WARNING(MENU_WARN_INFO, "Tall / wide sizes are always 10-bit lossless.");
+    return 1;
+}
 static MENU_UPDATE_FUNC(rr_crx_update)
 {
     struct menu_entry *e = (struct menu_entry *)entry;
-    int chg, on = rr_rules_on(rr_cm_k4, rr_cm_fc);
+    if (rr_t4_fixed(e, info, &rr_dcrx, 1, rr_crx_names[1])) return;
+    int chg, on = rr_rules_on(rr_vk4(), rr_vfc());
     struct rr_set s = rr_menu_eff(&chg);
     rr_dcrx.n = 0;
-    for (int ll = 0; ll < 2; ll++) if (!on || rr_crx_ok(rr_cm_k4, rr_cm_fc, s.res, ll)) rr_dyn_add(&rr_dcrx, ll, rr_crx_names[ll]);
+    for (int ll = 0; ll < 2; ll++) if (!on || rr_crx_ok(rr_vk4(), rr_vfc(), s.res, ll)) rr_dyn_add(&rr_dcrx, ll, rr_crx_names[ll]);
     rr_dyn_apply(e, &rr_dcrx, s.crx, IT_BOOL);
     MENU_SET_VALUE("%s", rr_dcrx.name[rr_dcrx.ui]);   /* ML filled the value from the old index */
     if (chg & 2)
-        MENU_SET_WARNING(MENU_WARN_ADVICE, "%s not tested with %s at %s.", rr_crx ? "Lossless" : "OFF", rr_res_names[s.res], rr_cm_name(rr_cm_k4, rr_cm_fc));
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "%s not tested with %s at %s.", rr_crx ? "Lossless" : "OFF", rr_res_names[s.res], rr_cm_name(rr_vk4(), rr_vfc()));
     else if (on && rr_dcrx.n == 1)
-        MENU_SET_WARNING(MENU_WARN_INFO, "%s at %s: tested %s only.", rr_res_names[s.res], rr_cm_name(rr_cm_k4, rr_cm_fc), rr_crx_names[s.crx]);
+        MENU_SET_WARNING(MENU_WARN_INFO, "%s at %s: tested %s only.", rr_res_names[s.res], rr_cm_name(rr_vk4(), rr_vfc()), rr_crx_names[s.crx]);
 }
 static MENU_SELECT_FUNC(rr_fmt_select)
 {
@@ -4967,17 +5042,18 @@ static MENU_SELECT_FUNC(rr_fmt_select)
 static MENU_UPDATE_FUNC(rr_fmt_update)
 {
     struct menu_entry *e = (struct menu_entry *)entry;
-    int chg, on = rr_rules_on(rr_cm_k4, rr_cm_fc);
+    if (rr_t4_fixed(e, info, &rr_dfmt, 3, rr_fmt_names[3])) return;
+    int chg, on = rr_rules_on(rr_vk4(), rr_vfc());
     struct rr_set s = rr_menu_eff(&chg);
     rr_dfmt.n = 0;
     for (int f = 1; f <= 3; f++)
-        if (!on || rr_combo_ok(rr_cm_k4, rr_cm_fc, rr_res_rank[s.res], s.crx, rt_fmt_bpp[f])) rr_dyn_add(&rr_dfmt, f, rr_fmt_names[f]);
+        if (!on || rr_combo_ok(rr_vk4(), rr_vfc(), rr_res_rank[s.res], s.crx, rt_fmt_bpp[f])) rr_dyn_add(&rr_dfmt, f, rr_fmt_names[f]);
     rr_dyn_apply(e, &rr_dfmt, s.fmt, IT_DICE);
     MENU_SET_VALUE("%s", rr_dfmt.name[rr_dfmt.ui]);   /* ML filled the value from the old index */
     if (chg & 4)
-        MENU_SET_WARNING(MENU_WARN_ADVICE, "%s not tested here (%s): %s used.", rr_fmt_names[rt_fmt_sel & 3], rr_cm_name(rr_cm_k4, rr_cm_fc), rr_fmt_names[s.fmt]);
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "%s not tested here (%s): %s used.", rr_fmt_names[rt_fmt_sel & 3], rr_cm_name(rr_vk4(), rr_vfc()), rr_fmt_names[s.fmt]);
     else if (on && rr_dfmt.n < 3)
-        MENU_SET_WARNING(MENU_WARN_INFO, "Shows the bit depths tested at %s with %s.", rr_cm_name(rr_cm_k4, rr_cm_fc), s.crx ? "Lossless" : "OFF");
+        MENU_SET_WARNING(MENU_WARN_INFO, "Shows the bit depths tested at %s with %s.", rr_cm_name(rr_vk4(), rr_vfc()), s.crx ? "Lossless" : "OFF");
 }
 static MENU_SELECT_FUNC(rr_hfmt_select)   /* HFR raw (R) > Bit depth: 12 / 10-bit (14-bit never tested at 100-120 fps) */
 {
@@ -4996,25 +5072,25 @@ static MENU_UPDATE_FUNC(rr_hfmt_update)
 }
 static MENU_SELECT_FUNC(rr_src_select)    /* Lossless source: Copy only where it was tested (4K 23.98p) */
 {
-    int on = rr_rules_on(rr_cm_k4, rr_cm_fc), v = rr_crx_src;
+    int on = rr_rules_on(rr_vk4(), rr_vfc()), v = rr_crx_src;
     for (int i = 0; i < 3; i++)
     {
         v += delta < 0 ? -1 : 1;
         v = v < 0 ? 2 : v > 2 ? 0 : v;
-        if (!on || rr_src_ok(rr_cm_k4, rr_cm_fc, v)) break;
+        if (!on || rr_src_ok(rr_vk4(), rr_vfc(), v)) break;
     }
     rr_crx_src = v;
 }
 static MENU_UPDATE_FUNC(rr_src_update)
 {
     struct menu_entry *e = (struct menu_entry *)entry;
-    int hide = rr_rules_on(rr_cm_k4, rr_cm_fc) && !rr_src_ok(rr_cm_k4, rr_cm_fc, 0);
+    int hide = rr_rules_on(rr_vk4(), rr_vfc()) && !rr_src_ok(rr_vk4(), rr_vfc(), 0);
     e->min = hide && rr_crx_src > 0 ? 1 : 0;   /* the list starts at Direct (a saved Copy keeps the full list) */
     e->choices = rr_src_names + e->min;
     if (hide && rr_crx_src == 0)
     {
         MENU_SET_VALUE("Direct");
-        MENU_SET_WARNING(MENU_WARN_ADVICE, "Copy tested in 4K 23.98p only: Direct used at %s.", rr_cm_name(rr_cm_k4, rr_cm_fc));
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "Copy tested in 4K 23.98p only: Direct used at %s.", rr_cm_name(rr_vk4(), rr_vfc()));
     }
 }
 static MENU_UPDATE_FUNC(rr_audio_update)
@@ -5027,43 +5103,58 @@ static MENU_UPDATE_FUNC(rr_meter_update)
 }
 static MENU_UPDATE_FUNC(rr_h33_update)
 {
-    if (!rr_hfr_on) { MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "HFR raw (R) is OFF."); return; }
-    if (rr_hfr33 >= 3 && !RR_H33_11(rr_hfr33)) { const char *st = hfrtall_state(); MENU_SET_WARNING(MENU_WARN_INFO, "Taller HFR: %s", st[0] ? st : "enters in HFR standby"); }
+    if (rr_mode >= 0 && rr_mode != RR_M_HFR) { MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "HFR is OFF."); return; }
+    if (rr_rows_sel() >= 3 && !RR_H33_11(rr_rows_sel())) { const char *st = hfrtall_state(); MENU_SET_WARNING(MENU_WARN_INFO, "Taller HFR: %s", st[0] ? st : "enters in HFR standby"); }
     else if (rr_h33_res < 0) MENU_SET_WARNING(MENU_WARN_ADVICE, "Last REC: Canon's words not as expected, recorded Canon's 3x5.");
-    else if (rr_hfr33) MENU_SET_WARNING(MENU_WARN_INFO, "Applied at each HFR REC press, Canon's words back after the clip.");
+    else if (rr_rows_sel()) MENU_SET_WARNING(MENU_WARN_INFO, "Applied at each HFR REC press, Canon's words back after the clip.");
 }
-#ifdef RT_RESEARCH
-static MENU_UPDATE_FUNC(rr_hfrsh_update)
+static MENU_UPDATE_FUNC(rr_hfrsh_update)     /* 4K raw uncropped > Shutter */
 {
-    int x = hfrtall_shutter_x10(rr_hfr33);
-    if (hfrtall_shutter && rr_hfr33 < 13) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Needs HFR rows = 1:1 (1290 .. 3826).");
-    else if (x) MENU_SET_WARNING(MENU_WARN_INFO, "Records at 1/%d.%d. Canon's shutter display does not change.", x / 10, x % 10);
+    int x = hfrtall_shutter_x10(16);
+    if (x) MENU_SET_WARNING(MENU_WARN_INFO, "Records at 1/%d.%d. Canon's shutter display does not change.", x / 10, x % 10);
 }
-#endif
+static MENU_UPDATE_FUNC(rr_ufmt_update)      /* 4K raw uncropped > Bit depth */
+{
+    rr_hfmt_update(entry, info);
+    if (rr_hfr_fmt() == 2) MENU_SET_WARNING(MENU_WARN_ADVICE, "12-bit not tested on the camera in this mode. 10-bit is.");
+}
+static MENU_UPDATE_FUNC(rr_urate_update)     /* 4K raw uncropped: 4.6 of 10 bits/px on the camera (v5.141, daylight, 10-bit) */
+{
+    int kb = 1033 * rt_fmt_bpp[rr_hfr_fmt()] * 46 / 100, r10 = kb * 23976 / 102400;
+    MENU_SET_VALUE("~%d MiB/s", (r10 + 5) / 10);
+    MENU_SET_RINFO("card %d", (rr_card10 + 5) / 10);
+    if (r10 > (int)rr_card10) MENU_SET_WARNING(MENU_WARN_ADVICE, "Above the card's speed in the last clip: frames may be lost.");
+}
 static MENU_UPDATE_FUNC(rr_mp4_update)   /* v5.106: Raw only has no Canon MP4 to keep or delete */
 {
-    if (rr_hfr_solo) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Canon recording = Raw only: Canon records no MP4.");
+    if (rr_solo_sel()) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Canon recording = Raw only: Canon records no MP4.");
 }
-static MENU_UPDATE_FUNC(rr_main_update)
+static void rr_main_value(struct menu_entry *entry, struct menu_display_info *info, int m)
 {
-    if (!rr_on)
-    {
-        const char *o = rr_other_on(&rr_on);   /* v5.67 */
-        if (o) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "%s is ON: turn it off first.", o);
-        return;
-    }
-    if (rt_crop_sel < 0 || rt_crop_sel >= COUNT(rt_crop_wh)) rt_crop_sel = 0;
+    rr_ctx = m;
     int chg, sel = rr_menu_crop(), bpp = rr_menu_bpp();   /* v5.118: what REC records (nearest tested setting) */
     struct rr_set s = rr_menu_eff(&chg);
-    if (sel == RT_CROP_FULL) MENU_SET_VALUE("Full frame, %d-bit%s", bpp, s.crx ? " LL" : "");
-    else MENU_SET_VALUE("%dx%d %d-bit%s", rt_crop_wh[sel][0], rt_crop_wh[sel][1], bpp, s.crx ? " LL" : "");
-    if (rr_hfr_menu_mode())                 /* v5.67: HFR clips belong to HFR raw (R) now */
-        MENU_SET_WARNING(MENU_WARN_ADVICE, "Canon HFR on: REC records 59.94p raw. 100/120 fps: HFR raw (R).");
-    else if (rr_cm_k4 >= 0 && rr_cm_fc == RR_F60)   /* v5.118 (riz): warn, REC still records raw */
-        MENU_SET_WARNING(MENU_WARN_ADVICE, "No raw setting tested at 50/59.94p: frames may be lost.");
-    else if (chg)
-        MENU_SET_WARNING(MENU_WARN_INFO, "At %s REC uses the nearest tested setting (see below).", rr_cm_name(rr_cm_k4, rr_cm_fc));
+    if (sel == RT_CROP_FULL) MENU_SET_VALUE("%s, %d-bit%s", m == RR_M_4K ? "4104x2168" : "2256x1268", bpp, s.crx ? " LL" : "");
+    else MENU_SET_VALUE("%dx%d, %d-bit%s", rt_crop_wh[sel][0], rt_crop_wh[sel][1], bpp, s.crx ? " LL" : "");
     if (rr_active) MENU_SET_RINFO("REC");
+    else if (!rr_need_warn(entry, info, m) && chg)
+        MENU_SET_WARNING(MENU_WARN_INFO, "At %s REC uses the nearest tested setting (see below).", rr_cm_name(rr_vk4(), rr_vfc()));
+    rr_ctx = 0;
+}
+static MENU_UPDATE_FUNC(rr_1080_update)
+{
+    if (rr_mode == RR_M_1080) rr_main_value(entry, info, RR_M_1080);
+}
+static MENU_UPDATE_FUNC(rr_4k_update)
+{
+    static const char *n[6] = { "", "4104x2312", "4104x2648", "4320x2168", "4320x2430", "3840x2560" };
+    if (rr_mode != RR_M_4K) return;
+    rr_short_name(info, RR_M_4K);
+    int t4 = rr_t4_of();
+    if (!t4) { rr_main_value(entry, info, RR_M_4K); return; }
+    MENU_SET_VALUE("%s, 10-bit LL", n[t4]);
+    if (rr_active) MENU_SET_RINFO("REC");
+    else if (tall4k_active() || !rr_need_warn(entry, info, RR_M_4K)) tall4k_height_update(entry, info);
 }
 
 /* v4.8: pre-record length that fits: (RT_MAXCH_VIDEO - 2) chunks of RT_CHUNK_TGT, whole frames per chunk (estimate:
@@ -5072,9 +5163,10 @@ static MENU_UPDATE_FUNC(rr_pre_update)
 {
     if (!rr_pre_sel) return;
     if (rt_crop_sel < 0 || rt_crop_sel >= COUNT(rt_crop_wh)) rt_crop_sel = 0;
+    if (rr_vt4()) { MENU_SET_WARNING(MENU_WARN_INFO, "Tall / wide sizes: about 0.5 s fits."); return; }
     int bpp = rr_menu_bpp(), sel = rr_menu_crop();   /* v5.118: the tested setting REC uses */
     uint32_t w = rt_crop_wh[sel][0], h = rt_crop_wh[sel][1];
-    if (!w) { w = 2304; h = 1290; }
+    if (!w) { w = rr_vk4() == 1 ? 4256 : 2304; h = rr_vk4() == 1 ? 2214 : 1290; }
     uint32_t slot = (w * h * bpp / 8 + RT_VIDF_PRE + 4095) & ~4095;
     int fr = (RT_MAXCH_VIDEO - 2) * MAX(1, (int)(RT_CHUNK_TGT / slot));
     int ms30 = fr * 1001 / 30, want = rr_pre_ms[rr_pre_sel & 3];
@@ -5085,6 +5177,8 @@ static MENU_UPDATE_FUNC(rr_pre_update)
         MENU_SET_WARNING(MENU_WARN_INFO, "REC: PRE-REC. REC again: records from up to %d.%d s before.", want / 1000, want / 100 % 10);
 }
 
+static const uint16_t rr_t4_rows[6] = { 0, 2312, 2648, 2168, 2430, 2560 };   /* recorded picture rows per t4.mode */
+static const uint16_t rr_t4_w[6] = { 0, 4104, 4104, 4320, 4320, 3840 };
 static int rr_hfr_rate;                 /* v5.67: 1 while the HFR raw (R) menu's Data rate line is drawn */
 static MENU_UPDATE_FUNC(rr_rate_update)
 {
@@ -5099,6 +5193,14 @@ static MENU_UPDATE_FUNC(rr_rate_update)
         MENU_SET_RINFO("card %d", (rr_card10 + 5) / 10);
         if (r120 > rr_card10) MENU_SET_WARNING(MENU_WARN_ADVICE, "HFR 100 / 119.88 fps (lossless estimate): above the card's speed.");
         else MENU_SET_WARNING(MENU_WARN_INFO, "HFR at 100 / 119.88 fps, lossless estimate (scene dependent).");
+        return;
+    }
+    if (rr_vt4())
+    {   /* 10-bit lossless, 23.98p only */
+        int r10 = (int)((uint64_t)rr_t4_w[rr_vt4()] * rr_t4_rows[rr_vt4()] * 449 / 800 * 240000 / 1001 / (1024 * 1024));
+        MENU_SET_VALUE("~%d MiB/s", (r10 + 5) / 10);
+        MENU_SET_RINFO("card %d", (rr_card10 + 5) / 10);
+        if (r10 > (int)rr_card10) MENU_SET_WARNING(MENU_WARN_ADVICE, "Above the card's speed in the last clip: frames may be lost.");
         return;
     }
     int sel = rr_menu_crop(), ll = rr_menu_eff(0).crx;
@@ -5190,10 +5292,10 @@ static void rr_readout_show(struct menu_display_info *info, uint32_t rows, uint3
 }
 static MENU_UPDATE_FUNC(rr_readout_raw_update)
 {
-    if (!rd_hd || rd_t4)
+    if (!rd_hd || rd_t4 || (rr_ctx && (rd_m1h >= 2214) != rr_vk4()))
     {
         MENU_SET_VALUE("not read yet");
-        MENU_SET_WARNING(MENU_WARN_INFO, "Read in movie LiveView: close the ML menu there once.");
+        MENU_SET_WARNING(MENU_WARN_INFO, "Read in movie LiveView in this mode: close the ML menu there once.");
         return;
     }
     int sel = rr_menu_crop();           /* v5.118 */
@@ -5209,10 +5311,14 @@ static MENU_UPDATE_FUNC(rr_readout_hfr_update)
     rr_readout_show(info, rows > RR_OB_TOP_HFR ? rows - RR_OB_TOP_HFR : rows, 900, 0);   /* HFR REC line, ROM 0xE1C75CE0 */
     MENU_SET_WARNING(MENU_WARN_INFO, "During HFR REC. HFR standby reads on FHD's slower line.");
 }
-static const uint16_t rr_t4_rows[6] = { 0, 2312, 2648, 2168, 2430, 2560 };   /* recorded picture rows per t4.mode */
+static MENU_UPDATE_FUNC(rr_readout_un_update)
+{
+    rr_readout_show(info, 3780, 900, 0);
+    MENU_SET_WARNING(MENU_WARN_INFO, "During REC. Standby reads on FHD's slower line.");
+}
 static MENU_UPDATE_FUNC(rr_readout_t4_update)
 {
-    int m = t4_pmode;
+    int m = rr_vt4();
     if (m < 1 || m > 5) { MENU_SET_VALUE("OFF"); return; }
     int live = rd_hd && rd_t4 == m;
     uint32_t hd = live ? rd_hd : (m == 3 || m == 4) ? 1500 : fro_on ? 1270 : 1444;   /* model: Wide runs ML's 30.0 us line; v5.119 fast 1270 */
@@ -5256,43 +5362,60 @@ static MENU_UPDATE_FUNC(rr_mark_update)
         MENU_SET_WARNING(MENU_WARN_INFO, "4K: frame position not verified on the camera yet.");
 }
 
+/* v5.142: the two normal raw submenus: each entry sets whose settings the shared functions show */
+#define RR_CTX_U(f, s, m) static MENU_UPDATE_FUNC(f##_##s) { rr_ctx = m; f(entry, info); rr_ctx = 0; }
+#define RR_CTX_S(f, s, m) static MENU_SELECT_FUNC(f##_##s) { rr_ctx = m; f(priv, delta); rr_ctx = 0; }
+#define RR_CTX(s, m) RR_CTX_U(rr_fmt_update, s, m) RR_CTX_S(rr_fmt_select, s, m) RR_CTX_U(rr_crx_update, s, m) RR_CTX_S(rr_crx_select, s, m) \
+    RR_CTX_U(rr_src_update, s, m) RR_CTX_S(rr_src_select, s, m) RR_CTX_U(rr_rate_update, s, m) RR_CTX_U(rr_pre_update, s, m)
+RR_CTX(1080, RR_M_1080)
+RR_CTX(4k, RR_M_4K)
+RR_CTX_U(rr_res1080_update, 1080, RR_M_1080)
+RR_CTX_U(rr_res4k_update, 4k, RR_M_4K)
+RR_CTX_U(rr_readout_raw_update, 1080, RR_M_1080)
+static MENU_UPDATE_FUNC(rr_readout_4k_update)
+{
+    rr_ctx = RR_M_4K;
+    if (rr_vt4()) rr_readout_t4_update(entry, info);
+    else rr_readout_raw_update(entry, info);
+    rr_ctx = 0;
+}
+
 static struct menu_entry rr_menu[] = {
     {
-        .name     = "RAW video (R)",
-        .priv     = &rr_on,
+        .name     = "1080p raw",
+        .priv     = &rr_m_on[RR_M_1080],
         .max      = 1,
-        .select   = rr_on_select,         /* v5.67: blocked while HFR raw (R) or 4K tall/wide (R) is ON */
-        .update   = rr_main_update,
-        .help     = "REC records raw MLV, not Canon video. One raw mode at a time.",
-        .help2    = "Movie mode, menu closed. Clips M<day>-<hhmm>.MLV (MLV App).",
+        .select   = rr_1080_select,
+        .update   = rr_1080_update,
+        .help     = "Whole sensor width in Full HD. REC records raw MLV.",
+        .help2    = "Canon: Full HD, 23.98p, 25p or 29.97p. One raw mode at a time.",
         .children = (struct menu_entry[]) {
             {
                 .name    = "Resolution",
-                .priv    = &rr_dres.ui,         /* v5.71: index into the list; rt_crop_sel set by the select; v5.118 tested sizes */
-                .max     = 4,
-                .choices = CHOICES("1920x1080", "1920x960", "1920x800", "Full frame", "3840x2160"),
-                .select  = rr_res_select,       /* v5.69: 1920x1080/960/800, Full frame, 3840x2160 (no 2560/2880) */
-                .update  = rr_res_update,       /* v5.60 */
-                .help    = "1920: centre crops. Full frame: FHD 2256x1268, 4K 4104x2168.",
-                .help2   = "3840x2160 needs Canon 4K. 4K Full frame / 3840x2160: Lossless.",
+                .priv    = &rr_res1080,
+                .max     = 3,
+                .choices = CHOICES("1920x1080", "1920x960", "1920x800", "Full width 2256x1268"),
+                .select  = rr_res1080_select,
+                .update  = rr_res1080_update_1080,
+                .help    = "Full width: the whole sensor width. 1920: centre crops of it.",
             },
             {
                 .name    = "Bit depth",
                 .priv    = &rr_dfmt.ui,         /* v5.118: index into the tested bit depths; rt_fmt_sel set by the select */
                 .max     = 2,
                 .choices = CHOICES("14-bit", "12-bit", "10-bit"),
-                .select  = rr_fmt_select,
-                .update  = rr_fmt_update,
+                .select  = rr_fmt_select_1080,
+                .update  = rr_fmt_update_1080,
                 .help    = "Fewer bits = lower data rate. 10-bit: a little less shadow detail.",
-                .help2   = "Lists the depths tested at Canon's movie size and rate.",
+                .help2   = "Lists the tested depths. One setting for all raw modes.",
             },
             {
                 .name    = "Compression",
                 .priv    = &rr_dcrx.ui,         /* v5.118: index into the tested choices; rr_crx set by the select */
                 .max     = 1,
                 .choices = CHOICES("OFF", "Lossless"),
-                .select  = rr_crx_select,
-                .update  = rr_crx_update,
+                .select  = rr_crx_select_1080,
+                .update  = rr_crx_update_1080,
                 .help    = "Lossless: Canon's CR3 encoder, ~45% of raw size at 10-bit.",
                 .help2   = "PC: crx2mlv.py makes a normal MLV. Pre-record ~0.8 s at 3840.",
             },
@@ -5301,8 +5424,8 @@ static struct menu_entry rr_menu[] = {
                 .priv    = &rr_crx_src,
                 .max     = 2,
                 .choices = CHOICES("Copy", "Direct", "Direct+verify"),
-                .select  = rr_src_select,       /* v5.118: Copy only where tested (4K 23.98p) */
-                .update  = rr_src_update,
+                .select  = rr_src_select_1080,       /* v5.118: Copy only where tested (4K 23.98p) */
+                .update  = rr_src_update_1080,
                 .advanced = 1,                  /* v5.60: under Advanced... (shown anyway when not the default) */
                 .help    = "Direct (recommended): the encoder reads Canon's frame itself.",
                 .help2   = "Needed for 29.97p. Copy: copied first. +verify: 1 raw frame/s.",
@@ -5321,7 +5444,7 @@ static struct menu_entry rr_menu[] = {
                 .priv    = &rr_pre_sel,
                 .max     = 3,
                 .choices = CHOICES("OFF", "0.5 s", "1 s", "2 s"),
-                .update  = rr_pre_update,
+                .update  = rr_pre_update_1080,
                 .help    = "REC: PRE-REC (frames kept). REC again: clip starts this far back.",
                 .help2   = "3rd REC stops. Trash cancels PRE-REC. No audio in these clips.",
             },
@@ -5347,162 +5470,117 @@ static struct menu_entry rr_menu[] = {
                 .max     = 1,
                 .update  = rr_mark_update,
                 .help    = "Yellow frame on the live view around the area that is recorded.",
-                .help2   = "Movie mode, RAW video ON, Global Draw ON.",
+                .help2   = "Movie mode, Global Draw ON.",
             },
             {
                 .name    = "Data rate",
-                .update  = rr_rate_update,
+                .update  = rr_rate_update_1080,
                 .help    = "Data rate at 23.98p / 29.97p. Card: speed in the last clip.",
                 .help2   = "A warning shows when the card is too slow for this setting.",
             },
             {
-                .name    = "Fast readout",      /* v5.119 fastro_r.c, card t_6215ae9b stage E */
-                .priv    = &fro_on,
-                .max     = 1,
-                .choices = CHOICES("OFF", "ON (MF only)"),
-                .update  = fro_menu_update,
-                .help    = "Shorter sensor line, AF data off: ~12% less rolling shutter.",
-                .help2   = "MF only, 4K 23.98p. No Canon focus guide (use peaking).",
-            },
-            {
                 .name    = "Readout",           /* v5.107, read-only */
-                .update  = rr_readout_raw_update,
+                .update  = rr_readout_raw_update_1080,
                 .help    = "Sensor read time of the recorded picture, top to bottom.",
                 .help2   = "Rolling shutter: pans lean in step with the us/row figure.",
             },
-            MENU_ADVANCED_TOGGLE,               /* v5.60: copy-out / source under Advanced... */
+            MENU_ADVANCED_TOGGLE,
             MENU_EOL,
         },
     },
     {
-        .name     = "HFR raw (R)",          /* v5.67 (riz): was RAW video (R) > HFR with Canon REC + the HFR entries */
-        .priv     = &rr_hfr_on,
+        .name     = "4K raw cropped (full sharpness)",
+        .priv     = &rr_m_on[RR_M_4K],
         .max      = 1,
-        .select   = rr_hfr_select,          /* blocked while RAW video (R) or 4K tall/wide (R) is ON */
-        .update   = rr_hfr_update,
-        .help     = "Canon HFR 119.88/100 fps: REC = Canon 720p clip + raw 2304x786.",
-        .help2    = "Lossless Direct, no audio. Raw starts ~3 s after Canon.",
+        .select   = rr_4k_select,
+        .update   = rr_4k_update,
+        .help     = "Every sensor pixel, narrower view (~1.7x crop). REC records raw.",
+        .help2    = "Canon: 4K. Resolution has the tall, wide and open gate sizes.",
         .children = (struct menu_entry[]) {
             {
-                .name    = "HFR rows",
-                .priv    = &rr_hfr33,
-                .max     = RR_H33_MAX,          /* v5.60: product build stops at 3x3 full; test sets in research kits */
-                .choices = CHOICES("Canon 3 of 5", "3x3 top", "3x3 centred", "3x3 1080p ~89fps", "3x3 full ~78fps", "timing test", "3x3 +40 rows test",
-                                   "+40 sensor+engine", "+40 sensor+records", "3x3 slow control", "1:1 rows test A", "1:1 rows test B", "1:1 rows test C",
-                                   "1:1 1290 rows", "1:1 2214 rows", "1:1 2694 rows", "1:1 3826 rows"),
-                .update  = rr_h33_update,
-                .help    = "3x3: 2304x786. 1080p: 2304x1106 89 fps. Full: 2304x1290 78 fps.",
-                .help2   = "1080p/full: NTSC. Pick before the 1st HFR REC after power-on.",
+                .name    = "Resolution",
+                .priv    = &rr_res4k,
+                .max     = 7,                   /* same order as rr_res4k_crop */
+                .choices = CHOICES("3840x2160", "Full 4104x2168", "16:9 4104x2312", "Tall 4104x2648", "Wide 4320x2168",
+                                   "Wide 16:9 4320x2430", "Open gate 3840x2560", "1920x1080 (2x crop)"),
+                .select  = rr_res4k_select,
+                .update  = rr_res4k_update_4k,
+                .help    = "16:9 4104, Tall, Wide, Open gate: more of the sensor than Canon 4K.",
+                .help2   = "Those five: 4K 23.98p, AF 1-point, switch ~2 s after closing.",
             },
-#ifdef RT_RESEARCH
-            {
-                .name    = "HFR border",
-                .priv    = &rr_hfr_cut,
-                .max     = 2,
-                .choices = CHOICES("Kept", "Cut at 48", "Cut at 64"),
-                .help    = "Leave the sensor's black border out of the clip.",
-                .help2   = "Whole black frame, as before.\n"
-                           "2240 columns: the whole picture. Untested start address.\n"
-                           "2208 columns: loses 1.4% of the width.",
-            },
-            {
-                .name    = "HFR shutter",
-                .priv    = &hfrtall_shutter,
-                .max     = 4,
-                .choices = CHOICES("Canon dial", "1/25", "1/30", "1/50", "1/60"),
-                .update  = rr_hfrsh_update,
-                .help    = "Slower than Canon's 1/125. 1:1 rows only, limited by the frame.",
-                .help2   = "Standby can't go below ~1/60: the clip may be brighter.",
-            },
-#endif
             {
                 .name    = "Bit depth",
-                .priv    = &rr_dhfmt.ui,        /* v5.118: 12 / 10-bit (tested in HFR); rt_fmt_sel set by the select */
-                .max     = 1,
-                .choices = CHOICES("12-bit", "10-bit"),
-                .select  = rr_hfmt_select,
-                .update  = rr_hfmt_update,
-                .help    = "Same as RAW video (R) > Bit depth. Fewer bits = lower data rate.",
-            },
-            {
-                .name    = "HFR tall screen",
-                .priv    = &hfrtall_view,
-                .max     = 1,
-                .choices = CHOICES("Canon (stretched)", "Square pixels"),
-                .advanced = 1,                  /* v5.60 */
-                .help    = "Taller HFR sets: REC screen and Canon MP4 with square pixels.",
-                .help2   = "Full: whole 16:9 frame. 1080p: centred, black bars. Raw unaffected.",
-            },
-#ifdef RT_RESEARCH  /* v5.60: research kits only */
-            {
-                .name    = "HFR centre test",
-                .priv    = &hfrtall_cen,
+                .priv    = &rr_dfmt.ui,         /* v5.118: index into the tested bit depths; rt_fmt_sel set by the select */
                 .max     = 2,
-                .choices = CHOICES("OFF", "Opti origin out px", "Opti origin in px"),
-                .help    = "v5.59 proof: 1080p / +40 with Square pixels: moves the REC screen / MP4 picture down to centre.",
-                .help2   = "Not saved; ON (out px) at boot since v5.65 (proven). OFF = picture at the top. Raw unaffected.",
+                .choices = CHOICES("14-bit", "12-bit", "10-bit"),
+                .select  = rr_fmt_select_4k,
+                .update  = rr_fmt_update_4k,
+                .help    = "Fewer bits = lower data rate. 10-bit: a little less shadow detail.",
+                .help2   = "Lists the tested depths. One setting for all raw modes.",
             },
-#endif
             {
-                .name    = "Canon recording",
-                .priv    = &rr_hfr_solo,
+                .name    = "Compression",
+                .priv    = &rr_dcrx.ui,         /* v5.118: index into the tested choices; rr_crx set by the select */
                 .max     = 1,
-                .choices = CHOICES("Canon MP4 + raw", "Raw only"),
-                .help    = "Raw only: REC records raw alone; ML starts Canon's HFR readout.",
-                .help2   = "No Canon MP4: more card speed for raw, no 7:29 limit, any rows.",
+                .choices = CHOICES("OFF", "Lossless"),
+                .select  = rr_crx_select_4k,
+                .update  = rr_crx_update_4k,
+                .help    = "Lossless: Canon's CR3 encoder, ~45% of raw size at 10-bit.",
+                .help2   = "PC: crx2mlv.py makes a normal MLV. Pre-record ~0.8 s at 3840.",
             },
             {
-                .name    = "Canon MP4 (HFR)",
-                .priv    = &hfrtall_mp4,
-                .max     = 1,
-                .choices = CHOICES("Keep", "Delete after REC"),
-                .update  = rr_mp4_update,       /* v5.106 */
-                .help    = "Canon's 1280x720 MP4 beside the MLV. Delete: gone after REC.",
-                .help2   = "Only after a clean MLV. Playback: unplayable until power off/on.",
-            },
-            {
-                .name    = "Auto Canon HFR",
-                .priv    = &hfrtall_auto,
-                .max     = 1,
-                .advanced = 1,                  /* v5.60 */
-                .help    = "Taller sets: ML turns Canon's HFR off and on itself to apply them.",
-                .help2   = "New rows ~3 s after the menu closes. OFF: use Canon's menu.",
-            },
-#ifdef RT_RESEARCH  /* v5.60: research kits only; the product build always uses FHD V offset+grid (camera-proven) */
-            {
-                .name    = "HFR tall tables",
-                .priv    = &hfrtall_tab,
+                .name    = "Lossless source",
+                .priv    = &rr_crx_src,
                 .max     = 2,
-                .choices = CHOICES("Canon HFR (line)", "FHD V offset", "FHD V offset+grid"),
-                .help    = "Taller HFR sets: Canon's FHD shading tables for the REC screen / MP4 (HFR's end at row 786).",
-                .help2   = "Canon HFR = v5.55 behaviour: thin magenta line at 60% height. Raw unaffected. Research.",
-            },
-#endif
-            {
-                .name    = "Data rate",
-                .update  = rr_hfr_rate_update,   /* v5.67 */
-                .help    = "Lossless estimate at 100 / 119.88 fps. Card: speed in the last clip.",
+                .choices = CHOICES("Copy", "Direct", "Direct+verify"),
+                .select  = rr_src_select_4k,       /* v5.118: Copy only where tested (4K 23.98p) */
+                .update  = rr_src_update_4k,
+                .advanced = 1,                  /* v5.60: under Advanced... (shown anyway when not the default) */
+                .help    = "Direct (recommended): the encoder reads Canon's frame itself.",
+                .help2   = "Needed for 29.97p. Copy: copied first. +verify: 1 raw frame/s.",
             },
             {
-                .name    = "Readout",           /* v5.107, read-only */
-                .update  = rr_readout_hfr_update,
-                .help    = "Sensor read time of the recorded picture, top to bottom.",
-                .help2   = "Rolling shutter: pans lean in step with the us/row figure.",
+                .name    = "Lossless copy-out",
+                .priv    = &rr_xsplit,
+                .max     = 1,
+                .choices = CHOICES("HPCopy", "HPCopy+EDMAC"),
+                .advanced = 1,                  /* v5.60 */
+                .help    = "Direct source: HPCopy+EDMAC uses two copy engines (faster).",
+                .help2   = "HPCopy: one engine. 12-bit 4K 29.97p always uses HPCopy.",
             },
-            MENU_ADVANCED_TOGGLE,               /* tall screen + Auto Canon HFR under Advanced... */
-            MENU_EOL,
-        },
-    },
-    {
-        .name     = "4K tall/wide (R)",     /* v5.67 (riz): was RAW video (R) > 4K frame height / Frame guide / Screen view */
-        .priv     = &t4_pmode,
-        .max      = 5,
-        .choices  = CHOICES("OFF", "16:9 4104x2312", "Tall 4104x2648", "Wide 4320x2168", "Wide 16:9 4320x2430", "Open gate 3840x2560"),
-        .select   = rr_t4_select,           /* blocked while RAW video (R) or HFR raw (R) is ON */
-        .update   = rr_t4_update,
-        .help     = "4K raw from more of the sensor: 16:9, Tall, Wide or Open gate.",
-        .help2    = "4K 23.98p, AF 1-point, 10-bit lossless. Switches ~2 s after closing.",
-        .children = (struct menu_entry[]) {
+            {
+                .name    = "Pre-record",
+                .priv    = &rr_pre_sel,
+                .max     = 3,
+                .choices = CHOICES("OFF", "0.5 s", "1 s", "2 s"),
+                .update  = rr_pre_update_4k,
+                .help    = "REC: PRE-REC (frames kept). REC again: clip starts this far back.",
+                .help2   = "3rd REC stops. Trash cancels PRE-REC. No audio in these clips.",
+            },
+            {
+                .name    = "Audio",
+                .priv    = &rr_audio,
+                .max     = 1,
+                .update  = rr_audio_update,     /* v5.118 */
+                .help    = "Records the camera's mic into the MLV (48 kHz stereo).",
+                .help2   = "Needs Canon Sound rec. Auto or Manual. In sync within a frame.",
+            },
+            {
+                .name    = "Audio meters",
+                .priv    = &rr_meter,
+                .max     = 1,
+                .update  = rr_meter_update,     /* v5.118 */
+                .help    = "L/R level bars next to REC status: -48..0 dBFS, peak, CLIP.",
+                .help2   = "Red from -3 dB; CLIP lights for 2 s after a sample hits full scale.",
+            },
+            {
+                .name    = "Crop marker",
+                .priv    = &rr_mark,
+                .max     = 1,
+                .update  = rr_mark_update,
+                .help    = "Yellow frame on the live view around the area that is recorded.",
+                .help2   = "Movie mode, Global Draw ON.",
+            },
             {
                 .name    = "Frame guide",
                 .priv    = &t4_guide,
@@ -5521,42 +5599,34 @@ static struct menu_entry rr_menu[] = {
                 .help2   = "Tall / Open gate: always 3:2. Wide: always a letterbox.",
             },
             {
-                .name    = "Audio",
-                .priv    = &rr_audio,
-                .max     = 1,
-                .help    = "Same as RAW video (R) > Audio: the camera's mic into the MLV.",
-                .help2   = "Needs Canon Sound rec. Auto or Manual. In sync within a frame.",
-            },
-            {
-                .name    = "Pre-record",
-                .priv    = &rr_pre_sel,
-                .max     = 3,
-                .choices = CHOICES("OFF", "0.5 s", "1 s", "2 s"),
-                .help    = "Same as RAW video (R) > Pre-record. Fewer frames fit (~0.5 s).",
-                .help2   = "3rd REC stops. Trash cancels PRE-REC. No audio in these clips.",
-            },
-            {
                 .name    = "Fast readout",      /* v5.119 fastro_r.c, card t_6215ae9b stage E */
                 .priv    = &fro_on,
                 .max     = 1,
                 .choices = CHOICES("OFF", "ON (MF only)"),
                 .update  = fro_menu_update,
                 .help    = "Shorter sensor line, AF data off: ~12% less rolling shutter.",
-                .help2   = "16:9, Tall, Open gate; not Wide. MF, no Canon focus guide.",
+                .help2   = "4K 23.98p, lens on MF, not in Wide. No Canon focus guide.",
+            },
+            {
+                .name    = "Data rate",
+                .update  = rr_rate_update_4k,
+                .help    = "Data rate at 23.98p / 29.97p. Card: speed in the last clip.",
+                .help2   = "A warning shows when the card is too slow for this setting.",
             },
             {
                 .name    = "Readout",           /* v5.107, read-only */
-                .update  = rr_readout_t4_update,
+                .update  = rr_readout_4k_update,
                 .help    = "Sensor read time of the recorded picture, top to bottom.",
-                .help2   = "Taller takes longer but leans like normal 4K (Wide 4 % more).",
+                .help2   = "Rolling shutter: pans lean in step with the us/row figure.",
             },
-#ifdef RT_RESEARCH  /* v5.68 research A/B (tall4k_r.c doesn't see R_TESTS, so it lives here) */
+#ifdef RT_RESEARCH
             {
                 .name    = "Open gate view test",   /* v5.72, desk ogview-desk.md; not camera-run */
                 .priv    = &t4_ogv,              /* plain int: OFF at every power-on */
                 .max     = 4,
                 .choices = CHOICES("OFF", "P0 bars", "T0 sizes", "Fill", "Fit"),
                 .update  = tall4k_ogv_update,
+                .advanced = 1,
                 .help    = "Research, Open gate only: screen view from a 3840x2520 develop (camera-run v5.72).",
                 .help2   = "P0 side bars proof, T0 sizes only, Fill squeezed, Fit bars. Stop on the choice, close the menu.",
             },
@@ -5565,6 +5635,7 @@ static struct menu_entry rr_menu[] = {
                 .priv    = &t4_ogbar,            /* plain int: 52 px at every power-on */
                 .max     = 5,
                 .choices = CHOICES("OFF", "50 px", "51 px", "52 px", "53 px", "54 px"),
+                .advanced = 1,
                 .help    = "Research: black bars ML draws over Canon's blue side strips in Fit (px of 720).",
                 .help2   = "Predicted 51.3. OFF shows the blue strips. Takes effect when the menu closes.",
             },
@@ -5574,6 +5645,7 @@ static struct menu_entry rr_menu[] = {
                 .max     = 4,
                 .choices = CHOICES("OFF", "L0 log", "P1 move up", "S1 resizer", "S2 full 3:2"),
                 .update  = tall4k_ogs_update,
+                .advanced = 1,
                 .help    = "Research, with Open gate view test = Fill: 3:2 picture on the LCD (1024x672).",
                 .help2   = "L0 logs only, P1 1 word, S1 5 resizer words, S2 all 7. Stop on it, close the menu.",
             },
@@ -5582,6 +5654,7 @@ static struct menu_entry rr_menu[] = {
                 .priv    = &t4_evft,             /* plain int: OFF at every power-on */
                 .max     = 5,
                 .choices = CHOICES("OFF", "L0 log", "L0 + P1 move up", "L0 + S1 EVF 840", "Fit 1096 left", "Fit 1096 centred"),
+                .advanced = 1,
                 .help    = "Research, Open gate: logs each LCD/EVF eye switch to TALL4K.TXT (read-only).",
                 .help2   = "OFF/L0/centred: normal EVF Fit (centred 3:2). Left: no centring. P1/S1: no Fit.",
             },
@@ -5591,6 +5664,7 @@ static struct menu_entry rr_menu[] = {
                 .max     = 14,
                 .choices = CHOICES("OFF", "L0 log (Wide)", "P x 380 (Wide)", "P16 x 380 (16:9)", "PV1 0x76 (16:9)", "S1 sizes (Wide)", "S2 squeeze (Wide)", "S3 letterbox (Wide)", "N 4096 centre (Wide)", "N 4096 left (Wide)", "F1 memif (Wide)", "F1 + S3 4320 (Wide)", "F2 memif (Wide)", "F2 + S3 4320 (Wide)", "P1 tint proof (Wide)"),
                 .update  = tall4k_wlt_update,
+                .advanced = 1,
                 .help    = "Research: Wide 4320x2168 on the LCD. OFF = default letterbox (N centre). ML/LOGS/WL*.BIN.",
                 .help2   = "F1: code patch, F2: ML sets Canon's YUV line width. Alone, then + S3. Wait for 'dump saved'.",
             },
@@ -5599,10 +5673,170 @@ static struct menu_entry rr_menu[] = {
                 .priv    = &romremap_probe_op,   /* plain int: Clean+inval again at every power-on */
                 .max     = 2,
                 .choices = CHOICES("Clean+inval (v5.68)", "Inval (v5.48-5.67)", "None (v5.47)"),
+                .advanced = 1,
                 .help    = "cpu1 check (4K tall/wide, taller HFR): cache op on the probed line before cpu1 reads it.",
                 .help2   = "A/B for v5.67's 'cpu1 check failed'. Research. Back to Clean+inval at power-on.",
             },
 #endif
+            MENU_ADVANCED_TOGGLE,
+            MENU_EOL,
+        },
+    },
+    {
+        .name     = "4K raw uncropped (less sharp)",
+        .priv     = &rr_m_on[RR_M_UNCROP],
+        .max      = 1,
+        .select   = rr_uncrop_select,
+        .update   = rr_uncrop_update,
+        .help     = "Whole sensor width, 23.98p. Sharp up/down, softer left/right.",
+        .help2    = "Canon: Full HD, NTSC. ML sets High Frame Rate. No audio.",
+        .children = (struct menu_entry[]) {
+            {
+                .name    = "Bit depth",
+                .priv    = &rr_dhfmt.ui,        /* v5.118: 12 / 10-bit (tested in HFR); rt_fmt_sel set by the select */
+                .max     = 1,
+                .choices = CHOICES("12-bit", "10-bit"),
+                .select  = rr_hfmt_select,
+                .update  = rr_ufmt_update,
+                .help    = "Fewer bits = lower data rate. One setting for all raw modes.",
+            },
+            {
+                .name    = "Shutter",
+                .priv    = &hfrtall_shutter,
+                .max     = 4,
+                .choices = CHOICES("Canon dial", "1/25", "1/30", "1/50", "1/60"),
+                .update  = rr_hfrsh_update,
+                .help    = "Exposure of the clip: Canon's dial stops at 1/125 here.",
+                .help2   = "Standby can't go below ~1/60: the clip may be brighter.",
+            },
+            {
+                .name    = "Data rate",
+                .update  = rr_urate_update,   /* v5.67 */
+                .help    = "Estimate at 23.98p from a daylight clip. Card: speed in the last clip.",
+            },
+            {
+                .name    = "Readout",           /* v5.107, read-only */
+                .update  = rr_readout_un_update,
+                .help    = "Sensor read time of the recorded picture, top to bottom.",
+                .help2   = "Rolling shutter: pans lean in step with the us/row figure.",
+            },
+            MENU_EOL,
+        },
+    },
+    {
+        .name     = "HFR",
+        .priv     = &rr_m_on[RR_M_HFR],
+        .max      = 1,
+        .select   = rr_hfr_select,
+        .update   = rr_hfr_update,
+        .help     = "Slow motion raw, 78 to 120 fps, whole sensor width.",
+        .help2    = "Canon: Full HD. ML sets High Frame Rate. Lossless, no audio.",
+        .children = (struct menu_entry[]) {
+            {
+                .name    = "HFR rows",
+                .priv    = &rr_hfr33,
+                .max     = 4,
+                .choices = CHOICES("Canon 3 of 5", "3x3 top", "3x3 centred", "3x3 1080p ~89fps", "3x3 full ~78fps"),
+                .update  = rr_h33_update,
+                .help    = "3x3: 2304x786. 1080p: 2304x1106 89 fps. Full: 2304x1290 78 fps.",
+                .help2   = "1080p/full: NTSC. Pick before the 1st HFR REC after power-on.",
+            },
+            {
+                .name    = "Bit depth",
+                .priv    = &rr_dhfmt.ui,        /* v5.118: 12 / 10-bit (tested in HFR); rt_fmt_sel set by the select */
+                .max     = 1,
+                .choices = CHOICES("12-bit", "10-bit"),
+                .select  = rr_hfmt_select,
+                .update  = rr_hfmt_update,
+                .help    = "Fewer bits = lower data rate. One setting for all raw modes.",
+            },
+            {
+                .name    = "Canon recording",
+                .priv    = &rr_hfr_solo,
+                .max     = 1,
+                .choices = CHOICES("Canon MP4 + raw", "Raw only"),
+                .help    = "Raw only: REC records raw alone; ML starts Canon's HFR readout.",
+                .help2   = "No Canon MP4: more card speed for raw, no 7:29 limit, any rows.",
+            },
+            {
+                .name    = "Canon MP4 (HFR)",
+                .priv    = &hfrtall_mp4,
+                .max     = 1,
+                .choices = CHOICES("Keep", "Delete after REC"),
+                .update  = rr_mp4_update,       /* v5.106 */
+                .help    = "Canon's 1280x720 MP4 beside the MLV. Delete: gone after REC.",
+                .help2   = "Only after a clean MLV. Playback: unplayable until power off/on.",
+            },
+            {
+                .name    = "HFR tall screen",
+                .priv    = &hfrtall_view,
+                .max     = 1,
+                .choices = CHOICES("Canon (stretched)", "Square pixels"),
+                .advanced = 1,                  /* v5.60 */
+                .help    = "Taller HFR sets: REC screen and Canon MP4 with square pixels.",
+                .help2   = "Full: whole 16:9 frame. 1080p: centred, black bars. Raw unaffected.",
+            },
+            {
+                .name    = "Auto Canon HFR",
+                .priv    = &hfrtall_auto,
+                .max     = 1,
+                .advanced = 1,                  /* v5.60 */
+                .help    = "Taller sets: ML turns Canon's HFR off and on itself to apply them.",
+                .help2   = "New rows ~3 s after the menu closes. OFF: use Canon's menu.",
+            },
+            {
+                .name    = "Data rate",
+                .update  = rr_hfr_rate_update,   /* v5.67 */
+                .help    = "Lossless estimate at 100 / 119.88 fps. Card: speed in the last clip.",
+            },
+            {
+                .name    = "Readout",           /* v5.107, read-only */
+                .update  = rr_readout_hfr_update,
+                .help    = "Sensor read time of the recorded picture, top to bottom.",
+                .help2   = "Rolling shutter: pans lean in step with the us/row figure.",
+            },
+#ifdef RT_RESEARCH
+            {
+                .name    = "HFR rows test",
+                .priv    = &rr_h33_test,         /* plain int: OFF at every power-on; replaces HFR rows */
+                .max     = 11,
+                .choices = CHOICES("OFF", "timing test", "3x3 +40 rows test", "+40 sensor+engine", "+40 sensor+records", "3x3 slow control",
+                                   "1:1 rows test A", "1:1 rows test B", "1:1 rows test C", "1:1 1290 rows", "1:1 2214 rows", "1:1 2694 rows"),
+                .advanced = 1,
+                .help    = "Research: replaces HFR rows until power-off.",
+                .help2   = "3826 rows: Movie > 4K raw uncropped.",
+            },
+            {
+                .name    = "HFR border",
+                .priv    = &rr_hfr_cut,
+                .max     = 2,
+                .choices = CHOICES("Kept", "Cut at 48", "Cut at 64"),
+                .advanced = 1,
+                .help    = "Leave the sensor's black border out of the clip.",
+                .help2   = "Whole black frame, as before.\n"
+                           "2240 columns: the whole picture. Untested start address.\n"
+                           "2208 columns: loses 1.4% of the width.",
+            },
+            {
+                .name    = "HFR centre test",
+                .priv    = &hfrtall_cen,
+                .max     = 2,
+                .choices = CHOICES("OFF", "Opti origin out px", "Opti origin in px"),
+                .advanced = 1,
+                .help    = "v5.59 proof: 1080p / +40 with Square pixels: moves the REC screen / MP4 picture down to centre.",
+                .help2   = "Not saved; ON (out px) at boot since v5.65 (proven). OFF = picture at the top. Raw unaffected.",
+            },
+            {
+                .name    = "HFR tall tables",
+                .priv    = &hfrtall_tab,
+                .max     = 2,
+                .choices = CHOICES("Canon HFR (line)", "FHD V offset", "FHD V offset+grid"),
+                .advanced = 1,
+                .help    = "Taller HFR sets: Canon's FHD shading tables for the REC screen / MP4 (HFR's end at row 786).",
+                .help2   = "Canon HFR = v5.55 behaviour: thin magenta line at 60% height. Raw unaffected. Research.",
+            },
+#endif
+            MENU_ADVANCED_TOGGLE,
             MENU_EOL,
         },
     },
@@ -5615,7 +5849,7 @@ static MENU_UPDATE_FUNC(sp_menu_update)
     if (lv_movie_select != LVMS_ENABLE_MOVIE)
         MENU_SET_WARNING(MENU_WARN_ADVICE, "Movie mode only. Canon size 4K: 4256x2214 (1:1, ~1.7x crop).");
     else if (rr_on)
-        MENU_SET_WARNING(MENU_WARN_INFO, "RAW video is ON too: REC records raw while nothing is armed.");
+        MENU_SET_WARNING(MENU_WARN_INFO, "A raw mode is ON too: REC records raw while nothing is armed.");
 }
 
 static struct menu_entry sp_menu[] = {
@@ -5696,7 +5930,7 @@ static struct menu_entry rt_menu[] = {
                 .priv    = &rr_diag,
                 .max     = 1,
                 .help    = "ON: REC-button clips also write test files: ML/RTnn.IDX/.SYN, ML/RRKEYS.TXT, the full",
-                .help2   = "log and USB copies in DCIM. REC button switch: Movie > RAW video (R).",
+                .help2   = "log and USB copies in DCIM. REC button switch: the raw modes in Movie.",
             },
             {
                 .name    = "Sync",
@@ -5728,7 +5962,7 @@ static struct menu_entry rt_menu[] = {
     {
         .name   = "RAW video diagnostics",
         .select = menu_open_submenu,
-        .help   = "Extra logging for Movie > RAW video (R) clips (v4.88: the fixed-length test runs, BIN format",
+        .help   = "Extra logging for raw clips (v4.88: the fixed-length test runs, BIN format",
         .help2  = "and pack test are left out of the build; R_TESTS brings them back).",
         .children = (struct menu_entry[]) {
             {
@@ -5736,7 +5970,7 @@ static struct menu_entry rt_menu[] = {
                 .priv    = &rr_diag,
                 .max     = 1,
                 .help    = "ON: REC-button clips also write test files: ML/RTnn.IDX/.SYN, ML/RRKEYS.TXT, the full",
-                .help2   = "log and USB copies in DCIM. REC button switch: Movie > RAW video (R).",
+                .help2   = "log and USB copies in DCIM. REC button switch: the raw modes in Movie.",
             },
             {
                 .name    = "Sync",
@@ -5991,14 +6225,11 @@ static void rt_auto_task(void *unused)
 
 static void rt_init(void *unused)
 {
+    if (rt_crop_sel >= 4 && rt_crop_sel <= 6) rt_crop_sel = RT_CROP_FULL;   /* v5.69: 2560/2880 left the RAW video menu */
+    rr_mode_init();                                   /* v5.142: one raw mode; before the status task reads the switches */
     task_create("rr_status", 0x1f, 0x1000, rr_status_task, 0);
     task_create("rr_mark", 0x1f, 0x1000, rr_mark_task, 0);
-    if (rr_on && t4_pmode) t4_pmode = 0;              /* v5.67: one of RAW video / HFR raw / 4K tall/wide. v5.66 configs keep a
-                                                       * 4K height that only acted in 4K 23.98p: RAW video ON wins, height OFF */
-    if ((rr_on || t4_pmode) && rr_hfr_on) rr_hfr_on = 0;
-    if (rt_crop_sel >= 4 && rt_crop_sel <= 6) rt_crop_sel = RT_CROP_FULL;   /* v5.69: 2560/2880 left the RAW video menu */
-    rr_dres.ui = rr_res_index();                      /* v5.71 */
-    menu_add("Movie", rr_menu, COUNT(rr_menu));       /* v18: user front end; v5.67: RAW video (R), HFR raw (R), 4K tall/wide (R) */
+    menu_add("Movie", rr_menu, COUNT(rr_menu));       /* v5.142: 1080p raw, 4K raw cropped, 4K raw uncropped, HFR */
 #ifdef R_TESTS
     menu_add("Debug", rt_menu, COUNT(rt_menu));
 #endif

@@ -1,15 +1,14 @@
-# 4K tall/wide (R): more of the sensor in 4K
+# 4K tall / wide sizes: more of the sensor in 4K
 
 Canon's 4K mode reads a fixed 4256x2214 window of the sensor (about 1.7x crop) and records 3840x2160 of it.
-Movie > **4K tall/wide (R)** makes the sensor read **more rows** (16:9, Tall, Open gate) or **more rows and columns**
-(Wide, Wide 16:9) at the same crop factor, and records it as lossless raw (MLV).
+Movie > **4K raw cropped (full sharpness)** > **Resolution** has five sizes that make the sensor read **more rows**
+(16:9, Tall, Open gate) or **more rows and columns** (Wide, Wide 16:9) at the same crop factor.
 
-![Movie tab with 4K tall/wide (R) set to Wide](img/menu-movie-4k-tall-wide.png)
-![4K tall/wide (R) choices](img/menu-movie-4k-tall-wide-choices.png)
+![Movie tab with 4K raw cropped set to Wide](img/menu-movie-4k-tall-wide.png)
+![4K raw cropped > Resolution choices](img/menu-movie-4k-tall-wide-choices.png)
 
 | Choice | Recorded picture | Aspect | vs. Canon 4K (3840x2160) | On the rear screen |
 |---|---|---|---|---|
-| OFF | Canon's normal 4K | | | |
 | **16:9** | **4104x2312** | 16:9 | +7 % width, +7 % height | middle 3840x2160, or Screen view: Whole frame |
 | **Tall** | **4104x2648** | 1.55:1 (about 3:2) | +7 % width, +23 % height | 3:2 picture, 3840x2520 of it |
 | **Open gate** | **3840x2560** | 3:2 | +19 % height | 3:2 picture, 3840x2520 of it |
@@ -24,8 +23,7 @@ entries are copied by hand from the R build.
 
 ## Requirements
 - Movie mode, Movie rec size **4K 23.98p** (the only frame rate that fits these sizes).
-- **RAW video (R) and HFR raw (R) OFF**: only one of the three Movie entries can be ON. 4K tall/wide always records
-  10-bit lossless MLV; REC records the raw clip, not Canon's video.
+- These sizes always record 10-bit lossless MLV, whatever Bit depth and Compression say; REC records the raw clip, not Canon's video.
 - Global Draw may stay ON (since v5.124): zebras, peaking and histograms work on the taller frame, pause during
   the switch (~2-5 s) and while a clip records, and come back after it. The crop marker is hidden in tall/wide (the
   Frame guide shows the recorded area).
@@ -39,7 +37,7 @@ recorded size, for example **"4K Tall 4104x2648, 3:2 screen"** or **"4K Wide 432
 usual. Changing the mode, MENU or PLAY, a Canon screen opening, or leaving 4K movie live view goes back to normal 4K
 first. Recording is blocked for the second the switch takes ("4K height: switching, wait").
 
-If the camera ever freezes during a switch: battery out, and the next start turns 4K tall/wide off by itself
+If the camera ever freezes during a switch: battery out, and the next start turns 4K raw cropped off by itself
 ("4K height OFF: froze at last switch").
 
 ## What the screen shows
@@ -62,22 +60,21 @@ does not come up exactly as planned, ML falls back by itself until you change th
 4096-px letterbox, then the centre view; Tall and Open gate go to the centre view. The Screen view line says why
 (the details are in `ML/LOGS/TALL4K.TXT`). The recording is the same in every view.
 
-![4K tall/wide (R) submenu, Screen view](img/menu-t4-sub-screen-view.png)
+![4K raw cropped submenu, Screen view](img/menu-t4-sub-screen-view.png)
 
 ## Frame guide
-Movie > 4K tall/wide (R) > **Frame guide** (OFF / bottom left / bottom right / top left / top right): a small map in a
+Movie > 4K raw cropped > **Frame guide** (OFF / bottom left / bottom right / top left / top right): a small map in a
 corner of the screen while a mode is on. Yellow = recorded picture, white = what the screen shows, with the recorded
 pixels beyond each screen edge (e.g. "L/R +0 T/B +4" in Wide, "L/R +132 T/B +64" in Tall).
 
-![4K tall/wide (R) submenu, Frame guide](img/menu-t4-sub-frame-guide.png)
+![4K raw cropped submenu, Frame guide](img/menu-t4-sub-frame-guide.png)
 
-Audio and Pre-record in this submenu are the same settings as in RAW video (R). Fewer frames fit in memory for
-pre-record at these sizes (~0.5 s).
+Fewer frames fit in memory for pre-record at these sizes (~0.5 s).
 
 **Readout** shows the sensor readout time of the chosen picture (e.g. Tall 38.2 ms, 14.44 us per row); it starts with
 `~` (an estimate) until that height is held. See [Readout](raw-video.md#readout-rolling-shutter).
 
-**Fast readout** (same setting as RAW video (R) > Fast readout, manual focus only) switches the 16:9, Tall and Open
+**Fast readout** (manual focus only) switches the 16:9, Tall and Open
 gate frames to the faster 4K line in the same switch, ~12 % less rolling shutter (Tall measured 33.8 ms instead of
 38.9 for the 2694 recorded rows). Not in Wide / Wide 16:9. With the lens on AF, or at 24.00p, the frame comes up at Canon's line speed and the
 menu says why. Canon's focus guide doesn't show with Fast readout (it uses the AF data that Fast readout

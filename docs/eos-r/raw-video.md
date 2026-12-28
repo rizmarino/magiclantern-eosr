@@ -1,4 +1,4 @@
-# Raw video (Movie tab > RAW video (R), HFR raw (R))
+# Raw video (Movie tab: 1080p raw, 4K raw cropped, 4K raw uncropped, HFR)
 
 ML records raw sensor data as MLV files instead of Canon's H.264. Two ways:
 
@@ -11,42 +11,47 @@ ML records raw sensor data as MLV files instead of Canon's H.264. Two ways:
 
 ## Quick start
 1. Canon: movie mode, **Movie rec size 4K 23.98p** (or FHD), Movie digital IS off.
-2. ML (Trash): Movie > **RAW video (R)**: ON. Inside (PLAY on the entry):
-   Resolution **Full frame**, Bit depth **10-bit**, Compression **Lossless** (Lossless source is **Direct** by default).
+2. ML (Trash): Movie > **4K raw cropped (full sharpness)**: ON (or **1080p raw** for FHD). Inside (PLAY on the entry):
+   Resolution **3840x2160**, Bit depth **10-bit**, Compression **Lossless** (Lossless source is **Direct** by default).
 3. Close the ML menu, press **REC**. Press REC again to stop. Clips go to the card root as `M<day>-<hhmm>.MLV`
    (with `.M00`, `.M01` parts for long clips).
 4. On the PC: convert the clip ([below](#pc-side-converting-lossless-clips): on Windows drag it onto the converter
    window), then open the `_RAW.MLV` in MLV App.
 
 ## The Movie tab
-The Movie tab has three raw entries, and only one of them can be ON at a time:
+Four raw modes. Turning one ON turns the others off; SET on the one that is ON turns raw off.
 
-| Entry | What REC records |
-|---|---|
-| **RAW video (R)** | raw MLV in normal FHD / 4K live view (this page) |
-| **HFR raw (R)** | raw MLV at Canon's 100 / 119.88 fps (and 89 / 78 fps taller sets), with or without Canon's own clip ([below](#high-frame-rate-100--11988-fps)) |
-| **4K tall/wide (R)** | 4K raw with more of the sensor: 16:9, Tall, Wide, Wide 16:9, Open gate ([4k-frame-height.md](4k-frame-height.md)) |
+| Entry | Set Canon to | What REC records |
+|---|---|---|
+| **1080p raw** | Full HD, 23.98p, 25p or 29.97p | the whole sensor width at 2256x1268, or a 1920 crop of it |
+| **4K raw cropped (full sharpness)** | 4K (23.98p for the tall / wide sizes) | every sensor pixel from the middle of the sensor (~1.7x crop): 3840x2160 up to 4104x2648 ([tall / wide sizes](4k-frame-height.md)) |
+| **4K raw uncropped (less sharp)** | Full HD, NTSC | the whole sensor width at 23.98p, 2240x3780 stretched 3x sideways ([below](#4k-raw-uncropped)) |
+| **HFR** | Full HD | slow motion at 100 / 119.88 fps, or 89 / 78 fps with more rows ([below](#high-frame-rate-100--11988-fps)) |
 
-Turning one ON while another is ON is refused with a short message on the menu line.
+ML turns Canon's High Frame Rate on or off to match the mode, about 2 s after the ML menu closes. It doesn't change
+Canon's movie size: if that doesn't fit the mode, the menu line says what to set, and REC shows the same message and
+records nothing.
 
-![Movie > RAW video (R) submenu (PC render of ML's menu code)](img/menu-raw-sub.png)
+![Movie tab with the four raw modes (PC render of ML's menu code)](img/menu-movie-raw-modes.png)
+![Movie > 1080p raw submenu (PC render of ML's menu code)](img/menu-raw-sub.png)
 
-## Menu: Movie > RAW video (R)
+## Menu: 1080p raw and 4K raw cropped
 | Entry | Choices | Notes |
 |---|---|---|
-| RAW video (R) | OFF / ON | ON: REC records MLV instead of Canon video |
-| Resolution | 1920x1080, 1920x960, 1920x800, **Full frame**, 3840x2160 | 1920 sizes: centre crop. Full frame: FHD 2256x1268, 4K 4104x2168. 3840x2160 needs Canon movie size 4K (1:1 pixels) |
-| Bit depth | 14 / 12 / 10-bit | 10-bit is the usual choice for 4K |
-| Compression | OFF / Lossless | Lossless needed for 4K Full frame and 3840x2160 |
+| Resolution (1080p raw) | 1920x1080, 1920x960, 1920x800, **Full width 2256x1268** | 1920 sizes: centre crops |
+| Resolution (4K raw cropped) | **3840x2160**, Full 4104x2168, 16:9 4104x2312, Tall 4104x2648, Wide 4320x2168, Wide 16:9 4320x2430, Open gate 3840x2560, 1920x1080 (2x crop) | all 1:1 sensor pixels. 16:9 to Open gate: see [4k-frame-height.md](4k-frame-height.md) |
+| Bit depth | 14 / 12 / 10-bit | one setting for all raw modes; 10-bit is the usual choice for 4K |
+| Compression | OFF / Lossless | Lossless needed for 3840x2160 and larger |
 | Lossless source | Copy / **Direct** (default) / Direct+verify | under **Advanced...**. Direct: Canon's encoder reads the frame buffer itself; needed for 29.97p. +verify stores 1 uncompressed frame per second (diagnostic) |
 | Lossless copy-out | HPCopy / HPCopy+EDMAC | under **Advanced...**. Two copy engines (faster); 12-bit 4K 29.97p always uses HPCopy |
 | Pre-record | OFF / 0.5 / 1 / 2 s | 1st REC arms (PRE-REC), 2nd REC starts the clip that far back, 3rd stops. Trash cancels |
 | Audio | OFF / ON | camera mic or input into the MLV, 48 kHz stereo; needs Canon Sound recording Auto or Manual |
 | Audio meters | OFF / ON | L/R bars while recording |
 | Crop marker | OFF / ON | frame around the recorded area (needs Global Draw ON) |
+| Frame guide, Screen view | | 4K raw cropped only, for the tall / wide sizes |
+| Fast readout | **OFF** / ON (MF only) | 4K raw cropped only, 23.98p: shorter sensor line with the dual-pixel AF data switched off, ~12-13 % less rolling shutter; manual focus only (see [Fast readout](#fast-readout-experimental)) |
 | Data rate | (info) | rate the current setting needs, and the card speed measured in the last clip |
-| Fast readout | **OFF** / ON (MF only) | 4K 23.98p: shorter sensor line with the dual-pixel AF data switched off, ~12-13 % less rolling shutter; manual focus only. Camera-tested (see [Fast readout](#fast-readout-experimental)) |
-| Readout | (info) | sensor readout time of the recorded picture and the row time, read from live view (see [Readout](#readout-rolling-shutter)) |
+| Readout | (info) | sensor readout time of the recorded picture and the row time (see [Readout](#readout-rolling-shutter)) |
 | Advanced... | | shows the entries marked "under Advanced..." above (an entry set to something other than its default is always shown) |
 
 ### Only tested settings are offered
@@ -61,18 +66,37 @@ view, so set Canon's Movie rec size first, then open the ML menu.
 | 4K 25p / 29.97p | 1920 crops and 3840x2160, 10-bit | 1920 crops, any depth |
 | FHD 23.98p / 24p | every size, any depth | 1920 crops any depth; Full frame 10 or 12-bit |
 | FHD 25p / 29.97p | every size, any depth | 1920 crops any depth; Full frame 10-bit |
-| 50p / 59.94p | nothing tested: every choice shown, the RAW video line warns | same |
+| 50p / 59.94p | nothing tested: REC is refused (a 59.94p test clip recorded no frames) | same |
 
 - Lossless source **Copy** is offered in 4K 23.98p / 24p only; elsewhere Direct.
-- HFR raw (R) > Bit depth offers 12-bit and 10-bit (14-bit was never tested at 100-120 fps).
+- HFR and 4K raw uncropped offer 12-bit and 10-bit (14-bit was never tested there).
 - Your saved settings stay as you picked them. When Canon's mode changes under them (12-bit at 4K 23.98p, then
   Canon set to 29.97p), the menu lines show what REC will use with a note, and REC records the nearest tested setting
   with a message ("RAW 4K 29.97p: tested setting / 10-bit"). Back in a mode where your choice was tested, it is used
   again.
 - An entry with one tested choice left can't be changed; SET shows "Only 10-bit is tested at 4K 29.97p".
 
+## 4K raw uncropped
+The whole sensor width at 23.98p. The sensor is read at full detail up and down, but every 3 columns come out as one
+pixel, so a clip is **2240x3780** and has to be stretched 3x sideways (6720x3780, 16:9). MLV App sets that stretch
+from the clip by itself. The picture is as sharp as cropped 4K up and down, and close to 1080p from left to right: about
+half the fine-detail contrast of cropped 4K (measured on one scene).
+
+1. Canon: movie mode, video system NTSC, Movie rec size **Full HD**.
+2. ML: Movie > **4K raw uncropped (less sharp)** ON, right after power-on (before any HFR clip). Close the ML menu and
+   wait ~5 s: ML turns Canon's High Frame Rate on. The menu line then says "Ready".
+3. Press **REC** to start and again to stop. No audio, no Canon MP4.
+
+- **Shutter**: Canon's dial stops at 1/125 in this mode. Shutter = 1/25, 1/30, 1/50 or 1/60 sets a slower one for the
+  clip; Canon's display doesn't change.
+- After one finished clip the mode comes back by itself at the next power-on. After a freeze it doesn't: turn it off
+  and on.
+- Camera-tested at 10-bit: a 62.6 s daylight clip, 1503 frames, none lost, 112 MiB/s. 12-bit is offered but untested.
+
+![Movie > 4K raw uncropped submenu (PC render of ML's menu code)](img/menu-uncropped-sub.png)
+
 ## High frame rate (100 / 119.88 fps)
-Movie > **HFR raw (R)**.
+Movie > **HFR**.
 
 ML records lossless raw at Canon's own high frame rate. **Canon recording** chooses whether Canon also records its
 720p H.264 clip:
@@ -91,10 +115,9 @@ photosites: a noise test against a 1:1 4K clip showed each output pixel combines
 the rows partly mixed; the same in 3x3 top), so the picture is cleaner than line skipping but can still alias on
 fine horizontal detail.
 
-1. Canon: movie mode, **Movie rec size HFR: Enable** (119.88P; 100P needs Video system PAL). Manual focus: Canon's
-   HFR recording has no AF.
-2. ML: Movie > **HFR raw (R)** ON (RAW video (R) and 4K tall/wide (R) OFF), **Canon recording: Raw only**, Bit depth
-   **10-bit**. HFR clips are always lossless with the Direct source. No audio, no pre-record.
+1. Canon: movie mode, Movie rec size **Full HD** (119.88P; 100P needs Video system PAL). ML turns High Frame Rate on.
+   Manual focus: Canon's HFR recording has no AF.
+2. ML: Movie > **HFR** ON, **Canon recording: Raw only**, Bit depth **10-bit**. HFR clips are always lossless with the Direct source. No audio, no pre-record.
 3. For **3x3 1080p** or **3x3 full**: pick it right after power-on, **before the first HFR REC**, close the menu and
    wait for "ready" on the HFR rows line (ML restarts Canon's HFR by itself, ~3 s). After any HFR REC Canon changes a
    sensor timing value and the taller sets can't be applied until the next power-on (the menu line then says "not
@@ -105,17 +128,16 @@ fine horizontal detail.
 5. Convert on the PC as for any lossless clip (the converter keeps the capture-info block that carries the 3x5
    subsampling; whether your MLV tool applies the vertical 5/3 stretch from it is untested).
 
-![Movie > HFR raw (R) submenu (PC render of ML's menu code)](img/menu-hfr-sub.png)
+![Movie > HFR submenu (PC render of ML's menu code)](img/menu-hfr-sub.png)
 
 | Entry | Choices | Notes |
 |---|---|---|
-| HFR raw (R) | OFF / ON | ON: in Canon's HFR movie mode, REC records an ML lossless raw clip |
 | HFR rows | Canon 3 of 5, 3x3 top, 3x3 centred, 3x3 1080p ~89fps, 3x3 full ~78fps | 3x3 = square pixels (2304x786). 1080p (2304x1106, 89.18 fps) and full (2304x1290, 77.70 fps) read more rows at a lower rate, NTSC only, picked before the first HFR REC of a power-on (step 3); ML turns Canon's HFR off and on itself to switch |
-| Bit depth | 14 / 12 / 10-bit | same setting as RAW video (R) > Bit depth |
+| Bit depth | 14 / 12 / 10-bit | one setting for all raw modes; 14-bit records as 12 |
 | Canon recording | Canon MP4 + raw / Raw only | Raw only: no Canon clip, more card speed for raw, no 7:29 limit; works with every HFR rows setting |
 | HFR tall screen | Canon (stretched) / Square pixels | under **Advanced...**: REC screen and Canon MP4 for 1080p / full in square pixels (default), centred with black bars |
 | Canon MP4 (HFR) | Keep / Delete after REC | Canon MP4 + raw only (greyed with Raw only). Delete removes Canon's 1280x720 MP4 after a clip whose MLV had no errors. Canon playback lists the deleted clip as unplayable until the next power-on |
-| Auto Canon HFR | OFF / ON | under **Advanced...**: ML switches Canon's HFR off and on itself for the taller sets (default ON; OFF = do it in Canon's menu) |
+| Auto Canon HFR | OFF / ON | under **Advanced...**: ML switches Canon's HFR off and on itself when you change modes or HFR rows (default ON; OFF = do it in Canon's menu, except for 4K raw uncropped) |
 | Data rate | (info) | lossless estimate at 100 / 119.88 fps and the card speed measured in the last clip |
 | Readout | (info) | readout time of the recorded rows during HFR REC (9.00 us per row) |
 
@@ -160,7 +182,7 @@ within 1 ms). The lean depends on the time per sensor row, not on the picture he
 but lean like normal 4K (Wide ~4 % more); 4K 1:1 leans ~3.6x more than FHD for the same lens and pan.
 
 ## Fast readout (experimental)
-Movie > RAW video (R) > **Fast readout** (also in 4K tall/wide (R), same setting) reads Canon's 4K rows faster:
+Movie > 4K raw cropped > **Fast readout** reads Canon's 4K rows faster:
 Canon's 4K line carries the dual-pixel AF data next to the picture; with it switched off the line runs shorter
 (Canon 28.88 us per 2 rows, ML 25.40 us). Rolling shutter drops by about 10 %:
 
@@ -200,7 +222,7 @@ or stale rows and the frames decode bit-exact.
 | 4K | 3840x2160 | 10-bit | 23.98p, 29.97p | clean (29.97p: 3 drops in 483 frames) |
 | 4K | 3840x2160 | 12-bit | 23.98p | clean (373/374) |
 | FHD | Full frame 2256x1268 | 12-bit, 14-bit | 29.97p | clean |
-| 4K | 4K tall/wide (R): 16:9, Tall, Wide, Wide 16:9, Open gate | 10-bit | 23.98p | clean, see [4k-frame-height.md](4k-frame-height.md) |
+| 4K | tall / wide sizes: 16:9, Tall, Wide, Wide 16:9, Open gate | 10-bit | 23.98p | clean, see [4k-frame-height.md](4k-frame-height.md) |
 
 **Uncompressed**
 | Canon mode | ML resolution | Depth | Frame rate | Result |
@@ -233,7 +255,7 @@ Lossless needs depend on the scene: 2.6-3.9 bits per pixel measured at 10-bit (2
 noisy scene needs more. The Data rate menu line shows the last clip's figures.
 
 ## PC side: converting lossless clips
-Every lossless clip (RAW video, HFR raw, 4K tall/wide) has to be converted into a normal uncompressed MLV (same bit
+Every lossless clip has to be converted into a normal uncompressed MLV (same bit
 depth, audio and metadata copied) before MLV App, mlv_dump and other MLV tools can open it. Uncompressed clips open
 as they are.
 
@@ -278,5 +300,5 @@ clips with `--out DIR`).
 - Lossless in photo-mode live view drops ~20 % of frames: use movie mode.
 - Pre-record clips have no audio.
 - FHD Full frame 10-bit 29.97p uncompressed is at the limit of most cards: use 23.98p or 1920x1080 for long clips.
-- ML can't see Canon's own (H.264) recording; with RAW video (R) or 4K tall/wide (R) ON, REC always records raw. With
-  HFR raw (R), REC records raw only (Canon recording: Raw only) or goes to Canon and ML follows it (Canon MP4 + raw).
+- ML can't see Canon's own (H.264) recording; with a raw mode ON, REC records raw. With
+  HFR, REC records raw only (Canon recording: Raw only) or goes to Canon and ML follows it (Canon MP4 + raw).

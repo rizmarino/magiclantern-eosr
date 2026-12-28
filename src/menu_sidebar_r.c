@@ -35,7 +35,7 @@
  * LLM-written (Claude, via Hermes) and far over upstream's ~15-line LLM_POLICY limit: fork only.
  */
 
-static CONFIG_INT("menu.style", menu_style, 1);     /* 0 = Classic, 1 = Sidebar, 2 = Touch (v5.113) */
+CONFIG_INT("menu.style", menu_style, 1);            /* (rectest_r.c reads it) */ /* 0 = Classic, 1 = Sidebar, 2 = Touch (v5.113) */
 static CONFIG_INT("menu.colors", menu_colors, 1);   /* index into mui_schemes; v5.62: default Amber (riz's pick) */
 static CONFIG_INT("menu.touch", menu_touch, 1);     /* v5.113: taps act in the Touch style */
 static CONFIG_INT("menu.smooth", menu_smooth, 1);   /* v5.115: Touch style lists / tabs follow the finger and glide */
@@ -706,8 +706,14 @@ static int mui_draw_row(struct menu_entry * entry, struct menu_display_info * in
     int name_h = fontspec_font(FONT_MED_LARGE)->height;
     int y_name = two_lines ? y + (T ? 8 : 2) : y + (MUI_ROW_H - name_h) / 2;
 
+    int dy_n = 0;
+    if (bmp_string_width(fnt_n, info->name) > maxw)   /* v5.142: a long name gets the value font instead of ".." */
+    {
+        fnt_n = FONT(FONT_MED, name_fg, row_bg);
+        dy_n = name_h - fontspec_font(FONT_MED)->height;
+    }
     mui_clip(buf, sizeof(buf), fnt_n, info->name, maxw);
-    bmp_printf(fnt_n, MUI_LIST_X, y_name, "%s", buf);
+    bmp_printf(fnt_n, MUI_LIST_X, y_name + dy_n, "%s", buf);
 
     if (!two_lines)
         return flags;
