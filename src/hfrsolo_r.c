@@ -57,6 +57,33 @@ static uint32_t hs_post(uint32_t g)
     return post(MEM(g), g, 8, 0, 0);
 }
 
+/* v5.147: Canon's own AF never ends in the HFR readout (no dual-pixel data): a half-press / AF-ON during the clip left
+ * GmtAfState at 2 for good, and Canon then puts the way back off for ever (battery pull; v5.143 and v5.146 logs). Taking the
+ * key events doesn't help: the press reaches Canon's AF another way. Canon starts AF only with GMT +0x418 bits 0..2 all set
+ * (FUN_e02ee43a). Bit 2 is cleared by Canon only when LiveView ends, so ML clears it while the clip runs and gives it back in
+ * standby with Canon's own permit event (0x15, as FUN_e04aea60). A press meanwhile is only saved, its release cancels it. */
+#define G_AFPERMIT  0x418
+#define HS_AFEVENT  0xE02EE271          /* FUN_e02ee270 (gmt, event, p3, p4, line): GmtAfState event */
+static volatile int hs_af_off, hs_af_again, hs_w_quiet;
+static void hs_af_prohibit(uint32_t g)
+{
+    int old = cli();
+    if (hs_held && !hs_w_quiet && (MEM(g + G_AFPERMIT) & 7) == 7) { MEM(g + G_AFPERMIT) &= ~4u; hs_af_off = 1; hs_af_again++; }
+    sei(old);
+}
+static void hs_af_permit(uint32_t g)
+{
+    if (!hs_af_off) return;
+    uint32_t (*post)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) = (uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))HS_POST;
+    post(MEM(g), g, 0x15, 0, 4);
+    int i = 0;
+    for (; i < 50 && !(MEM(g + G_AFPERMIT) & 4); i++) msleep(10);
+    if (i == 50) { int old = cli(); MEM(g + G_AFPERMIT) |= 4; sei(old); }
+    if (hs_log) hs_log("t=%d solo: Canon AF allowed again%s, permit %x (blocked %d times)\n", get_ms_clock(), i == 50 ? " (event not taken, written)" : "",
+                       (int)MEM(g + G_AFPERMIT), hs_af_again);
+    hs_af_off = hs_af_again = 0;
+}
+
 int hfrsolo_held(void) { return hs_held; }
 int hfrsolo_in8(void) { return hs_mode() == 8 && hs_slot() <= 1 && hs_cur(8) == 6; }
 
@@ -69,7 +96,7 @@ struct hs_s { uint32_t t, mode, slot, hd, st8, stc, rate, scan, req, pend, cond,
 #define HS_RING 48
 static struct hs_s *hs_ring;          /* v5.117: HS_RING entries, malloc'd at the first watch (was 2.5 KB of bss = Canon's heap) */
 static int hs_ring_n, hs_ring_lost;
-static volatile int hs_w_on, hs_w_post, hs_w_quiet;
+static volatile int hs_w_on, hs_w_post;
 static uint32_t hs_t_fail;
 
 void hfrsolo_set_log(void (*fn)(const char *fmt, ...)) { hs_log = fn; }
@@ -125,8 +152,9 @@ static void hs_wtask(void *unused)
     if (hs_ring && hs_ring_n < HS_RING) hs_ring[hs_ring_n++] = last;
     while (hs_w_on)
     {
-        msleep(hs_w_post ? 200 : 100);
+        msleep(hs_w_post ? 200 : hs_af_off ? 100 : 20);
         hs_take(&s);
+        if (!hs_w_post && hs_held && s.mode == 9 && s.st8 == 6 && !(s.pend & 1) && hs_ram(hs_gmt())) hs_af_prohibit(hs_gmt());    /* v5.147 */
         int ch = !hs_same(&s, &last);
         if (ch) last = s;
         if (hs_w_post)
@@ -240,6 +268,14 @@ int hfrsolo_leave(int *ms_out)
             msleep(20);
         }
         if ((int)(get_ms_clock() - tw) >= 20) { if (hs_log) hs_log("t=%d solo: waited %d ms for the hold\n", get_ms_clock(), (int)(get_ms_clock() - tw)); hs_hold_say("after wait"); }
+        /* v5.147: AF still stuck (pressed before ML could block it): end it as Canon does when LiveView closes (event 13) */
+        int st = hs_af();
+        if (st >= 1 && st <= 5 && hs_cur(8) == 6)
+        {
+            ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))HS_AFEVENT)(g, 13, 0, 0, 0x922);
+            msleep(100);
+            if (hs_log) hs_log("t=%d solo: Canon AF was stuck in state %d, ended: now %d\n", get_ms_clock(), st, hs_af());
+        }
         for (int a = 1; a <= 3 && r; a++)
         {
             MEM(g + G_RATE) = hs_s8;                    /* unconditional (v5.103 only when still = req) */
@@ -271,6 +307,7 @@ int hfrsolo_leave(int *ms_out)
         hs_now(r > 0 ? "fallback: back" : "fallback: NOT back");
     }
     if (ms_out) *ms_out = get_ms_clock() - t0;
+    if (hs_ram(g)) hs_af_permit(g);     /* v5.147 */
     hs_held = 0;
     hs_t_back = get_ms_clock(); hs_t_back_set = 1;
     if (r < 0 && hs_w_on) { hs_t_fail = get_ms_clock(); hs_w_quiet = 0; hs_w_post = 1; }   /* keep watching */

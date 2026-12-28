@@ -77,8 +77,10 @@ static int caf_step_lens(int dir, int size)
 {
     if (!caf_go()) return 0;
     caf_add(" %s%d", dir > 0 ? "+" : "-", size);
-    caf_t_step = get_ms_clock();
-    return lens_focus(dir, size, 0, 0);
+    /* v5.147: the smallest step moves this lens ~1/16 of the middle one: 3 at a time (27-34 steps, 9-11.5 s in v5.146) */
+    int r = lens_focus(size == 1 ? dir * 3 : dir, size, 0, 0);
+    caf_t_step = (int)get_ms_clock() - 80;      /* lens_focus sleeps 80 ms after each */
+    return r;
 }
 
 static int caf_timeup(void) { return (int)get_ms_clock() - caf_t0 > CAF_MAX_MS; }
