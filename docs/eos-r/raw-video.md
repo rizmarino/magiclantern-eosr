@@ -28,7 +28,7 @@ Four raw modes. Turning one ON turns the others off; SET on the one that is ON t
 | **4K raw uncropped (less sharp)** | Full HD, NTSC | the whole sensor width at 23.98p, 2240x3780 stretched 3x sideways ([below](#4k-raw-uncropped)) |
 | **HFR** | Full HD | slow motion at 100 / 119.88 fps, or 89 / 78 fps with more rows ([below](#high-frame-rate-100--11988-fps)) |
 
-Turning a mode on sets Canon to match, starting about 2 s after the ML menu closes (v5.144, not camera-tested yet):
+Turning a mode on sets Canon to match, starting about 2 s after the ML menu closes (camera-tested in NTSC, v5.144):
 
 | Mode | Canon movie size | Canon High Frame Rate |
 |---|---|---|
@@ -37,7 +37,8 @@ Turning a mode on sets Canon to match, starting about 2 s after the ML menu clos
 | 4K raw uncropped, HFR | Full HD | on |
 
 In PAL the rate is 25p. The compression you chose (ALL-I / IPB) stays; IPB Light becomes IPB. ML does this once, when you
-turn the mode on: change the size or rate in Canon's menu afterwards (4K 29.97p, for example) and it stays. Nothing is
+turn the mode on, and Canon needs about 1.5 s to switch. Canon itself goes back to Full HD 59.94p IPB when High Frame Rate
+goes off, so ALL-I has to be set again after an HFR or uncropped clip (seen on the camera). Change the size or rate in Canon's menu afterwards (4K 29.97p, for example) and it stays. Nothing is
 sent at power-on. If Canon doesn't fit the mode, the menu line says what to set, and REC shows the same message and
 records nothing.
 
