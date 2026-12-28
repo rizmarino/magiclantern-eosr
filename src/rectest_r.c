@@ -309,7 +309,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.140"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.141"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -396,6 +396,14 @@ static void rr_hfr_bc(const char *fmt, ...)
  * restored once Canon has left mode 9 (never during Canon's REC: the per-gain lists are sent every frame). RAM only;
  * a power cycle restores them too. Canon's own HFR clip and screen look vertically squeezed-up (stretched) meanwhile. */
 static CONFIG_INT("r.rawrec.hfr33", rr_hfr33, 0);   /* Movie > RAW video (R) > HFR rows: 0 Canon 3 of 5, 1 3x3 top, 2 3x3 centred */
+#ifdef RT_RESEARCH
+/* v5.141: where an HFR clip starts in the MEM1 line: 0 = whole frame (OB border recorded), 1 = column 48, the picture's
+ * first (60 B into the line at 10-bit: not a 16-byte address, camera-unproven), 2 = column 64 (16-byte address like the
+ * proven 4K crops). Top: the first picture row. */
+static CONFIG_INT("r.rawrec.hfrcut", rr_hfr_cut, 0);
+#else
+#define rr_hfr_cut 0
+#endif
 #ifdef RT_RESEARCH
 #define RR_H33_MAX 16                   /* v5.60: research kits: + timing / +40 / bisection test sets */
 #else
@@ -1189,6 +1197,17 @@ static void rt_fps_of(uint32_t period_us, uint32_t *nom, uint32_t *den)
     }
 }
 
+static uint32_t rr_hfr_obt(void) { return RR_H33_11(hfrtall_33()) ? 46 : RR_OB_TOP_HFR; }   /* HFR MEM1: top optical-black rows */
+
+/* v5.141 crop origin in MEM1: centred, x on 64 px. 4K 3840x2160 centred on MEM1 started at row 26, but the picture starts
+ * at row 46 (20 black rows on top, camera M22-1434): such a crop is centred on the picture's rows instead (even row). */
+static void rt_crop_origin(uint32_t mw, uint32_t mh, uint32_t cw, uint32_t ch, uint32_t *x0, uint32_t *y0)
+{
+    *x0 = ((mw - cw) / 2) & ~63;
+    *y0 = ((mh - ch) / 2) & ~1;
+    if (rt_m1_4k(mw, mh) && cw < mw && *y0 < 46 && ch + 46 <= mh) *y0 = (46 + (mh - 46 - ch) / 2) & ~1;
+}
+
 /* MLVI + RAWI + IDNT + RTCI (+ WAVI with audio, v19) for one file */
 static volatile int ra_on;              /* v19 audio (see below) */
 static volatile uint32_t ra_part_count;
@@ -1215,7 +1234,7 @@ static void rt_mlv_build_hdr(int file_num, uint32_t vframes)
     uint32_t ax = 0, ay = 0, obl = 0, obt = 0;
     if (m1_w == 2304 && m1_h == 1290) { obl = RT_OB_LEFT; obt = RT_OB_TOP; }
     if (rt_m1_4k(m1_w, m1_h)) { obl = 144; obt = 46; }   /* v17.1: 4K movie MEM1, measured on v17 RT00 (black 2049 @14-bit) */
-    if (c_hfr && m1_w == RR_HFR_W && m1_h == RR_HFR_ROWS()) { obl = RT_OB_LEFT; obt = RR_H33_11(hfrtall_33()) ? 46 : RR_OB_TOP_HFR; }   /* v5.29 HFR 2304x786; v5.43 taller; v5.132 1:1 rows: 46 (camera v5.131) */
+    if (c_hfr && m1_w == RR_HFR_W && m1_h == RR_HFR_ROWS()) { obl = RT_OB_LEFT; obt = rr_hfr_obt(); }   /* v5.29 HFR 2304x786; v5.43 taller; v5.132 1:1 rows: 46 (camera v5.131) */
     if (c_x0 < obl) ax = obl - c_x0;
     if (c_y0 < obt) ay = obt - c_y0;
     uint32_t ay2 = c_ch;
@@ -3540,13 +3559,22 @@ static void rt_task(void *unused)
 
     if (full) { crop_w = m1_w; crop_h = m1_h & ~1; }   /* v17: the whole width (v16.6 capped it at 4096: 4K mode is 4256) */
     else { crop_w = MIN(crop_w, m1_w) & ~63; crop_h = MIN(crop_h, m1_h) & ~1; }
-    uint32_t x0 = ((m1_w - crop_w) / 2) & ~63, y0 = ((m1_h - crop_h) / 2) & ~1;
+    uint32_t x0, y0;
+    rt_crop_origin(m1_w, m1_h, crop_w, crop_h, &x0, &y0);
     if (og && m1_w == 4256 && m1_h == 2694 && crop_w == 3840 && crop_h == 2560)
     {   /* v5.70: centre on the Tall active area (MEM1 144..4247 x 46..2693 = 4104x2648), not on MEM1 (that centre is
          * 84 px left, in the OB columns' favour): MEM1 (256, 90) = active (112, 44); x on 64 px, y even (Bayer RGGB) */
         x0 = 256; y0 = 90;
     }
     else if (og) rt_printf("v5.70 open gate: MEM1 %dx%d is not the 4256x2694 Tall frame: %dx%d centred on MEM1\n", m1_w, m1_h, crop_w, crop_h);
+    if (c_hfr && rr_hfr_cut)
+    {   /* v5.141: picture only: columns 48..2287 (or 64..2271, width a multiple of 32 like 4K's 4256), rows from the first
+         * one below the optical black */
+        x0 = rr_hfr_cut == 1 ? RT_OB_LEFT : 64;
+        crop_w = rr_hfr_cut == 1 ? RR_HFR_W - RR_HFR_PADR - RT_OB_LEFT : 2208;
+        y0 = rr_hfr_obt();
+        crop_h = (m1_h - y0) & ~1;
+    }
     c_rb = crop_w * c_bpp / 8;
     c_ch = crop_h; c_cw = crop_w; c_x0 = x0; c_y0 = y0;
     c_src = ubuf + y0 * pitch + x0 * c_bpp / 8;
@@ -4822,7 +4850,8 @@ static MENU_UPDATE_FUNC(rr_hfr_update)
         return;
     }
     int bpp = rt_fmt_bpp[rr_hfr_fmt()];   /* v5.118: 14-bit is recorded as 12 */
-    MENU_SET_VALUE("2304x%d, %d-bit", (int)RR_HFR_ROWS(), bpp);
+    int cut = rr_hfr_cut;                 /* v5.141 */
+    MENU_SET_VALUE("%dx%d, %d-bit", cut == 1 ? 2240 : cut ? 2208 : 2304, (int)RR_HFR_ROWS() - (cut ? (int)rr_hfr_obt() : 0), bpp);
     if (rr_active || rr_hfr_req) MENU_SET_RINFO("REC");
     if (rr_hfr_menu_mode()) MENU_SET_WARNING(MENU_WARN_INFO, rr_hfr_solo ? "HFR: REC records raw only, no Canon MP4 (lossless, Direct)." :
                                                                       "HFR: REC starts Canon 720p + raw (always lossless, Direct).");   /* v5.60; v5.103 */
@@ -5115,7 +5144,8 @@ static int rr_mark_rect(int *bx, int *by, int *bw, int *bh)
     uint32_t cw, ch;
     if (sel == RT_CROP_FULL) { cw = m1w; ch = m1h & ~1; }
     else { cw = MIN(rt_crop_wh[sel][0], m1w) & ~63; ch = MIN(rt_crop_wh[sel][1], m1h) & ~1; }
-    uint32_t x0 = ((m1w - cw) / 2) & ~63, y0 = ((m1h - ch) / 2) & ~1;
+    uint32_t x0, y0;
+    rt_crop_origin(m1w, m1h, cw, ch, &x0, &y0);
     int aw = m1w - obl, ah = m1h - obt;
     int ax0 = MAX((int)x0 - obl, 0), ay0 = MAX((int)y0 - obt, 0);
     int ax1 = MIN((int)(x0 + cw) - obl, aw), ay1 = MIN((int)(y0 + ch) - obt, ah);
@@ -5365,6 +5395,16 @@ static struct menu_entry rr_menu[] = {
                 .help2   = "1080p/full: NTSC. Pick before the 1st HFR REC after power-on.",
             },
 #ifdef RT_RESEARCH
+            {
+                .name    = "HFR border",
+                .priv    = &rr_hfr_cut,
+                .max     = 2,
+                .choices = CHOICES("Kept", "Cut at 48", "Cut at 64"),
+                .help    = "Leave the sensor's black border out of the clip.",
+                .help2   = "Whole black frame, as before.\n"
+                           "2240 columns: the whole picture. Untested start address.\n"
+                           "2208 columns: loses 1.4% of the width.",
+            },
             {
                 .name    = "HFR shutter",
                 .priv    = &hfrtall_shutter,
