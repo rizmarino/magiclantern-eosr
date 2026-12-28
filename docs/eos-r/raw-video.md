@@ -106,6 +106,33 @@ half the fine-detail contrast of cropped 4K (measured on one scene).
 
 ![Movie > 4K raw uncropped submenu (PC render of ML's menu code)](img/menu-uncropped-sub.png)
 
+(Rendered before **Autofocus in REC** was added.)
+
+### Autofocus while recording
+Canon's own autofocus gets no data in this readout, so ML focuses by itself: it moves the lens and looks for the
+sharpest picture (contrast AF). It focuses **once per press** and then holds; it doesn't follow a moving subject.
+**Autofocus in REC** in the submenu turns it off (default ON).
+
+1. Lens on **AF**, Canon's Movie Servo AF **Disable**. AF method **1-point AF** (the others are untested).
+2. Before REC, put Canon's AF point on the subject. Moving it during the clip does nothing until the next clip.
+3. Press **REC**, then **AF-ON** or **half-press** once. Hold the camera still until the box changes colour.
+
+| Box on screen | Meaning |
+|---|---|
+| white | where ML will focus |
+| yellow | searching |
+| green | in focus |
+| red | not found; press again |
+
+- **Time**: 3.4-5.5 s for the searches that found focus (5 of 6 in the v5.148 camera test); a failed one took about 11 s.
+  The search is visible in the clip, so focus first and cut the start, or wait for green before the action.
+- **One subject in the box**: with a near and a far object in it, the search can miss. The box is a tenth of the
+  picture each way. Plain walls have nothing to focus on.
+- If the picture is already sharp, don't press: the search moves the lens away first.
+- Pressing REC during a search ends the clip normally.
+- Tested with one lens, the EF 24-70mm f/4L IS USM. The step sizes come from that lens; others may be slower or miss more.
+- Log: `ML/LOGS/CAF.TXT`.
+
 ## High frame rate (100 / 119.88 fps)
 Movie > **HFR**.
 
@@ -127,7 +154,7 @@ the rows partly mixed; the same in 3x3 top), so the picture is cleaner than line
 fine horizontal detail.
 
 1. Canon: movie mode, Movie rec size **Full HD** (119.88P; 100P needs Video system PAL). ML turns High Frame Rate on.
-   Manual focus: Canon's HFR recording has no AF.
+   Focus before REC: Canon's HFR recording has no AF, and ML's own AF works in 4K raw uncropped only.
 2. ML: Movie > **HFR** ON, **Canon recording: Raw only**, Bit depth **10-bit**. HFR clips are always lossless with the Direct source. No audio, no pre-record.
 3. For **3x3 1080p** or **3x3 full**: pick it, close the menu and
    wait for "ready" on the HFR rows line (ML restarts Canon's HFR by itself, ~3 s). If the menu line says "not

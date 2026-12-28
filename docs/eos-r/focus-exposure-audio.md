@@ -20,6 +20,8 @@ lens reports crosses the stored one (open loop on the lens side). Camera-verifie
 rack landed on the stored distance. In movie mode Slow can be very slow on some lenses. Log: `ML/LOGS/RACKFOC.TXT`.
 Follow focus and focus end point (stock ML) are not available on the R.
 
+For autofocus while recording 4K raw uncropped, see [raw-video.md](raw-video.md#autofocus-while-recording).
+
 ## Auto ETTR (movie) (Expo tab)
 Sets ISO from the raw data so the highlights sit just below clipping. Movie mode, manual ISO. Never changes ISO while
 recording; shutter and aperture are untouched.

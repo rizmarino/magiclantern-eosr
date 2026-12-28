@@ -19,6 +19,9 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 - **Wide** modes: the picture is not centred on the lens axis (extra columns on the right; needed for AF).
 - Tall / wide 4K sizes stay at the 4K crop (~1.7x). **4K raw uncropped** has the full sensor width, but only a third of
   the columns (softer left to right), at 23.98p in NTSC, without audio.
+- **Autofocus in 4K raw uncropped** is ML's own contrast AF: one search per press (3.4-5.5 s when it finds focus), visible in the
+  clip, no tracking. It can miss with two distances in the box. Tested with one lens
+  ([raw-video.md](raw-video.md#autofocus-while-recording)).
 - Lossless in photo-mode live view drops ~20 % of frames: use movie mode.
 - Pre-record clips have no audio. Many clips drop 1-3 frames in the first ~0.1 s (marked in the clip).
 - C-RAW bursts held 10 s+ past a full buffer at a raised silent-burst rate can freeze the camera (RAW is fine).
@@ -38,6 +41,11 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
   Exception: [MLV App with CRX support](https://github.com/rizmarino/MLV-App/releases/tag/eosr-crx-build1) (Windows) opens them directly, with slower playback.
   See [raw-video.md](raw-video.md#pc-side-converting-lossless-clips).
 
+## Fixed
+- **Camera stuck after a clip, battery pull needed** (fixed in v5.147): in v5.143, and most likely v5.144, a half-press or AF-ON
+  while recording 4K raw uncropped, or HFR with Raw only, could leave Canon's autofocus waiting for ever, so the camera never went
+  back to standby. Update, or don't touch those buttons while recording.
+
 ## Known issues (rare, not fixed)
 - Photo -> movie switch crashed once in ~26 tries (Global Draw, vectorscope and RAW zebras on): Canon assert
   `EvfState.c:1790`. Cause not found.
@@ -48,7 +56,7 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 
 ## Memory
 ML leaves Canon ~512 KB of its malloc heap free (measured on v5.18). Canon needs about 490 KB for a RAW burst that
-fills the buffer: builds that add tens of KB to ML need that test again (last passed on v5.144: 81 RAW photos in 18 s,
-buffer full after 46). Disabling unused modules frees memory.
+fills the buffer: builds that add tens of KB to ML need that test again (last passed on v5.148; on v5.144: 81 RAW photos in
+18 s, buffer full after 46). Disabling unused modules frees memory.
 v5.87 is built ~29 KB smaller than v5.86, which had grown ~57 KB since that measurement (v5.87 not yet measured on the
 camera). ML loads at most 16 modules from `ML/modules` (the kit ships 6).

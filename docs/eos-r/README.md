@@ -24,7 +24,7 @@ picture style. No DIGIC 8 camera records raw video in upstream ML. This fork add
 | **Raw video** (MLV, 10/12/14-bit, audio, pre-record) | [raw-video.md](raw-video.md) | Camera-verified |
 | **Lossless raw video** with Canon's own CR3 (CRX) encoder, up to 4K | [raw-video.md](raw-video.md) | Camera-verified (tested modes listed) |
 | **High frame rate raw**: lossless raw at Canon's 100 / 119.88 fps, raw only or beside Canon's clip, plus taller 3x3 sets (2304x1106 ~89 fps, 2304x1290 ~78 fps) | [raw-video.md](raw-video.md#high-frame-rate-100--11988-fps) | Camera-verified |
-| **4K raw uncropped**: the whole sensor width at 23.98p, 2240x3780 stretched 3x sideways (softer left to right) | [raw-video.md](raw-video.md#4k-raw-uncropped) | Camera-verified at 10-bit |
+| **4K raw uncropped**: the whole sensor width at 23.98p, 2240x3780 stretched 3x sideways (softer left to right), with button-triggered autofocus while recording | [raw-video.md](raw-video.md#4k-raw-uncropped) | Camera-verified at 10-bit |
 | **4K tall / wide sizes**: 16:9, Tall (~3:2), Open gate (3:2), Wide and Wide 16:9 sensor readouts beyond Canon's 4K window | [4k-frame-height.md](4k-frame-height.md) | Camera-verified at 23.98p |
 | **Live view that fits those frames**: 3:2 screen (rear screen and EVF) for Tall / Open gate, whole-width letterbox for Wide, whole-frame view for 16:9 | [4k-frame-height.md](4k-frame-height.md#what-the-screen-shows) | Camera-verified |
 | **Frame guide**: map of recorded picture vs. screen | [4k-frame-height.md](4k-frame-height.md#frame-guide) | Camera-verified |

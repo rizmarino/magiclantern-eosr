@@ -8,7 +8,7 @@ Magic Lantern documentation (https://wiki.magiclantern.fm); R-specific notes bel
 | Expo | ISO, shutter, aperture, exposure presets, Kelvin WB (see [focus-exposure-audio.md](focus-exposure-audio.md)), Auto ETTR (movie) |
 | Overlay | Global Draw, zebras, focus peaking, false colour, histogram, waveform, spotmeter, vectorscope, cropmarks, Clear overlays, colour scheme, RAW histogram / zebras (movie) |
 | Shoot | Intervalometer, advanced bracketing (HDR / DOF), motion detect, silent burst, LV silent pictures |
-| Focus | Trap focus (MF, hold half-press), rack focus, Lua `lens.focus` steps |
+| Focus | Trap focus (MF, hold half-press), rack focus, Lua `lens.focus` steps; [autofocus while recording](raw-video.md#autofocus-while-recording) in 4K raw uncropped (Movie tab) |
 | Display | Info bars with auto-hide, rear screen and EVF |
 | Scripts | Lua scripting (examples: calc, editor, pong, sokoban) |
 | Modules | adv_int (advanced intervalometer), arkanoid, bench (card benchmark), file_man, lua, doom |
