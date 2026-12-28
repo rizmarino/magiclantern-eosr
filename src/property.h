@@ -461,6 +461,7 @@
 #else
 #define PROP_VIDEO_MODE 0x80000039 
 #define PROP_MOVIE_HFR  0x8004006B  // EOS R 1.8.0: Movie > High Frame Rate, 4 bytes, 0 Disable / 1 Enable (v5.57 settings log)
+#define PROP_MOVIE_PARAM_R 0x80000058   /* v5.144: Canon's Movie rec. size block in the movie dial position */
 // buf[0]: 8 if crop else 0
 // buf[1]: 0 if full hd, 1 if 720p, 2 if 680p
 // buf[2]: fps

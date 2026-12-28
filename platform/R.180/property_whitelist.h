@@ -80,7 +80,11 @@ const uint32_t prop_write_allow[] =
     // Movie > High Frame Rate (v5.58, Auto Canon HFR for the taller HFR sets): 4 bytes, 0 / 1. The v5.57 settings log
     // saw Canon's menu write it at each toggle, with PROP_VIDEO_MODE following within 1 ms (Canon derives the movie
     // mode itself; ML never writes PROP_VIDEO_MODE).
-    PROP_MOVIE_HFR
+    PROP_MOVIE_HFR,
+    // Movie rec. size (v5.144): 32 bytes {0, size, fps x100, GOP, 0, compression, container, light}. Canon's own menu
+    // writes it (GUI_SetMovieParam, FUN_e052aad2) with the values of FUN_e07b7410; PROP_VIDEO_MODE follows, as with HFR.
+    // hfrtall_canon_size() changes size, rate and GOP in Canon's current block and sends nothing if the block looks different.
+    PROP_MOVIE_PARAM_R
 };
 
 // anything not listed above will allow reads but not writes

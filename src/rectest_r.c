@@ -310,7 +310,7 @@ static char rt_last[80] = "";
 #else
 #define RT_HFR_DIAG 0
 #endif
-#define RT_VER "v5.143"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
+#define RT_VER "v5.144"                  /* build of the recorder, printed in the run / clip lines (v5.45: taller HFR, sensor VD words) */
 
 /* ---- v5.29 HFR: raw recording alongside Canon's High Frame Rate movie (119.88 / 100 fps) ----
  * Camera facts (v5.27/v5.28, notes lv-survey.md): HFR standby = m_SensorMode 8, SensorDrive slot 0 (NTSC) / 1 (PAL),
@@ -448,6 +448,11 @@ static int rr_canon_hfr_want(void)                       /* hfrtall_canon_want: 
     if (rr_mode <= 0 || rr_mode == RR_M_UNCROP || !hfrtall_auto) return -1;
     if (rr_mode != RR_M_HFR) return 0;
     return s < 3 || (s >= 10 && s <= 12) ? 1 : -1;       /* taller sets: ht_auto_step */
+}
+static int rr_size_pick;                                 /* v5.144: counts mode picks: ML sets Canon's Movie rec. size once per pick */
+static int rr_canon_size_want(void)
+{
+    return rr_mode == RR_M_4K ? CSZ_4K24 : rr_mode == RR_M_1080 ? CSZ_FHD_RAW : rr_mode == RR_M_UNCROP || rr_mode == RR_M_HFR ? CSZ_FHD : CSZ_NONE;
 }
 /* what Canon has to be set to for the mode, 0 = fine. k4 / fc: rr_cm_class, hfr: Canon is in HFR standby */
 static const char *rr_canon_need(int m, int k4, int fc, int hfr)
@@ -4315,7 +4320,8 @@ static void rr_status_task(void *unused)
         hfrtall_tick(rr_hfr_on ? rr_rows_sel() : 0, rr_hfr_on,   /* v5.67: HFR raw is its own switch; v5.142: 0 while off: turning it on counts as picking the set */
                       !rr_active && !rr_hfr_req && !rt_busy,   /* v5.60: HFR = lossless Direct always */
                      lv && lv_movie_select == LVMS_ENABLE_MOVIE);   /* v5.44: set in FHD movie (mode 7) or HFR standby, checks inside */
-        hfrtall_canon_want(rr_canon_hfr_want(), !rr_active && !rr_hfr_req && !rt_busy && lv && lv_movie_select == LVMS_ENABLE_MOVIE);
+        hfrtall_canon_size(rr_canon_size_want(), rr_size_pick, !rr_active && !rr_hfr_req && !rt_busy && !RECORDING && lv && lv_movie_select == LVMS_ENABLE_MOVIE);
+        hfrtall_canon_want(rr_canon_hfr_want(), rr_size_pick, !rr_active && !rr_hfr_req && !rt_busy && lv && lv_movie_select == LVMS_ENABLE_MOVIE);
         hfrtall_overlay_tick(gui_menu_shown(), tick);   /* v5.65: black bar over the light-blue band (HFR REC, centred) */
         if (rr_h33_on && !rr_active && !rr_hfr_req && rr_h33_restore())   /* v5.42: Canon was still in mode 9 at the clip end */
             rr_hfr_bc("t=%d HFR rows: Canon's 3x5 words restored after Canon left mode 9\n", get_ms_clock());
@@ -4557,7 +4563,7 @@ static void sp_sim_select(void *priv, int delta)
 extern int tall4k_keys(int k);          /* v4.79 tall4k_r.c: Taller 4K mode key guard */
 extern int t4_pmode;                     /* v4.85 tall4k_r.c: 4K frame height (CONFIG_INT t4.mode); v5.67: Movie > 4K tall/wide (R) */
 int rawrec_on(void) { return rr_on || t4_pmode; }   /* v5.67: tall4k_r.c's "raw recorder on": 4K tall/wide (R) is its own switch */
-int rawvideo_on(void) { return rr_on; }               /* v5.119: fastro_r.c (Fast readout in normal 4K) */
+int rawvideo_on(void) { return rr_on && rr_mode != RR_M_1080; }   /* v5.119: fastro_r.c (Fast readout in normal 4K); v5.144: 1080p raw ends the hold, Canon goes to FHD */
 /* v5.29: REC events in Canon's HFR mode: 1 = HFR standby (the press arms an HFR clip), 2 = Canon's HFR REC runs or an HFR
  * clip is going (the press stops it), 0 = not HFR (REC as before). In HFR every REC event goes to Canon. */
 static int rr_hfr_keys(void)
@@ -4593,6 +4599,7 @@ int handle_rawrec_keys(struct event *event)
     {   /* v5.142 (riz): Canon set for another mode: say what to change, record nothing (neither raw nor Canon's MP4) */
         int fc, k4 = rr_cm_class(RR_SMODE(), RR_SLOT(), &fc);
         const char *need = rr_canon_need(rr_mode, k4, fc, RR_SMODE() == 8);
+        if (hfrtall_size_busy()) need = "Setting Canon's movie size, wait";   /* v5.144 */
         if (!need && rr_hfr_on) need = "Not ready, wait";
         if (need)
         {
@@ -4891,6 +4898,7 @@ static void rr_mode_toggle(int m)
 {
     if (rr_mode_locked()) return;
     rr_mode = rr_mode == m ? RR_M_OFF : m;
+    rr_size_pick++;
     rr_mode_sync();
 }
 static MENU_SELECT_FUNC(rr_1080_select)   { rr_mode_toggle(RR_M_1080); }
@@ -4904,7 +4912,8 @@ static int rr_cm_k4 = -1, rr_cm_fc = -1;   /* Canon movie size / rate, last read
 static int rr_need_warn(struct menu_entry *entry, struct menu_display_info *info, int m)   /* Canon set for another mode: say so on the mode's line */
 {
     const char *need = rr_canon_need(m, rr_cm_k4, rr_cm_fc, rr_hfr_menu_mode());
-    if (need) MENU_SET_WARNING(MENU_WARN_ADVICE, "%s.", need);
+    if (need && m == rr_mode && hfrtall_size_busy()) MENU_SET_WARNING(MENU_WARN_ADVICE, "Close the menu: ML sets Canon for this mode.");   /* v5.144 */
+    else if (need) MENU_SET_WARNING(MENU_WARN_ADVICE, "%s.", need);
     return need != 0;
 }
 /* Classic menu style: a value that does not fit is drawn over the name, so the entry that is ON uses its short name */

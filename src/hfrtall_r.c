@@ -947,11 +947,11 @@ static void ht_auto_step(int stby)
  * once Canon has it (or after 3 tries) until want changes, so a later change in Canon's own menu is never fought. Taller
  * sets have their own sequence (ht_auto_step). Nothing is sent while a taller set is still in Canon's tables. Standby
  * built for other rows (a taller set was just dropped): off, then on again. */
-void hfrtall_canon_want(int want, int ready)
+void hfrtall_canon_want(int want, int pick, int ready)
 {
-    static int last = -2, done, tries; static uint32_t t;
+    static int last = -2, lastp, done, tries; static uint32_t t;
     uint32_t now = get_ms_clock(), m = HT_SMODE();
-    if (want != last) { last = want; done = 0; tries = 0; t = now; }
+    if (want != last || pick != lastp) { last = want; lastp = pick; done = 0; tries = 0; t = now; }   /* v5.144: every pick (HFR set by hand meanwhile) */
     if (want < 0 || done || ml_shutdown_requested) return;
     if (!ready || gui_menu_shown() || ht_applied || ht_hfr_prop < 0) { t = now; return; }
     int bad = want == 1 && ht_hfr_prop == 1 && m == 8 && !hfrtall_alt_ok();
@@ -962,6 +962,80 @@ void hfrtall_canon_want(int want, int ready)
     if (++tries > 3) { done = 1; ht_log("t=%d raw mode: Canon HFR still %d, giving up\n", (int)now, ht_hfr_prop); return; }
     t = now;
     ht_auto_req(v, bad ? "standby has other rows" : "raw mode picked in ML's menu");
+}
+
+/* v5.144 (riz): picking a raw mode in ML's menu also sets Canon's Movie rec. size. PROP_MOVIE_PARAM_R is what Canon's menu
+ * writes (see property_whitelist.h). Once per pick, up to 2 tries; nothing at power-on, so a later change in Canon's menu
+ * stays. Only from idle FHD / 4K movie LiveView with Canon HFR off, no taller 4K / fast readout held or switching. */
+static uint32_t cs_par[8], cs_vm[8];
+static volatile int cs_have;            /* 1 PROP_MOVIE_PARAM_R seen, 2 PROP_VIDEO_MODE seen */
+PROP_HANDLER(PROP_MOVIE_PARAM_R) { if (len >= sizeof(cs_par)) { memcpy(cs_par, buf, sizeof(cs_par)); cs_have |= 1; } }
+PROP_HANDLER(PROP_VIDEO_MODE)    { if (len >= sizeof(cs_vm))  { memcpy(cs_vm, buf, sizeof(cs_vm));   cs_have |= 2; } }
+/* CSZ_PLAN_BEGIN (PC test: tests/rectest_host/canon_size_test.py) */
+/* 0 = Canon already fits, 1 = send out[], -1 = not a block we know (time-lapse, digital zoom, 720p HFR, ...) */
+static int cs_plan(const uint32_t *cur, int want, uint32_t *out)
+{
+    uint32_t size = cur[1], fps = cur[2], comp = cur[5];
+    if (cur[0] || cur[4] || cur[6] != 1 || cur[7] > 1 || (comp != 1 && comp != 3)) return -1;
+    if (size != 0 && size != 1 && size != 5) return -1;
+    if (fps == 10000 || fps == 11988) return -1;
+    int pal = fps == 2500 || fps == 5000;
+    uint32_t rate = pal ? 2500 : 2398;
+    if (want == CSZ_4K24 && size == 5 && fps == rate) return 0;
+    if (want == CSZ_FHD_RAW && size == 0 && (fps == 2398 || fps == 2400 || fps == 2500 || fps == 2997)) return 0;
+    if (want == CSZ_FHD && size == 0) return 0;
+    for (int i = 0; i < 8; i++) out[i] = cur[i];
+    out[1] = want == CSZ_4K24 ? 5 : 0;
+    out[2] = rate;
+    out[3] = comp == 1 ? 1 : 12;        /* GOP as FUN_e06bcc50: ALL-I 1, IPB 12 at 23.98 / 25 */
+    out[7] = 0;                         /* IPB Light exists at FHD 25 / 29.97 only */
+    return 1;
+}
+/* CSZ_PLAN_END */
+static volatile int cs_pend;
+int hfrtall_size_busy(void) { return cs_pend; }
+void hfrtall_canon_size(int want, int pick, int ready)
+{
+    extern int tall4k_busy(void), fro_busy(void);
+    static int last, tries; static uint32_t t, t_req, t_free;
+    static uint32_t req[8];             /* static: Canon gets a pointer */
+    uint32_t now = get_ms_clock(), m = HT_SMODE();
+    if (pick != last) { last = pick; tries = 0; t_req = 0; t = t_free = now; cs_pend = want != CSZ_NONE; }
+    if (!cs_pend || ml_shutdown_requested) return;
+    if (want == CSZ_NONE) { cs_pend = 0; return; }
+    if (want == CSZ_FHD && ht_hfr_prop == 1) { cs_pend = 0; return; }   /* HFR is on: Canon is in FHD already */
+    if (!ready || gui_menu_shown() || CURRENT_GUI_MODE) { t = t_free = now; return; }
+    if (lv_dispsize != 1 || ht_applied || ht_hfr_prop != 0 || (m != 7 && m != 12) || tall4k_busy() || fro_busy())
+    {   /* something else has to end first; REC waits for cs_pend, so not for ever */
+        t = now;
+        if (now - t_free > 30000)
+        {
+            ht_log("t=%d Canon size: not possible for 30 s (HFR %d, mode %d, rows %d, zoom %d), dropped\n", (int)now, ht_hfr_prop, (int)m, ht_applied, lv_dispsize);
+            cs_pend = 0;
+        }
+        return;
+    }
+    if (now - t < 1500) return;
+    if (cs_have != 3 || memcmp(cs_par, cs_vm, sizeof(cs_par)))
+    {   /* not the block of the live movie mode (photo dial position, unknown state) */
+        ht_log("t=%d Canon size: 0x58 and the video mode differ (have %d, %d/%d vs %d/%d): left alone\n", (int)now, cs_have,
+               (int)cs_par[1], (int)cs_par[2], (int)cs_vm[1], (int)cs_vm[2]);
+        cs_pend = 0; return;
+    }
+    int r = cs_plan(cs_par, want, req);
+    if (r == 1 && t_req && now - t_req < 4000) return;
+    if (r <= 0 || tries >= 2)
+    {
+        if (r < 0) ht_log("t=%d Canon size: unknown block %d %d %d %d %d %d %d %d: left alone\n", (int)now, (int)cs_par[0], (int)cs_par[1],
+                          (int)cs_par[2], (int)cs_par[3], (int)cs_par[4], (int)cs_par[5], (int)cs_par[6], (int)cs_par[7]);
+        else if (t_req) ht_log("t=%d Canon size: %s, now %d/%d, mode %d slot %d, %d ms after the request\n", (int)now, r ? "NOT set, giving up" : "set",
+                               (int)cs_par[1], (int)cs_par[2], (int)m, (int)HT_SLOT(), (int)(now - t_req));
+        cs_pend = 0; return;
+    }
+    tries++; t = t_req = now;
+    ht_log("t=%d Canon size: request %d/%d gop %d (was %d/%d gop %d, comp %d), mode %d slot %d\n", (int)now, (int)req[1], (int)req[2],
+           (int)req[3], (int)cs_par[1], (int)cs_par[2], (int)cs_par[3], (int)cs_par[5], (int)m, (int)HT_SLOT());
+    prop_request_change(PROP_MOVIE_PARAM_R, req, sizeof(req));
 }
 
 int hfrtall_auto_busy(void) { return HT_AUTO && ht_auto_sel > 0 && ht_auto_phase < 3; }   /* v5.60: REC message */

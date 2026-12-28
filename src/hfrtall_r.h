@@ -10,7 +10,10 @@ int hfrtall_33(void);                   /* the applied set reads 3x3 rows */
 const char *hfrtall_state(void);        /* menu text */
 void hfrtall_hb_start(void);           /* v5.46: heartbeat log + card LED from the REC press */
 extern int hfrtall_auto_force;          /* v5.142: 4K raw uncropped */
-void hfrtall_canon_want(int want, int ready);   /* v5.142: status task */
+void hfrtall_canon_want(int want, int pick, int ready);   /* v5.142: status task */
+enum { CSZ_NONE, CSZ_4K24, CSZ_FHD_RAW, CSZ_FHD };   /* 4K 23.98p (PAL 25p) / FHD at a rate raw records / FHD at any rate */
+void hfrtall_canon_size(int want, int pick, int ready);   /* v5.144: status task; pick: counts mode picks in ML's menu */
+int hfrtall_size_busy(void);            /* v5.144: a picked size is still to be set */
 int hfrtall_auto_busy(void);            /* v5.60: Auto Canon HFR is still switching Canon's HFR for the chosen set */
 int hfrtall_alt_ok(void);              /* v5.44: not in HFR standby, or its alt rows (+0x24) = hfrtall_rows() */
 void hfrtall_tick(int sel, int ok, int idle, int lvok);
