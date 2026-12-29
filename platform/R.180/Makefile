@@ -80,6 +80,10 @@ ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/caf_r.o        # v5.146 Movie > 4K raw uncropp
 ifdef R_LENS
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/lenstest_r.o   # v5.145 Debug > Lens test in REC (step 1 of ML contrast AF; test build only)
 endif
+ifdef R_STAGEA
+CFLAGS_PLATFORM += -DRR_STAGEA   # v5.149 test build: 4K uncropped 25p / 23.976, 3:2 at 50 / 60 fps, audio memory log (rectest_r)
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/eyelog_r.o     # v5.149 Debug > Eye AF log (read-only)
+endif
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/tall4k_r.o     # v4.61 taller 4K: Movie > RAW video (R) > 4K frame height + Debug > Taller 4K tests
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/fastro_r.o     # v5.119 Movie > RAW video (R) / 4K tall/wide (R) > Fast readout (4K AF-off line HD 1270, card t_6215ae9b stage E)
 # v4.88: test-only code in crxtest_r / silenttest_r / rectest_r / tall4k_r sits under #ifdef R_TESTS (not built)

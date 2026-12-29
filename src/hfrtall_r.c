@@ -135,12 +135,19 @@ static const struct ht_w ht_w[] = {
 /* v5.132 research, settings 13..16: 1:1 rows (4K's 0x64/0x65/0x67, camera-proven v5.131 test B) with 3 binned columns, taller in
  * steps to the full sensor height: 1290 / 2214 / 2694 / 3826 rows (46 OB + image), window centred on 1164 (unit = 2
  * sensor rows). Values are computed from h (ht_new11), same words as sets 3 / 4. 3826 runs at VD 2317 = 23.977 fps. */
-#define HT_11(k) ((k) >= 10)
-#define HT_NSEL 14
-static const uint16_t ht_rows[HT_NSEL] = { 1106, 1290, 786, 826, 786, 826, 786, 786, 786, 786, 1290, 2214, 2694, 3826 };   /* 7: records stay 786 */   /* MEM1 rows Canon switches to */
-static const uint16_t ht_vd[HT_NSEL]   = { 623, 715, 623, 623, 623, 623, 623, 463, 463, 463, 715, 1177, 1417, 2317 };
+/* v5.149 research (desk uncropped-desk.md 3, opengate60-desk.md):
+ *   17 / 18: the 3826-row set at 25.000 (VD 2222, FA28 600) and exact 23.976 fps (VD 2317, FA28 350); 16 runs 56 ppm fast.
+ *   19 / 20: 3x3 rows, 2304x1522 (22 OB + 1500 rows = the sensor's 4500, window 0x27..0x8f1 as Canon's photo LV) at 50 / 59.93 fps.
+ * Frame = (VD x 900 + FA28 / 3) x 20 ns (Canon's 119.88: 463, 1150). v5.150: menu choices (4K raw
+ * uncropped > Frame rate, HFR rows > 3:2), camera-run v5.149; back at power-on only after a finished REC (ht_ok_set). */
+#define HT_F(k)  ((k) >= 10)             /* values from ht_new11's formulas */
+#define HT_11(k) ((k) >= 10 && (k) <= 15) /* 1:1 rows */
+#define HT_NSEL 18
+static const uint16_t ht_rows[HT_NSEL] = { 1106, 1290, 786, 826, 786, 826, 786, 786, 786, 786, 1290, 2214, 2694, 3826, 3826, 3826, 1522, 1522 };   /* 7: records stay 786 */   /* MEM1 rows Canon switches to */
+static const uint16_t ht_vd[HT_NSEL]   = { 623, 715, 623, 623, 623, 623, 623, 463, 463, 463, 715, 1177, 1417, 2317, 2222, 2317, 1111, 927 };
+static const uint16_t ht_fa[HT_NSEL]   = { [14] = 600, [15] = 350 };
 static const uint8_t ht_col[HT_NSEL]   = { 0, 1, 2, 3, 3, 3, 3 };          /* 13..16: ht_new11 */
-#define HT_SEL(s) (((s) >= 3 && (s) <= 9) || ((s) >= 13 && (s) <= 16))
+#define HT_SEL(s) (((s) >= 3 && (s) <= 9) || ((s) >= 13 && (s) <= 20))
 static int ht_sensor_side(uint32_t rom) { return rom == 0xE1C61B5C || rom == 0xE1C61AA8 || rom == 0xE1C761A0 || rom == 0xE1C763A8; }
 static int ht_engine(uint32_t rom) { return rom >= 0xE1C67000 && rom < 0xE1C6B000; }
 static int ht_digic_side(uint32_t rom) { return ht_engine(rom) || rom == 0xE1C759F2; }
@@ -193,7 +200,8 @@ static uint32_t ht_swap(uint32_t v) { return v << 16 | v >> 16; }
 static uint32_t ht_new11(int i, int k)
 {
     uint32_t h = ht_rows[k], vd = ht_vd[k], rod = (h + 6) / 2, us = vd * 18, o = ht_w[i].old, r = ht_w[i].rom;
-    uint32_t ws = 1164 - (h - 46) / 4, we = ws + (h - 46) / 2;
+    int r11 = HT_11(k);
+    uint32_t n = r11 ? (h - 46) / 2 : (h - 22) * 3 / 2, ws = 1164 - n / 2, we = ws + n;     /* window, unit = 2 sensor rows */
     if (r >= 0xE1C62B00 && r <= 0xE1C6306C)     /* per-gain lists, halfword-swapped */
     {
         switch (ht_swap(o) >> 22)
@@ -207,9 +215,9 @@ static uint32_t ht_new11(int i, int k)
     }
     switch (r)
     {
-        case 0xE1C61AF4: return 0x19320921;
-        case 0xE1C61AF8: return 0x19401101;
-        case 0xE1C61AFC: return 0x19C1CD25;
+        case 0xE1C61AF4: return r11 ? 0x19320921 : 0x19201242;
+        case 0xE1C61AF8: return r11 ? 0x19401101 : 0x19502301;
+        case 0xE1C61AFC: return r11 ? 0x19C1CD25 : o;
         case 0xE1C61B00: return 0x68u << 22 | ws;
         case 0xE1C61B04: return 0x69u << 22 | we;
         case 0xE1C61B5C: return 0x97u << 22 | (rod - 3);
@@ -224,7 +232,7 @@ static uint32_t ht_new11(int i, int k)
         case 0xE1C75D90: return vd;
         case 0xE1C761A0: return rod;
         case 0xE1C763A8: return rod + 11;
-        case 0xE1C767B8: return 0;
+        case 0xE1C767B8: return ht_fa[k];
         case 0xE1C76C78: return us - 500;
         case 0xE1C77088: return us - 100;
     }
@@ -232,7 +240,7 @@ static uint32_t ht_new11(int i, int k)
 }
 static uint32_t ht_new(int i, int k)    /* k = sel - 3 */
 {
-    if (HT_11(k)) return ht_new11(i, k);
+    if (HT_F(k)) return ht_new11(i, k);
     uint32_t r = ht_w[i].rom;
     if ((k == 4 && r == 0xE1C759F2) || (k == 5 && ht_engine(r)) || (k == 6 && (ht_digic_side(r) || ht_sensor_side(r))))
         return ht_w[i].old;
@@ -258,7 +266,8 @@ static void ht_wr(int i, uint32_t v)
 int hfrtall_applied(void) { return ht_applied; }
 int hfrtall_rows(void) { return ht_applied ? ht_rows[ht_applied - 3] : 786; }
 int hfrtall_vd(void) { return ht_applied ? ht_vd[ht_applied - 3] : 463; }
-int hfrtall_33(void) { return ht_applied >= 13 ? 11 : ht_applied == 3 || ht_applied == 4 || ht_applied >= 6; }
+int hfrtall_fa28(void) { return ht_applied ? ht_fa[ht_applied - 3] : 0; }
+int hfrtall_33(void) { return ht_applied >= 19 ? 1 : ht_applied >= 13 ? 11 : ht_applied == 3 || ht_applied == 4 || ht_applied >= 6; }
 const char *hfrtall_state(void) { return ht_state; }
 
 
@@ -410,7 +419,7 @@ static uint32_t ht_v_oy(uint32_t h, int cen)
 }
 static uint32_t ht_v_new(unsigned i, uint32_t h)
 {
-    if (i == 6) return ht_view_11 ? 45 : ht_vw[i].old;
+    if (i == 6) return ht_view_11 ? 45 : h > 1290 ? (23 + (h - 24 - HT_V_CUTMAX) / 2) | 1 : ht_vw[i].old;   /* v5.149: 3x3 above 1290 rows: the middle 1266 */
     if (i == 7) return ht_view_11 ? (uint32_t)ht_v_rec : ht_vw[i].old;
     return i == 0 ? h : i < 3 ? ht_v_cut(h) : i == 3 ? 14 : i == 4 ? 10 : ht_v_oy(h, ht_view_cen);
 }
@@ -444,7 +453,7 @@ static int ht_v_cpu1(uint32_t h)        /* cpu1 drops each line and reads it bac
     }
     return ok;
 }
-static int ht_view_wanted(int sel) { return hfrtall_view && (sel == 3 || sel == 4 || sel == 6 || HT_11(sel - 3)); }
+static int ht_view_wanted(int sel) { return hfrtall_view && (sel == 3 || sel == 4 || sel == 6 || HT_F(sel - 3)); }
 static void ht_view_restore(void)
 {
     if (!ht_view_on) return;
@@ -1066,12 +1075,14 @@ static void ht_ses_mark(void)           /* first apply of a taller set in this p
     FILE *f = FIO_CreateFile(HT_SES_FILE);
     if (f) { FIO_WriteFile(f, b, n); FIO_CloseFile(f); }
 }
+/* menu sets that may come back at power-on after a finished REC: v5.142 16 = 4K raw uncropped, v5.150 its 25p / 23.976p (17, 18), 3:2 (19, 20) */
+static int ht_ok_set(int sel) { return sel == 3 || sel == 4 || (sel >= 16 && sel <= 20); }
 static int ht_boot_resume(int sel)      /* first tick of the power-on: 1 = apply the saved set without reselecting */
 {
     int saved = hfrtall_ses, last = ht_ses_read();
     int clean = last <= saved;          /* also: no file (-1) */
     hfrtall_ses = MAX(saved, last) + 1;
-    int ok = clean && (sel == 3 || sel == 4 || sel == 16) && sel == hfrtall_okset;   /* v5.142: 16 = 4K raw uncropped */
+    int ok = clean && ht_ok_set(sel) && sel == hfrtall_okset;
     if (!clean) hfrtall_okset = 0;      /* proven again only by a REC that finishes */
     if (sel >= 3 || !clean)
         ht_log("t=%d boot: power-on %d, last apply in %d, last clean shutdown %d: %s, set %d (proven %d): %s\n", get_ms_clock(),
@@ -1246,7 +1257,7 @@ void hfrtall_tick(int sel, int ok, int idle, int lvok)
     else if (sel != last_sel) { session_ok = 1; last_sel = sel; }
     if (ht_rec_pending && idle && HT_SMODE() != 9)
     {   /* v5.60: Canon is back out of HFR REC and ML's clip ended: the body survived a REC with this set */
-        if (ht_rec_pending == 3 || ht_rec_pending == 4 || ht_rec_pending == 16) hfrtall_okset = ht_rec_pending;
+        if (ht_ok_set(ht_rec_pending)) hfrtall_okset = ht_rec_pending;
         ht_log("t=%d REC with set %d finished (mode %d), back at the next power-on: %s\n", get_ms_clock(), ht_rec_pending,
                (int)HT_SMODE(), hfrtall_okset == ht_rec_pending ? "yes" : "no (test set)");
         ht_rec_pending = 0;

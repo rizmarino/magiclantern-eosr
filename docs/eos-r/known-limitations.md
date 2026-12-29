@@ -18,7 +18,7 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
   also fits the EVF (black bars left and right); the Wide letterbox's EVF picture and HDMI are not adapted.
 - **Wide** modes: the picture is not centred on the lens axis (extra columns on the right; needed for AF).
 - Tall / wide 4K sizes stay at the 4K crop (~1.7x). **4K raw uncropped** has the full sensor width, but only a third of
-  the columns (softer left to right), at 23.98p in NTSC, without audio.
+  the columns (softer left to right), at 23.976p or 25p with Canon on NTSC, without audio.
 - **Autofocus in 4K raw uncropped** is ML's own contrast AF: one search per press (3.4-5.5 s when it finds focus), visible in the
   clip, no tracking. It can miss with two distances in the box. Tested with one lens
   ([raw-video.md](raw-video.md#autofocus-while-recording)).
@@ -27,8 +27,9 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 - C-RAW bursts held 10 s+ past a full buffer at a raised silent-burst rate can freeze the camera (RAW is fine).
 - LV silent pictures: 13 frames max; 12-bit tears in 4K.
 - **High frame rate raw** (Canon HFR, [raw-video.md](raw-video.md)): 2304x786 at 100 / 119.88 fps (binned, ~5 sensor
-  pixels per output pixel), or 2304x1106 / 2304x1290 at 89 / 78 fps (NTSC only). Raw only keeps ~99.8 % of frames; with Canon's MP4 as well, ~70-77 %. Raw starts ~2.5-3 s after the REC
+  pixels per output pixel), or 2304x1106 / 2304x1290 at 89 / 78 fps, or 3:2 2304x1522 at 50 / 60 fps (NTSC only). Raw only keeps ~99.8 % of frames; with Canon's MP4 as well, ~70-77 %. Raw starts ~2.5-3 s after the REC
   press; no audio, no AF. 12-bit at 119.88 fps in a detailed scene is at the card's limit (use 10-bit).
+- **HFR 3:2 at 50 fps**: the screen tears in its bottom quarter during pans while recording; the clip is not affected in the frames checked.
 - No dual ISO (no per-line ISO control found), no FPS override (other than recording Canon's own HFR), no follow focus / focus end point, no ML beeps in
   movie mode. Motion detect and trap focus use the frame centre only.
 - With a raw mode ON, REC records raw or, if Canon's movie size doesn't fit the mode, nothing (with HFR, Canon records
@@ -42,6 +43,8 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
   See [raw-video.md](raw-video.md#pc-side-converting-lossless-clips).
 
 ## Fixed
+- **Raw mode greyed out after power-on** (fixed in v5.150): the saved mode worked but its menu line looked off until it was
+  turned off and on again.
 - **Camera stuck after a clip, battery pull needed** (fixed in v5.147): in v5.143, and most likely v5.144, a half-press or AF-ON
   while recording 4K raw uncropped, or HFR with Raw only, could leave Canon's autofocus waiting for ever, so the camera never went
   back to standby. Update, or don't touch those buttons while recording.
@@ -56,7 +59,7 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 
 ## Memory
 ML leaves Canon ~512 KB of its malloc heap free (measured on v5.18). Canon needs about 490 KB for a RAW burst that
-fills the buffer: builds that add tens of KB to ML need that test again (last passed on v5.148; on v5.144: 81 RAW photos in
+fills the buffer: builds that add tens of KB to ML need that test again (last passed on v5.148, not run on v5.150; on v5.144: 81 RAW photos in
 18 s, buffer full after 46). Disabling unused modules frees memory.
 v5.87 is built ~29 KB smaller than v5.86, which had grown ~57 KB since that measurement (v5.87 not yet measured on the
 camera). ML loads at most 16 modules from `ML/modules` (the kit ships 6).

@@ -25,8 +25,8 @@ Four raw modes. Turning one ON turns the others off; SET on the one that is ON t
 |---|---|---|
 | **1080p raw** | Full HD, 23.98p, 25p or 29.97p | the whole sensor width at 2256x1268, or a 1920 crop of it |
 | **4K raw cropped (full sharpness)** | 4K (23.98p for the tall / wide sizes) | every sensor pixel from the middle of the sensor (~1.7x crop): 3840x2160 up to 4104x2648 ([tall / wide sizes](4k-frame-height.md)) |
-| **4K raw uncropped (less sharp)** | Full HD, NTSC | the whole sensor width at 23.98p, 2240x3780 stretched 3x sideways ([below](#4k-raw-uncropped)) |
-| **HFR** | Full HD | slow motion at 100 / 119.88 fps, or 89 / 78 fps with more rows ([below](#high-frame-rate-100--11988-fps)) |
+| **4K raw uncropped (less sharp)** | Full HD, NTSC | the whole sensor width at 23.976p or 25p, 2240x3780 stretched 3x sideways ([below](#4k-raw-uncropped)) |
+| **HFR** | Full HD | slow motion at 100 / 119.88 fps, 89 / 78 fps with more rows, or 3:2 at 50 / 60 fps ([below](#high-frame-rate-100--11988-fps)) |
 
 Turning a mode on sets Canon to match, starting about 2 s after the ML menu closes (camera-tested in NTSC, v5.144):
 
@@ -87,7 +87,7 @@ view, so set Canon's Movie rec size first, then open the ML menu.
 - An entry with one tested choice left can't be changed; SET shows "Only 10-bit is tested at 4K 29.97p".
 
 ## 4K raw uncropped
-The whole sensor width at 23.98p. The sensor is read at full detail up and down, but every 3 columns come out as one
+The whole sensor width at 23.976p or 25p. The sensor is read at full detail up and down, but every 3 columns come out as one
 pixel, so a clip is **2240x3780** and has to be stretched 3x sideways (6720x3780, 16:9). The clip
 carries that stretch as capture info, which MLV App's code reads (not checked in its window; else set it by hand). The picture is as sharp as cropped 4K up and down, and close to 1080p from left to right: about
 half the fine-detail contrast of cropped 4K (measured on one scene).
@@ -97,16 +97,20 @@ half the fine-detail contrast of cropped 4K (measured on one scene).
    wait ~5 s: ML turns Canon's High Frame Rate on. The menu line then says "Ready".
 3. Press **REC** to start and again to stop. No audio, no Canon MP4.
 
+- **Frame rate**: 23.976p or 25p, both exact, both with Canon on NTSC. After a change close the menu and wait ~5 s.
 - **Shutter**: Canon's dial stops at 1/125 in this mode. Shutter = 1/25, 1/30, 1/50 or 1/60 sets a slower one for the
   clip; Canon's display doesn't change.
 - After one finished clip the mode comes back by itself at the next power-on. After a freeze it doesn't: turn it off
   and on.
-- Camera-tested at 10-bit: a 62.6 s daylight clip, 1503 frames, none lost, 112 MiB/s. 12-bit is offered but untested.
+- Camera-tested at 10-bit: a 62.6 s daylight clip, 1503 frames, none lost, 112 MiB/s. 12-bit is close to the
+  card's limit: on the same card one clip lost 44 of 1457 frames; after a low-level format two clips of about a minute lost
+  none (up to 135 MiB/s). If frames drop, back the card up and format it in the camera (low-level), or use 10-bit.
+- 25p and exact 23.976p camera-tested in v5.149 / v5.150: no frame lost in clips of 10 to 61 s.
 - Switching from a normal HFR clip to this mode and back works without a restart (camera-tested, v5.143).
 
 ![Movie > 4K raw uncropped submenu (PC render of ML's menu code)](img/menu-uncropped-sub.png)
 
-(Rendered before **Autofocus in REC** was added.)
+(Rendered before **Autofocus in REC** and **Frame rate** were added.)
 
 ### Autofocus while recording
 Canon's own autofocus gets no data in this readout, so ML focuses by itself: it moves the lens and looks for the
@@ -156,7 +160,7 @@ fine horizontal detail.
 1. Canon: movie mode, Movie rec size **Full HD** (119.88P; 100P needs Video system PAL). ML turns High Frame Rate on.
    Focus before REC: Canon's HFR recording has no AF, and ML's own AF works in 4K raw uncropped only.
 2. ML: Movie > **HFR** ON, **Canon recording: Raw only**, Bit depth **10-bit**. HFR clips are always lossless with the Direct source. No audio, no pre-record.
-3. For **3x3 1080p** or **3x3 full**: pick it, close the menu and
+3. For **3x3 1080p**, **3x3 full** or **3:2**: pick it, close the menu and
    wait for "ready" on the HFR rows line (ML restarts Canon's HFR by itself, ~3 s). If the menu line says "not
    applied: power off/on, pick first", restart the camera and pick it again. After one
    clip with a taller set, it comes back by itself at the next power-on.
@@ -167,10 +171,13 @@ fine horizontal detail.
 
 ![Movie > HFR submenu (PC render of ML's menu code)](img/menu-hfr-sub.png)
 
+(Rendered before the 3:2 rows and **Shutter (3:2)** were added.)
+
 | Entry | Choices | Notes |
 |---|---|---|
-| HFR rows | Canon 3 of 5, 3x3 top, 3x3 centred, 3x3 1080p ~89fps, 3x3 full ~78fps | 3x3 = square pixels (2304x786). 1080p (2304x1106, 89.18 fps) and full (2304x1290, 77.70 fps) read more rows at a lower rate, NTSC only (step 3); ML turns Canon's HFR off and on itself to switch |
+| HFR rows | Canon 3 of 5, 3x3 top, 3x3 centred, 3x3 1080p ~89fps, 3x3 full ~78fps, 3:2 50 fps, 3:2 60 fps | 3x3 = square pixels (2304x786). 1080p (2304x1106, 89.18 fps) and full (2304x1290, 77.70 fps) read more rows at a lower rate, NTSC only (step 3). 3:2 (2304x1522, 50.00 / 59.93 fps) reads the full sensor width and height, raw only, NTSC only; ML turns Canon's HFR off and on itself to switch |
 | Bit depth | 14 / 12 / 10-bit | one setting for all raw modes; 14-bit records as 12 |
+| Shutter (3:2) | Canon dial, 1/25 to 1/60 | 3:2 rows only, one setting with 4K raw uncropped's Shutter; the frame rate limits it (~1/50 at 50 fps, ~1/60 at 60 fps) |
 | Canon recording | Canon MP4 + raw / Raw only | Raw only: no Canon clip, more card speed for raw, no 7:29 limit; works with every HFR rows setting |
 | HFR tall screen | Canon (stretched) / Square pixels | under **Advanced...**: REC screen and Canon MP4 for 1080p / full in square pixels (default), centred with black bars |
 | Canon MP4 (HFR) | Keep / Delete after REC | Canon MP4 + raw only (greyed with Raw only). Delete removes Canon's 1280x720 MP4 after a clip whose MLV had no errors. Canon playback lists the deleted clip as unplayable until the next power-on |
@@ -189,9 +196,13 @@ Camera results (one body, PNY X-Pro 90 128 GB, December 2026, v5.103-v5.105):
 | Raw only | 3x3 top / centred, 119.88, detailed scene | 12-bit | 24 s each | 94 % (card limit: 6.1-6.4 bits/px needs ~160 MiB/s) | 155-160 MiB/s |
 | Raw only | 3x3 1080p, 89.18 | 12-bit / 10-bit | 7 s, 66 s / 30 s | 99.9 % (5911/5917; 2692/2695) | 176-180 MiB/s |
 | Raw only | 3x3 full, 77.70 | 12-bit / 10-bit | 31 s each | 99.9 % (2400/2403; 2386/2389) | 179-183 MiB/s |
+| Raw only | 3:2, 50.00 (v5.149) | 10-bit | 9 s-67 s | 100 % (3333/3333 in 67 s) | 59 MiB/s |
+| Raw only | 3:2, 59.93 (v5.149) | 10-bit | 9 s-59 s | 99.8-100 % (3557/3557 in 59 s) | 70 MiB/s |
 | Canon MP4 + raw | Canon 3 of 5, 119.88 | 12-bit | 12 s | 77 % (1100/1426) | 75 MiB/s |
 | Canon MP4 + raw | 3x3 top, 100 (PAL) | 12-bit | 7 s | 69 % (542/788) | 69 MiB/s |
 
+- **3:2 at 50 fps**: the camera's screen tears in its bottom quarter while recording a pan. Panning frames checked from two
+  clips had no break. 60 fps doesn't do it.
 - Lost frames are gaps in the frame numbers (the clip's end message says how many). Raw only clips lost 3-24
   frames each, starting within ~25 ms of the clip start. No clip had a repeated frame (checked: no two consecutive frames
   identical in ~14,000 frames of 1080p / full).

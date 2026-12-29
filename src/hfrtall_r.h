@@ -6,6 +6,7 @@ int hfrtall_rows(void);                 /* MEM1 rows of Canon's next / current H
 int hfrtall_vd(void);                   /* SensorDrive VD of slot 10 (463 = Canon's 119.88) */
 extern int hfrtall_shutter;             /* v5.140 research menu: 0 Canon's dial, 1/25, 1/30, 1/50, 1/60 (1:1 rows sets) */
 int hfrtall_shutter_x10(int sel);       /* resulting 1/x * 10 for that rows setting, 0 = Canon's dial */
+int hfrtall_fa28(void);                 /* v5.149: SensorDrive FA28 of the applied set (1/3 of a 20 ns tick each) */
 int hfrtall_33(void);                   /* the applied set reads 3x3 rows */
 const char *hfrtall_state(void);        /* menu text */
 void hfrtall_hb_start(void);           /* v5.46: heartbeat log + card LED from the REC press */

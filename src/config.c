@@ -38,6 +38,7 @@ static char config_selected_by_mode[9] = "";
 static char config_selected_by_name[9] = "";
 
 static int config_ok = 0;
+int config_loaded(void) { return config_ok; }   /* INIT_FUNCs and the tasks they create start before config_load() */
 static int config_deleted = 0;
 
 static char* config_file_buf = 0;
