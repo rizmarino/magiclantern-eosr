@@ -28,6 +28,7 @@
  * RAM is the port-3 CBR pointer, restored at the end.
  */
 #include "dryos.h"
+#include "logtext.h"
 #include "menu.h"
 #include "propvalues.h"
 #include "timer.h"
@@ -571,15 +572,16 @@ static int rr_h33_restore(void)
 static char *rt_logbuf;
 static int rt_loglen;
 
-static void rt_printf(const char *fmt, ...)
+static void rt_printf_(const char *fmt, ...)
 {
     if (!rt_logbuf || rt_loglen > RT_LOGLEN - 200) return;
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(rt_logbuf + rt_loglen, RT_LOGLEN - rt_loglen, fmt, ap);
+    int n = vsnprintf(rt_logbuf + rt_loglen, RT_LOGLEN - rt_loglen, lt_get(fmt), ap);
     va_end(ap);
     if (n > 0) rt_loglen += MIN(n, RT_LOGLEN - rt_loglen - 1);
 }
+#define rt_printf(fmt, ...) rt_printf_(LT(fmt), ##__VA_ARGS__)   /* text in ML/data/logtext.bin */
 
 static void rt_flush(void)
 {

@@ -23,6 +23,7 @@
  * read only for mode 9; HFR standby is mode 8 (photo LV list k1, slot 0, MEM1 record 7), so the set goes in while Canon
  * sits in HFR standby and comes out again only when Canon is not in mode 9. RAM / remap only; power-off restores. */
 #include "dryos.h"
+#include "logtext.h"
 #include "tasks.h"
 #include "menu.h"
 #include "config.h"
@@ -184,16 +185,17 @@ static void ht_recs(uint32_t h)         /* record 3 h and record 7 alt h; v5.53 
     if (ht_drec) { ht_drec[0] = h; ht_drec[1] = h; romremap_flush(ht_drec, 8); }
 }
 
-static void ht_log(const char *fmt, ...)
+static void ht_log_(const char *fmt, ...)
 {
     if (ml_shutdown_requested) return;  /* v5.139 */
     char b[200];
     va_list ap; va_start(ap, fmt);
-    int n = vsnprintf(b, sizeof(b), fmt, ap);
+    int n = vsnprintf(b, sizeof(b), lt_get(fmt), ap);
     va_end(ap);
     FILE *f = FIO_CreateFileOrAppend(HT_LOG);
     if (f) { FIO_WriteFile(f, b, MIN(n, (int)sizeof(b) - 1)); FIO_CloseFile(f); }
 }
+#define ht_log(fmt, ...) ht_log_(LT(fmt), ##__VA_ARGS__)   /* text in ML/data/logtext.bin */
 
 #define HT_KEEP 0xFFFFFFFFu
 static uint32_t ht_swap(uint32_t v) { return v << 16 | v >> 16; }

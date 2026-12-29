@@ -17,6 +17,7 @@
 
 #include <stdarg.h>
 #include "dryos.h"
+#include "logtext.h"
 #include "menu.h"
 #include "bmp.h"
 #include "property.h"
@@ -58,18 +59,19 @@ static struct semaphore *cx_sem;
 static volatile uint32_t *cx_handle;
 static volatile int cx_cb_count;
 
-static void cx_log(const char *fmt, ...)
+static void cx_log_(const char *fmt, ...)
 {
     char buf[200];
     int n = snprintf(buf, sizeof(buf), "%7d ", get_ms_clock());
     va_list ap; va_start(ap, fmt);
-    n += vsnprintf(buf + n, sizeof(buf) - n - 1, fmt, ap);
+    n += vsnprintf(buf + n, sizeof(buf) - n - 1, lt_get(fmt), ap);
     va_end(ap);
     if (n > (int)sizeof(buf) - 2) n = sizeof(buf) - 2;
     buf[n++] = '\n';
     FILE *f = FIO_CreateFileOrAppend(CX_LOG);
     if (f) { FIO_WriteFile(f, buf, n); FIO_CloseFile(f); }
 }
+#define cx_log(fmt, ...) cx_log_(LT(fmt), ##__VA_ARGS__)   /* text in ML/data/logtext.bin */
 
 static void cx_mgr_log(const char *when)
 {

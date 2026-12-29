@@ -21,6 +21,7 @@
  * Crash marker ML/SETTINGS/FASTRO.PND while a switch runs: found at boot = Fast readout OFF + message. Log:
  * ML/LOGS/FASTRO.TXT (appended, closed per line). Nothing touches ROM or flash; a power cycle clears everything. */
 #include "dryos.h"
+#include "logtext.h"
 #include "menu.h"
 #include "fio-ml.h"
 #include "gui.h"
@@ -102,16 +103,17 @@ static int fr_drows, fr_planned;
 static volatile int fr_applied, fr_flag_on;
 static char fr_why[32];                 /* last plan's refusal ("" = ok) */
 
-static void fr_log(const char *fmt, ...)
+static void fr_log_(const char *fmt, ...)
 {
     char b[200];
     va_list ap; va_start(ap, fmt);
-    int n = vsnprintf(b, sizeof(b), fmt, ap);
+    int n = vsnprintf(b, sizeof(b), lt_get(fmt), ap);
     va_end(ap);
     if (n <= 0) return;
     FILE *f = FIO_CreateFileOrAppend(FR_LOG);
     if (f) { FIO_WriteFile(f, b, n < (int)sizeof(b) ? n : (int)sizeof(b) - 1); FIO_CloseFile(f); }
 }
+#define fr_log(fmt, ...) fr_log_(LT(fmt), ##__VA_ARGS__)   /* text in ML/data/logtext.bin */
 
 static int fr_ram_ok(uint32_t a) { return a >= 0x40001000 && a < 0x7f000000 && !(a & 3); }
 static int fr_mode(void) { return MEM(FR_STATE + 0xc); }

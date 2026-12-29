@@ -41,6 +41,7 @@ ML_BOOT_OBJ = boot-d678.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/function_overrides.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/rectest_r.o $(BUILD_DIR)/silenttest_r.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/silentlv_r.o   # v5.151 Shoot > Silent burst > No live view
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/logtext.o     # v5.151 text of the log messages on the card, not in ML's memory (logtext.h)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrtall_r.o   # v5.43 taller HFR readout (Movie > RAW video (R) > HFR rows 3-5; dormant unless chosen)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrsolo_r.o   # v5.103 HFR raw (R) > Canon recording: Raw only (ML does Canon's HFR mode change)
 # v5.18 release cleanup: research-only Debug tools are built only with `make R_TESTS=y` (and #define R_TESTS in the
@@ -116,3 +117,12 @@ $(BUILD_DIR)/reboot.o $(BUILD_DIR)/disp_direct.o $(BUILD_DIR)/font_direct.o $(BU
 # no route on the R), copy2m.lua (writes raw property values; R byte-1 encodings unchecked). Runs after the copies.
 zip_contents:: | $(BUILD_DIR)
 	rm -f $(ZIP_DIR)/ML/scripts/api_test.lua $(ZIP_DIR)/ML/scripts/recdelay.lua $(ZIP_DIR)/ML/scripts/copy2m.lua
+
+# v5.151: the log text (src/logtext.h) leaves the core image and goes to the card as its own file. logtext.o is compiled
+# after every other object, so its time stamp ties the file to this link.
+$(BUILD_DIR)/logtext.o: $(filter-out %/logtext.o,$(ML_OBJS))
+$(BUILD_DIR)/magiclantern.bin: private OBJCOPY += -R .logtext
+$(BUILD_DIR)/logtext.bin: $(BUILD_DIR)/magiclantern
+	$(OBJCOPY) -O binary -j .logtext $< $@
+zip_contents:: $(BUILD_DIR)/logtext.bin | $(ZIP_DIR)
+	$(CP) $(BUILD_DIR)/logtext.bin $(ZIP_DIR)/ML/data/

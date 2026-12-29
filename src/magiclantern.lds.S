@@ -142,6 +142,11 @@ SECTIONS
     . = ALIGN(64);
     _bss_end = .;
 
+#ifdef ML_GC_SECTIONS
+    /* text of log messages (src/logtext.h): never in memory at these addresses, goes to ML/data/logtext.bin */
+    .logtext 0xFA000000 : { _logtext_start = .; KEEP(*(.logtext_id)) *(.logtext) _logtext_end = .; }
+#endif
+
     /* debug info copied from gcc 5.2's default linker script */
     /* these should not end up in magiclantern.bin */
 

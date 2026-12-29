@@ -18,6 +18,7 @@
  *      lv_save_raw(0). Breadcrumbs: every step is appended to ML/LOGS/TALL4K.TXT and the file closed at once.
  * Opening the ML menu cancels (reverts as in 6). */
 #include "dryos.h"
+#include "logtext.h"
 #include "menu.h"
 #include "fio-ml.h"
 #include "gui.h"
@@ -121,7 +122,8 @@ static int t4_wf;                       /* whole-frame set planned / applied for
 static char t4_wf_why[24];              /* why Whole frame was not used (menu line), "" = used or not asked for */
 static int t4_wf_x, t4_wf_y;            /* cut origin (valid-area x, y) for this height */
 static uint32_t *t4s_pk;
-static void t4_log(const char *fmt, ...);
+static void t4_log_(const char *fmt, ...);
+#define t4_log(fmt, ...) t4_log_(LT(fmt), ##__VA_ARGS__)   /* text in ML/data/logtext.bin */
 #define T4_PDE0     0xE11D411Cu         /* MvPostDevelop entry 0 (4K) */
 #define T4_MDE1     0xE123957Cu         /* MvDevelop entry 1 (4K), record 0xE1239C58 */
 #define T4_DSSIZE   0x26740u            /* DevelopStandard state: develop size w, h */
@@ -614,12 +616,12 @@ static volatile int t4_pend_apply, t4_applied, t4_apply_fail;   /* v4.72: apply 
 static void (*t4_restore_fn)(void);
 static char t4_result[80];
 
-static void t4_log(const char *fmt, ...)
+static void t4_log_(const char *fmt, ...)
 {
     char b[200];
     va_list ap;
     va_start(ap, fmt);
-    int n = vsnprintf(b, sizeof(b), fmt, ap);
+    int n = vsnprintf(b, sizeof(b), lt_get(fmt), ap);
     va_end(ap);
     FILE *f = FIO_CreateFileOrAppend(T4_LOG);
     if (f) { FIO_WriteFile(f, b, n); FIO_CloseFile(f); }
@@ -1484,7 +1486,7 @@ static int t4_cycle(int timeout_ms, int *narrowed, int *reflex14)
             if (ch != mchg)
             {
                 mchg = ch;
-                t4_log(ch ? "  height %d / preview %d changed while held (ends when the menu closes)\n" : "  height %d / preview %d back: stays on\n", t4_pmode, t4_preview);
+                t4_log_(ch ? LT("  height %d / preview %d changed while held (ends when the menu closes)\n") : LT("  height %d / preview %d back: stays on\n"), t4_pmode, t4_preview);
             }
             if (mchg && !gui_menu_shown())
             {
