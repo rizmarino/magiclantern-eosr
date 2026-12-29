@@ -760,6 +760,9 @@ static void st_mmu_log(const char *stage, uint32_t a, uint32_t b)
 /* v4.51: the remap itself moved to romremap_r.c (shared with dual ISO: one L1 copy for every patched page; two
  * independent remaps would each install their own L1 copy and drop the other's pages). Same steps and error codes. */
 #include "romremap_r.h"
+#include "silentlv_r.h"
+static int st_nolv_sel, st_nolv_on, st_nolv_err;     /* v5.151 No live view: menu choice, in effect, failed step */
+static CONFIG_INT("silent.burst.nolv", st_nolv_saved, 0);
 static uint8_t *st_mmu_page;
 static int st_mmu_on;
 
@@ -779,20 +782,21 @@ static int st_remap_init(void)
     return 0;
 }
 
-/* write fps100 for seq 61/62 into both tables through the RAM page; read back through the ROM address */
-static int st_remap_write(int v)
+/* write fps100 for seq 61 (even entries) and 62 into both tables through the RAM page; read back through the ROM
+ * address */
+static int st_remap_write(int v61, int v62)
 {
     for (int i = 0; i < ST_FPS_N; i++)
-        *(volatile uint32_t *)(st_mmu_page + (st_fps_addr[i] - ST_ROMPAGE)) = v;
+        *(volatile uint32_t *)(st_mmu_page + (st_fps_addr[i] - ST_ROMPAGE)) = i & 1 ? v62 : v61;
     romremap_flush(st_mmu_page, 0x1000);
     int bad = 0;
-    for (int i = 0; i < ST_FPS_N; i++) bad += *(volatile uint32_t *)st_fps_addr[i] != (uint32_t)v;
+    for (int i = 0; i < ST_FPS_N; i++) bad += *(volatile uint32_t *)st_fps_addr[i] != (uint32_t)(i & 1 ? v62 : v61);
     return bad;
 }
 
 static int st_remap_set(int v)
 {
-    int bad = st_remap_write(v);       /* v2.1: no log line here (card I/O right after a burst can deadlock) */
+    int bad = st_remap_write(st_nolv_on ? SLV_FPS : v, v);       /* v2.1: no log line here (card I/O right after a burst can deadlock) */
     return bad ? -8 : 0;
 }
 
@@ -837,16 +841,16 @@ static void st_fb_task(void *unused)
         if (st_fast_sel < 0 || st_fast_sel >= COUNT(st_fast_n)) st_fast_sel = 0;
         int nfast = st_fast_n[st_fast_sel];
         int frames = in_burst ? (int)(rel - burst_rel0) : 0;
-        if (!st_fb_active && st_fps_applied && nfast && frames >= nfast)
+        if (!st_fb_active && (st_fps_applied || st_nolv_on) && nfast && frames >= nfast)
         {
-            st_remap_write(500);
+            st_remap_write(500, 500);
             st_fb_active = 1;
             st_fb_count++;
             st_fb_note(1, rel);
         }
-        else if (st_fb_active && (!in_burst || !st_fps_applied))
+        else if (st_fb_active && (!in_burst || !(st_fps_applied || st_nolv_on)))
         {
-            st_remap_write(st_fps_val[st_fps_applied]);
+            st_remap_set(st_fps_val[st_fps_applied]);
             st_fb_active = 0;
             st_fb_note(0, rel);
         }
@@ -872,36 +876,57 @@ static void st_fps_apply(int sel)
 }
 
 #ifdef ST_REMAP
+/* v5.151 No live view (silentlv_r.c): seq 61 runs without live view at SLV_FPS; seq 62 (Servo) keeps the burst rate */
+static void st_nolv_apply(int on)
+{
+    int err = 0;
+    if (on == st_nolv_on) return;
+    if (on) err = st_remap_init();
+    if (!err) err = slv_set(on);
+    if (!err)
+    {
+        st_nolv_on = on;
+        err = st_remap_set(st_fps_val[st_fps_applied]);
+        if (err && on) { slv_set(0); st_nolv_on = 0; st_remap_set(st_fps_val[st_fps_applied]); }
+    }
+    st_nolv_err = -err;
+    st_nolv_sel = st_nolv_saved = st_nolv_on;   /* only a working setting is saved */
+}
+
 static void st_fps_boot_task(void *unused)
 {
     /* INIT_FUNCs run before config_load(): wait until ML has started (config read), then ~4 s more for Canon */
     extern int ml_started;
     for (int i = 0; i < 300 && !ml_started; i++) msleep(100);
     msleep(4000);
-    int want = st_fps_saved;
-    if (want <= 0 || want >= COUNT(st_fps_val)) { st_fps_saved = 0; return; }
-    if (st_fps_applied) return;         /* already set from the menu meanwhile */
+    if (st_fps_saved < 0 || st_fps_saved >= COUNT(st_fps_val)) st_fps_saved = 0;
+    int want = st_fps_applied ? 0 : st_fps_saved;       /* 0: Canon's, or already set from the menu meanwhile */
+    int nolv = !st_nolv_on && st_nolv_saved;
+    if (!want && !nolv) return;
     uint32_t sz;
     if (FIO_GetFileSize(ST_FPS_MARKER, &sz) == 0)
     {
         /* the previous boot started this apply and never finished it */
         FIO_RemoveFile(ST_FPS_MARKER);
-        st_fps_saved = 0;
+        st_fps_saved = st_fps_applied;
+        st_nolv_saved = st_nolv_on;
         snprintf(st_fps_boot, sizeof(st_fps_boot), "auto-apply skipped (last one didn't finish)");
         NotifyBox(5000, "Silent burst: auto-apply skipped, back to Canon 5.0");
         return;
     }
     FILE *f = FIO_CreateFile(ST_FPS_MARKER);
     if (f) FIO_CloseFile(f);
-    st_fps_sel = want;
-    st_fps_apply(want);
+    if (want) { st_fps_sel = want; st_fps_apply(want); }
+    if (nolv) st_nolv_apply(1);
     FIO_RemoveFile(ST_FPS_MARKER);
-    int v = st_fps_val[st_fps_applied];
-    if (st_fps_err)
-        snprintf(st_fps_boot, sizeof(st_fps_boot), "auto-apply ERROR %x", st_fps_err);
+    int bad = st_fps_err || st_nolv_err;
+    int v = st_nolv_on ? SLV_FPS : st_fps_val[st_fps_applied];
+    if (bad)
+        snprintf(st_fps_boot, sizeof(st_fps_boot), "auto-apply ERROR %x %d", st_fps_err, st_nolv_err);
     else
         snprintf(st_fps_boot, sizeof(st_fps_boot), "auto-applied at boot");
-    NotifyBox(4000, "Silent burst %d.%d fps %s", v / 100, (v / 10) % 10, st_fps_err ? "FAILED" : "applied");
+    if (bad) NotifyBox(4000, "Silent burst: setting FAILED, see Shoot > Silent burst");
+    else NotifyBox(4000, "Silent burst %d.%d fps applied%s", v / 100, (v / 10) % 10, st_nolv_on ? ", no live view" : "");
 }
 #endif
 
@@ -1085,14 +1110,40 @@ static MENU_UPDATE_FUNC(st_fps_update)
         MENU_SET_WARNING(MENU_WARN_ADVICE, "Canon Silent shutter is off: this only affects silent bursts.");
     else if (st_cnt[P_DRIVE] && st_cur[P_DRIVE] != 4)
         MENU_SET_WARNING(MENU_WARN_ADVICE, "Set Canon drive to High-speed continuous.");
+#ifdef ST_REMAP
+    else if (st_nolv_on)
+        MENU_SET_WARNING(MENU_WARN_INFO, "No live view is ON: this rate is only used with Servo AF.");
+#endif
     else if (st_fps_applied)
         MENU_SET_WARNING(MENU_WARN_INFO, "Saved. C-RAW: avoid holding 10 s+ past a full buffer.");
 }
+
+#ifdef ST_REMAP
+static MENU_SELECT_FUNC(st_nolv_select)
+{
+    if (st_busy) return;                /* not while a test runs */
+    st_nolv_apply(!st_nolv_on);
+}
+static MENU_UPDATE_FUNC(st_nolv_update)
+{
+    if (st_nolv_err)
+        MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Setup failed (%d, %s). Power cycle.", st_nolv_err, romremap_stage());
+    else if (!st_nolv_on)
+        return;
+    else if (st_cnt[P_SILENT] && st_cur[P_SILENT] != 1)
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "Canon Silent shutter is off: this only affects silent bursts.");
+    else if (st_cnt[P_DRIVE] && st_cur[P_DRIVE] != 4)
+        MENU_SET_WARNING(MENU_WARN_ADVICE, "Set Canon drive to High-speed continuous.");
+}
+#endif
 
 static MENU_UPDATE_FUNC(st_burst_update)
 {
     int v = st_fps_val[st_fps_applied];
     if (st_fps_err) MENU_SET_VALUE("ERROR");
+#ifdef ST_REMAP
+    else if (st_nolv_on) MENU_SET_VALUE("%d.%d fps, no live view", SLV_FPS / 100, (SLV_FPS / 10) % 10);
+#endif
     else MENU_SET_VALUE(st_fps_applied ? "%d.%d fps" : "Canon %d.%d", v / 100, (v / 10) % 10);
 }
 
@@ -1187,6 +1238,15 @@ static struct menu_entry st_shoot_menu[] = {
                 .help2   = "7.5-10 just run at ~7. RAM only; Canon 5.0 = off. Saved.",
             },
 #ifdef ST_REMAP
+            {
+                .name    = "No live view",
+                .priv    = &st_nolv_sel,
+                .max     = 1,
+                .select  = st_nolv_select,
+                .update  = st_nolv_update,
+                .help    = "~9 fps with One-Shot AF / MF: the screen freezes in the burst.",
+                .help2   = "Servo AF keeps live view and the Burst rate. Saved.",
+            },
             {
                 .name    = "Fast frames",
                 .priv    = &st_fast_sel,

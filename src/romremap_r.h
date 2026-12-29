@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define RR_NPAGES 19            /* v5.137 research: + page 0xE0092000 (FUN_e0092140, every other HFR REC frame kept off the screen) */
+#define RR_NPAGES 20            /* v5.151: + page 0xE1187000 (release scenario pointers, silentlv_r.c) */
 
 int romremap_init(void);                    /* 0, or a negative step number (sticky for this power-on) */
 int romremap_on(void);

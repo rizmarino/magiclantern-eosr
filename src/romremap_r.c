@@ -43,6 +43,7 @@ static const uint32_t rmp_pages[RR_NPAGES] = { 0xE0F16000, 0xE0B40000, 0xE0B4100
                                                 * camera v5.95): OrcaPary H record index 20 (0xE0F61428), section
                                                 * 0xE0F00000 already split */
                                                , 0xE0092000      /* v5.137: FUN_e0092140 (EppParam), section 0xE0000000 already split */
+                                               , 0xE1187000      /* v5.151: release scenario pointers of seq 61 (silentlv_r.c), section 0xE1100000 already split */
 };
 static const uint32_t rmp_sections[] = { 0xE0F00000, 0xE0B00000, 0xE1200000, 0xE1100000, 0xE0600000, 0xE0800000, 0xE1D00000,
                                          0xE0000000 };
