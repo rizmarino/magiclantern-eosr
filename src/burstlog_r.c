@@ -1,8 +1,10 @@
 /* R: freeze log for full-buffer silent bursts (EOS R 1.8.0, v5.151 test builds only: make R_BURSTLOG=y).
  *
- * Read-only: no hooks, no writes to Canon memory. While a burst runs, a task looks every 10 ms at Canon's malloc heap and at
- * the 4 step lists of the release engine (ConcurrentFlow: *0xEC10, 4 x 0x630), and notes the lowest free heap and any step
- * that does not finish. A second task writes ML/LOGS/BURST.TXT, so a blocked card does not stop the first one. */
+ * While a burst runs, a task looks every 10 ms at Canon's two memory pools (malloc heap; AllocateMemory: free and largest free
+ * block) and at the 4 step lists of the release engine (ConcurrentFlow: *0xEC10, 4 x 0x630), and notes the lowest values and
+ * any step that does not finish. Nothing is written to the card during a burst: a second task writes ML/LOGS/BURST.TXT after
+ * it, or once a step is stuck. At Canon's FIRST assert the registers and the stack are kept (bl_assert_entry); if it is a
+ * failed AllocateMemory they hold the size asked for. debug.c puts that and the log so far into the crash log. */
 #include "burstlog_r.h"
 #ifndef BL_HOST
 #include "dryos.h"
@@ -11,7 +13,7 @@
 #include "logtext.h"
 #include "arm-mcr.h"
 #include "version.h"
-#include "heapext_r.h"
+extern int GetSizeOfMaxRegion(int *max_region);
 #define RD(a) (*(volatile uint32_t *)(a))
 #define BL_STR(a) ((const char *)(a))
 #endif
@@ -27,10 +29,14 @@
 struct bl_unit { uint32_t table, name, n, fin; uint32_t wait[2]; };   /* wait: steps started, not finished */
 static struct { uint32_t table, fin, since, said; } bl_seen[BL_UNITS];
 static struct bl_unit bl_snap[BL_UNITS];                              /* taken inside Canon's assert */
-static volatile int bl_asserted;
 static int bl_snap_heap;
+struct { uint32_t r[8], sp, lr; } bl_regs;                            /* r4-r11 at the first assert (asm below) */
+volatile int bl_asserted;
+static char bl_where[100];                                            /* "at file:line, task:address" of the first assert */
+static char bl_first[400];                                            /* what the first assert was about */
+#define BL_NOMEM  0xE05528A5        /* AllocateMemory that must not fail (FUN_e0552814): return address of its assert */
 
-static int bl_on = 1, bl_hold, bl_holds, bl_low, bl_low_all, bl_frames, bl_big_low;
+static int bl_on = 1, bl_hold, bl_holds, bl_low, bl_low_all, bl_frames, bl_big_low, bl_max_low, bl_max_all, bl_stuck;
 static uint32_t bl_t0, bl_last_frame, bl_worst;
 static char bl_worst_at[80];
 static char *bl_buf[2];
@@ -57,6 +63,11 @@ static int bl_pool(void)
 {
     uint32_t m = RD(0x50BC);
     return m >= 0x1000 && !(m & 3) && m < 0x40000000 ? (int)RD(m + 0x28) : 0;
+}
+static int bl_pool_max(void)        /* its largest free block (Canon's own function, takes the pool's lock for a moment) */
+{
+    int n = 0;
+    return bl_pool() && !GetSizeOfMaxRegion(&n) ? n : 0;
 }
 static int bl_heap_boot(void) { return (int)(RD(BL_HEAP + 8) - RD(BL_HEAP + 0x18)); }
 
@@ -100,7 +111,38 @@ void bl_assert(void)
         if (!bl_read(k, &bl_snap[k])) bl_snap[k].n = 0;
     bl_snap_heap = bl_heap();
     bl_asserted = 1;
+
+    const char *w = strstr(get_assert_msg(), "\nat ");
+    if (w) { snprintf(bl_where, sizeof(bl_where), "%s", w + 4); char *q = strchr(bl_where, '\n'); if (q) *q = 0; }
+    uint32_t sp = bl_regs.sp;
+    int n = 0;
+    if (sp < 0x1000 || sp >= 0x40000000 || (sp & 3)) return;
+    if (bl_regs.lr == BL_NOMEM)     /* its locals: +8 largest, +0xC free, +0x10 total, +0x14 blocks used, +0x18 free; +0x24 caller */
+        n = snprintf(bl_first, sizeof(bl_first), "NO MEMORY: asked %d, largest %d,\nfree %d of %d, blocks %d + %d free,\nfrom %x\n",
+                     (int)bl_regs.r[1], (int)RD(sp + 8), (int)RD(sp + 0xC), (int)RD(sp + 0x10),
+                     (int)RD(sp + 0x14), (int)RD(sp + 0x18), RD(sp + 0x24));
+    n += snprintf(bl_first + n, sizeof(bl_first) - n, "stack:");
+    for (int i = 0, k = 0; i < 128 && k < 12; i++)                    /* return addresses into Canon's code */
+    {
+        uint32_t a = RD(sp + i * 4);
+        if ((a & 1) && ((a >= 0xE0040000 && a < 0xE1300000) || (a >= 0x02200000 && a < 0x02300000)))
+        { n += snprintf(bl_first + n, sizeof(bl_first) - n, " %x", a); k++; }
+    }
 }
+const char *bl_first_msg(void) { return bl_asserted ? bl_first : ""; }
+/* for the screen: where the first assert was and, for a failed allocation, the sizes; no stack */
+const char *bl_screen_msg(void)
+{
+    static char s[260];
+    char *e = strstr(bl_first, "stack:");
+    int n = e ? (int)(e - bl_first) : 0;
+    snprintf(s, sizeof(s), "FIRST ERROR: %s\n%s", bl_where, bl_first);
+    int k = strlen("FIRST ERROR: ") + strlen(bl_where) + 1 + n;
+    if (e && k < (int)sizeof(s)) s[k] = 0;
+    return s;
+}
+/* the burst so far, for the crash log: it is in memory until the burst is over */
+const char *bl_text(int *len) { int b = bl_cur; *len = bl_len[b]; return bl_buf[b]; }
 
 /* one look; now = ms, p = { release counter, free shots, job state } */
 static void bl_step(uint32_t now, const uint32_t *p)
@@ -108,7 +150,7 @@ static void bl_step(uint32_t now, const uint32_t *p)
     static uint32_t rel;
     static int have, assert_said;
     char s[200];
-    int h = bl_heap(), big = bl_pool(), active = 0, show = 0;
+    int h = bl_heap(), big = bl_pool(), mx = bl_pool_max(), active = 0, show = 0;
 
     if (bl_asserted && !assert_said)
     {
@@ -127,19 +169,21 @@ static void bl_step(uint32_t now, const uint32_t *p)
     {
         if (!bl_hold)
         {
-            bl_hold = 1; bl_holds++; bl_frames = 0; bl_t0 = now; bl_low = h; bl_big_low = big; bl_worst = 0; bl_worst_at[0] = 0;
+            bl_hold = 1; bl_holds++; bl_frames = 0; bl_t0 = now; bl_low = h; bl_big_low = big; bl_max_low = mx; bl_stuck = 0; bl_worst = 0; bl_worst_at[0] = 0;
             memset(bl_seen, 0, sizeof(bl_seen));
-            bl_printf(LT("\n# burst %d, heap free %d K, lowest since power-on %d K, other pool %d K\n"), bl_holds, h / 1024,
-                      bl_heap_boot() / 1024, big / 1024);
+            bl_printf(LT("\n# burst %d, heap free %d K, lowest since power-on %d K, other pool %d K, largest block %d K\n"), bl_holds, h / 1024,
+                      bl_heap_boot() / 1024, big / 1024, mx / 1024);
         }
         bl_frames += p[0] - rel;
         rel = p[0]; bl_last_frame = now;
-        bl_printf(LT("%d ms: photo %d, room for %d, heap %d K, lowest %d K, other pool %d K\n"), (int)(now - bl_t0), bl_frames, (int)p[1],
-                  h / 1024, bl_low / 1024, big / 1024);
+        bl_printf(LT("%d ms: photo %d, room %d, heap %d K low %d, pool %d K low %d, block %d K low %d\n"), (int)(now - bl_t0), bl_frames, (int)p[1],
+                  h / 1024, bl_low / 1024, big / 1024, bl_big_low / 1024, mx / 1024, bl_max_low / 1024);
     }
     if (!bl_hold) return;
     if (h < bl_low) bl_low = h;
     if (big < bl_big_low) bl_big_low = big;
+    if (mx < bl_max_low) bl_max_low = mx;
+    if (!bl_max_all || bl_max_low < bl_max_all) bl_max_all = bl_max_low;
     if (!bl_low_all || bl_low < bl_low_all) bl_low_all = bl_low;
 
     for (int k = 0; k < BL_UNITS; k++)
@@ -164,7 +208,8 @@ static void bl_step(uint32_t now, const uint32_t *p)
             bl_describe(&u, s, sizeof(s));
             bl_printf(LT("%d ms: NO PROGRESS for %d ms, heap %d K, room for %d, job %x, list %d: %d of %d done, waiting: %s\n"),
                       (int)(now - bl_t0), (int)t, h / 1024, (int)p[1], p[2], k, (int)u.fin, (int)u.n, s);
-            if (t >= BL_SHOW) show = 1;
+            bl_stuck = 1;
+            if (t >= BL_SHOW && !bl_asserted) show = 1;
         }
     }
     /* last: the message box may wait for the display, the log lines above are already in the buffer */
@@ -173,9 +218,9 @@ static void bl_step(uint32_t now, const uint32_t *p)
     if (!active && !p[2] && now - bl_last_frame > 3000)
     {
         bl_hold = 0;
-        bl_printf(LT("# end: %d photos in %d ms, heap free %d K, lowest %d K (since power-on %d K), other pool lowest %d K, longest wait %d ms: %s\n"), bl_frames,
+        bl_printf(LT("# end: %d photos in %d ms, heap free %d K, lowest %d K (since power-on %d K), other pool lowest %d K, largest block lowest %d K, longest wait %d ms: %s\n"), bl_frames,
                   (int)(bl_last_frame - bl_t0), h / 1024, bl_low / 1024, bl_heap_boot() / 1024, bl_big_low / 1024,
-                  (int)bl_worst, bl_worst_at);
+                  bl_max_low / 1024, (int)bl_worst, bl_worst_at);
     }
 }
 
@@ -185,7 +230,7 @@ static void bl_task(void *unused)
     uint32_t p[3];
     while (!ml_shutdown_requested)
     {
-        if (bl_on) { st_burst_props(p); bl_step(get_ms_clock(), p); }
+        st_burst_props(p); bl_step(get_ms_clock(), p);
         msleep(bl_hold ? 10 : 50);
     }
 }
@@ -197,17 +242,18 @@ static void bl_write_task(void *unused)
     if (!bl_buf[0] || !bl_buf[1]) return;
     for (int i = 0; i < 100 && !lt_ready(); i++) msleep(100);      /* the log text is loaded by another task */
     int big = bl_pool();
-    bl_printf(LT("\n=== power-on, %s, heap free %d K, lowest since power-on %d K, other pool %d K, lent %d K (%d)\n"), build_id, bl_heap() / 1024,
-              bl_heap_boot() / 1024, big / 1024, heapext_size / 1024, heapext_err);
+    bl_printf(LT("\n=== power-on, %s, heap free %d K, lowest since power-on %d K, other pool %d K, largest block %d K\n"), build_id, bl_heap() / 1024,
+              bl_heap_boot() / 1024, big / 1024, bl_pool_max() / 1024);
     while (1)
     {
-        msleep(1000);                   /* a card write per second at most: it must not disturb the burst */
+        msleep(1000);
+        if (bl_hold && !bl_stuck) continue;                            /* no card write during a burst */
         int b = bl_cur;
         if (!bl_len[b]) continue;
         uint32_t old = cli();
         bl_cur = !b;
         sei(old);
-        FILE *f = FIO_CreateFileOrAppend(BL_LOG);
+        FILE *f = bl_on ? FIO_CreateFileOrAppend(BL_LOG) : NULL;
         if (f) { FIO_WriteFile(f, bl_buf[b], bl_len[b]); FIO_CloseFile(f); }
         bl_len[b] = 0;
     }
@@ -215,10 +261,27 @@ static void bl_write_task(void *unused)
 
 static MENU_UPDATE_FUNC(bl_update)
 {
-    if (!bl_on) return;
-    if (!bl_low_all) MENU_SET_VALUE("ON, no burst yet");
-    else MENU_SET_VALUE("ON, lowest %dK", bl_low_all / 1024);
-    MENU_SET_HELP("Canon heap %dK free (%dK of it lent by ML), other pool %dK.", bl_heap() / 1024, heapext_size / 1024, bl_pool() / 1024);
+    if (bl_asserted) MENU_SET_WARNING(MENU_WARN_INFO, "Canon reported an error since power-on.");
+    if (bl_max_all) MENU_SET_VALUE("%s, lowest %dK", bl_on ? "ON" : "OFF", bl_max_all / 1024);
+    MENU_SET_HELP("Now: heap %dK, other pool %dK, its largest block %dK.", bl_heap() / 1024, bl_pool() / 1024, bl_pool_max() / 1024);
+}
+
+/* Canon's assert calls this first: keep r4-r11, sp, lr of the first one, then ML's normal handler */
+void __attribute__((naked, used)) bl_assert_entry(void)
+{
+    asm volatile(
+        "ldr   ip, 2f\n"
+        "ldr   ip, [ip]\n"
+        "cmp   ip, #0\n"
+        "bne   1f\n"
+        "ldr   ip, 3f\n"
+        "stmia ip, {r4-r11}\n"
+        "str   sp, [ip, #32]\n"
+        "str   lr, [ip, #36]\n"
+        "1: b.w my_assert_handler\n"
+        ".align 2\n"
+        "2: .word bl_asserted\n"
+        "3: .word bl_regs\n");
 }
 struct menu_entry bl_menu[] = {
     {
@@ -226,8 +289,8 @@ struct menu_entry bl_menu[] = {
         .priv   = &bl_on,
         .max    = 1,
         .update = bl_update,
-        .help   = "Test build: lowest free memory and any stuck step in a burst.",
-        .help2  = "Written to " BL_LOG ".",
+        .help   = "Test build: largest free memory block and any stuck step in a burst.",
+        .help2  = "ON: written to " BL_LOG " after each burst.",
     },
 };
 static void bl_init(void *unused)

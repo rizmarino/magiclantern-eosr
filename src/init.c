@@ -625,7 +625,14 @@ static char assert_msg[512] = "";
 static int (*old_assert_handler)(char*,char*,int,int) = 0;
 const char* get_assert_msg() { return assert_msg; }
 
-static int my_assert_handler(char* msg, char* file, int line, int arg4)
+#ifdef R_BURSTLOG
+#include "burstlog_r.h"
+#define ASSERT_ENTRY bl_assert_entry
+#else
+#define ASSERT_ENTRY my_assert_handler
+static
+#endif
+int my_assert_handler(char* msg, char* file, int line, int arg4)
 {
     if (msg == NULL)
         msg = "nullptr";
@@ -653,7 +660,6 @@ static int my_assert_handler(char* msg, char* file, int line, int arg4)
     backtrace_getstr(assert_msg + len, sizeof(assert_msg) - len);
 #endif
 #ifdef R_BURSTLOG
-    extern void bl_assert(void);
     bl_assert();
 #endif
     request_crash_log(1);
@@ -733,7 +739,7 @@ void boot_post_init_task(void)
 #if defined(CONFIG_CRASH_LOG)
     // decompile TH_assert to find out the location
     old_assert_handler = (void*)MEM(DRYOS_ASSERT_HANDLER);
-    *(void**)(DRYOS_ASSERT_HANDLER) = (void*)my_assert_handler;
+    *(void**)(DRYOS_ASSERT_HANDLER) = (void*)ASSERT_ENTRY;
 #endif // (CONFIG_CRASH_LOG)
 
     DebugMsg( DM_MAGIC, 3, "Magic Lantern %s (%s)",

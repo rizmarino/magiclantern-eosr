@@ -547,10 +547,16 @@ void request_core_dump(int from, int size)
 
 extern int GetFreeMemForAllocateMemory();
 
+#ifdef R_BURSTLOG
+#include "burstlog_r.h"
+#endif
 #ifdef CONFIG_CRASH_LOG
 static void save_crash_log()
 {
     static char log_filename[100];
+#ifdef R_BURSTLOG
+    if (bl_first_msg()[0]) NotifyBox(300000, "%s", bl_screen_msg());     /* before any card access: the card may be blocked */
+#endif
 
     int log_number = 0;
     for (log_number = 0; log_number < 100; log_number++)
@@ -580,12 +586,20 @@ static void save_crash_log()
             "Free Memory  : %dK + %dK\n",
             m/1024, M/1024
         );
+#ifdef R_BURSTLOG
+        my_fprintf(f, "First error: %s\n", bl_first_msg());
+        int n; const char *t = bl_text(&n);
+        if (t && n) FIO_WriteFile(f, t, n);
+#endif
 
         FIO_CloseFile(f);
     }
 
     msleep(1000);
 
+#ifdef R_BURSTLOG
+    if (bl_first_msg()[0]) return;      /* keep the first error on the screen */
+#endif
     if (crash_log_requested == 1)
     {
         NotifyBox(5000, "Crash detected - log file saved.\n"
