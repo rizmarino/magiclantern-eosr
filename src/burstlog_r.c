@@ -66,11 +66,17 @@ static int bl_pool(void)
     uint32_t m = RD(0x50BC);
     return m >= 0x1000 && !(m & 3) && m < 0x40000000 ? (int)RD(m + 0x28) : 0;
 }
+/* Off since test9 (make a build with -DBL_POOLSCAN to have it back): the ROM walks the whole free list (~1000 pieces in a full
+ * hold) with interrupts off, and the log did that every 10 ms. test6 and test8 locked up without an error in such holds. */
+#ifndef BL_POOLSCAN
+#define bl_pool_max() 0
+#else
 static int bl_pool_max(void)        /* its largest free block (Canon's own function, takes the pool's lock for a moment) */
 {
     int n = 0;
     return bl_pool() && !GetSizeOfMaxRegion(&n) ? n : 0;
 }
+#endif
 static int bl_heap_boot(void) { return (int)(RD(BL_HEAP + 8) - RD(BL_HEAP + 0x18)); }
 
 /* copy one step list; 0 = not in use (or it changed during the copy) */
@@ -141,6 +147,9 @@ static int bl_map_walk(uint32_t m)
 }
 static int bl_map_take(int kind, uint32_t ms)
 {
+#ifndef BL_POOLSCAN
+    return 0;
+#endif
     uint32_t m = RD(0x50BC), t0 = (uint32_t)get_us_clock();
     if (!bl_map || (bl_map_ready && bl_map_ready >= kind) || !bl_pool()) return 0;
     bl_map_ready = 0;
@@ -335,6 +344,9 @@ static void bl_write_task(void *unused)
     int big = bl_pool();
     bl_printf(LT("\n=== power-on, %s, heap free %d K, lowest since power-on %d K, other pool %d K, largest block %d K\n"), build_id, bl_heap() / 1024,
               bl_heap_boot() / 1024, big / 1024, bl_pool_max() / 1024);
+#ifndef BL_POOLSCAN
+    bl_printf(LT("largest block and pool map: not measured in this build (0 K)\n"));
+#endif
     bl_printf(LT("screen buffers outside the pool: %d (%x), lent to the heap: %d K (%d)\n"), r_screen_mem_ok, (uint32_t)mm, heapext_size / 1024, heapext_err);
     while (1)
     {
@@ -366,7 +378,7 @@ static MENU_UPDATE_FUNC(bl_update)
 {
     if (bl_asserted) MENU_SET_WARNING(MENU_WARN_INFO, "Canon reported an error since power-on.");
     if (bl_low_all) MENU_SET_VALUE("%s, heap low %dK", bl_on ? "ON" : "OFF", bl_low_all / 1024);
-    MENU_SET_HELP("Now: heap %dK, other pool %dK, its largest block %dK.", bl_heap() / 1024, bl_pool() / 1024, bl_pool_max() / 1024);
+    MENU_SET_HELP("Now: heap %dK, other pool %dK.", bl_heap() / 1024, bl_pool() / 1024);
 }
 
 /* Canon's assert calls this first: keep r4-r11, sp, lr of the first one, then ML's normal handler */
