@@ -89,6 +89,11 @@ static volatile uint32_t st_job_edges;  /* job state 0 -> non-zero transitions s
 static volatile uint32_t st_last_frame_ms;  /* v2.1: time of the last release-counter change */
 static uint32_t st_bc_start;            /* v2.1: buffer count (free shots) at run start */
 
+#ifdef R_BURSTLOG
+#include "burstlog_r.h"
+void st_burst_props(uint32_t *p) { p[0] = st_cur[P_RELCNT]; p[1] = st_cur[P_BURST]; p[2] = ST_JOB(); }
+#endif
+
 static struct st_ev *st_ev;
 static volatile int st_n, st_over, st_armed;
 static uint32_t st_t0;

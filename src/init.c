@@ -652,6 +652,10 @@ static int my_assert_handler(char* msg, char* file, int line, int arg4)
 #else
     backtrace_getstr(assert_msg + len, sizeof(assert_msg) - len);
 #endif
+#ifdef R_BURSTLOG
+    extern void bl_assert(void);
+    bl_assert();
+#endif
     request_crash_log(1);
     return old_assert_handler(msg, file, line, arg4);
 }

@@ -41,6 +41,10 @@ ML_BOOT_OBJ = boot-d678.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/function_overrides.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/rectest_r.o $(BUILD_DIR)/silenttest_r.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/silentlv_r.o   # v5.151 Shoot > Silent burst > No live view
+ifdef R_BURSTLOG
+CFLAGS_PLATFORM += -DR_BURSTLOG
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/burstlog_r.o   # v5.151 test: freeze log for full-buffer bursts (lowest heap, stuck step)
+endif
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/logtext.o     # v5.151 text of the log messages on the card, not in ML's memory (logtext.h)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrtall_r.o   # v5.43 taller HFR readout (Movie > RAW video (R) > HFR rows 3-5; dormant unless chosen)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrsolo_r.o   # v5.103 HFR raw (R) > Canon recording: Raw only (ML does Canon's HFR mode change)
