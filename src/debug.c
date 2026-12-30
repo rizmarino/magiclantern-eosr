@@ -593,6 +593,9 @@ static void save_crash_log()
 #endif
 
         FIO_CloseFile(f);
+#ifdef R_BURSTLOG
+        bl_map_save();
+#endif
     }
 
     msleep(1000);

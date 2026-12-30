@@ -564,6 +564,17 @@ static unsigned int memcheck_check(unsigned int ptr, unsigned int entry)
     return failed;
 }
 
+#ifdef R_BURSTLOG
+/* burstlog_r.c: ML's own blocks, i = 0 .. n-1; returns n. *ptr = 0 for an unused entry */
+int mem_ml_block(int i, uint32_t *ptr, int *len, const char **file, int *line)
+{
+    struct memcheck_entry e = memcheck_entries[i];
+    *ptr = e.ptr == (uint32_t) PTR_INVALID ? 0 : e.ptr;
+    if (*ptr) { *len = ((struct memcheck_hdr *)*ptr)->length + 2 * MEM_SEC_ZONE; *file = e.file; *line = e.line; }
+    return MEMCHECK_ENTRIES;
+}
+#endif
+
 static unsigned int memcheck_get_failed()
 {
     unsigned int buf_pos = 0;

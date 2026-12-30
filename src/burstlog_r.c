@@ -19,7 +19,7 @@ extern int GetSizeOfMaxRegion(int *max_region);
 #endif
 
 #define BL_LOG    "ML/LOGS/BURST.TXT"
-#define BL_BUF    8192
+#define BL_BUF    12288             /* 256 ML blocks x ~36 */
 #define BL_HEAP   0x2885C           /* Canon's malloc status: +8 total, +0x18 peak used, +0x1C used */
 #define BL_UNITS  4
 #define BL_STUCK  1500              /* ms without a step finishing before it is logged */
@@ -103,6 +103,46 @@ static void bl_describe(const struct bl_unit *u, char *s, int size)
         }
 }
 
+/* Map of the AllocateMemory pool: every block's size and the first word of its contents, for ML/LOGS/POOL.BIN (read on the PC,
+ * tools/pool_map.py). Blocks lie back to back from +0x60 to the end mark (+0x4C). Taken WITHOUT the pool's lock, so Canon is
+ * never kept waiting; a walk that meets a bad size is thrown away and done again. */
+#define BL_MAPN   3000
+#define BL_POOLF  "ML/LOGS/POOL.BIN"
+struct bl_map { uint32_t magic, kind, burst, photo, ms, first, n, pool_free, pool_max, end, tries, us; uint32_t e[BL_MAPN][2]; };
+enum { BL_REST = 1, BL_TIGHT = 2, BL_FAILED = 3 };
+static struct bl_map *bl_map;
+static volatile int bl_map_ready;           /* holds a map that is not on the card yet */
+static int bl_map_low;                      /* largest block when the last map of this burst was taken */
+
+static int bl_map_walk(uint32_t m)
+{
+    uint32_t a = m + 0x60, end = RD(m + 0x4C);
+    int n = 0;
+    bl_map->first = a; bl_map->end = end;
+    if (end <= a || end - a > 0x4000000) return 0;
+    while (a < end)
+    {
+        uint32_t s = RD(a + 8), len = s & ~1u;
+        if (len < 0x10 || (len & 3) || len > end - a || n >= BL_MAPN) return 0;
+        bl_map->e[n][0] = s; bl_map->e[n][1] = len > 0x10 ? RD(a + 0x10) : 0;
+        n++; a += len;
+    }
+    return n;
+}
+static int bl_map_take(int kind, uint32_t ms)
+{
+    uint32_t m = RD(0x50BC);
+    if (!bl_map || (bl_map_ready && bl_map_ready >= kind) || !bl_pool()) return 0;
+    bl_map_ready = 0;
+    bl_map->magic = 0x50414D50; bl_map->kind = kind; bl_map->burst = bl_holds; bl_map->photo = bl_frames; bl_map->ms = ms;
+    bl_map->pool_free = bl_pool(); bl_map->pool_max = bl_pool_max();
+    int n = 0, t = 0;
+    while (!n && t < 5) { n = bl_map_walk(m); t++; }
+    bl_map->n = n; bl_map->tries = t; bl_map->us = 0;
+    bl_map_ready = kind;
+    return n;
+}
+
 /* called from ML's assert handler (interrupt or any task): copy only */
 void bl_assert(void)
 {
@@ -118,9 +158,13 @@ void bl_assert(void)
     int n = 0;
     if (sp < 0x1000 || sp >= 0x40000000 || (sp & 3)) return;
     if (bl_regs.lr == BL_NOMEM)     /* its locals: +8 largest, +0xC free, +0x10 total, +0x14 blocks used, +0x18 free; +0x24 caller */
+    {
+        bl_map_ready = 0;
+        bl_map_take(BL_FAILED, bl_t0);
         n = snprintf(bl_first, sizeof(bl_first), "NO MEMORY: asked %d, largest %d,\nfree %d of %d, blocks %d + %d free,\nfrom %x\n",
                      (int)bl_regs.r[1], (int)RD(sp + 8), (int)RD(sp + 0xC), (int)RD(sp + 0x10),
                      (int)RD(sp + 0x14), (int)RD(sp + 0x18), RD(sp + 0x24));
+    }
     n += snprintf(bl_first + n, sizeof(bl_first) - n, "stack:");
     for (int i = 0, k = 0; i < 128 && k < 12; i++)                    /* return addresses into Canon's code */
     {
@@ -169,7 +213,7 @@ static void bl_step(uint32_t now, const uint32_t *p)
     {
         if (!bl_hold)
         {
-            bl_hold = 1; bl_holds++; bl_frames = 0; bl_t0 = now; bl_low = h; bl_big_low = big; bl_max_low = mx; bl_stuck = 0; bl_worst = 0; bl_worst_at[0] = 0;
+            bl_hold = 1; bl_holds++; bl_frames = 0; bl_t0 = now; bl_low = h; bl_big_low = big; bl_max_low = mx; bl_stuck = 0; bl_map_low = 160 * 1024; bl_worst = 0; bl_worst_at[0] = 0;
             memset(bl_seen, 0, sizeof(bl_seen));
             bl_printf(LT("\n# burst %d, heap free %d K, lowest since power-on %d K, other pool %d K, largest block %d K\n"), bl_holds, h / 1024,
                       bl_heap_boot() / 1024, big / 1024, mx / 1024);
@@ -184,6 +228,12 @@ static void bl_step(uint32_t now, const uint32_t *p)
     if (big < bl_big_low) bl_big_low = big;
     if (mx < bl_max_low) bl_max_low = mx;
     if (!bl_max_all || bl_max_low < bl_max_all) bl_max_all = bl_max_low;
+    if (mx + 4096 <= bl_map_low && !bl_asserted)        /* tighter than the last map of this burst: take a new one */
+    {
+        bl_map_low = mx;
+        if (bl_map_ready == BL_TIGHT) bl_map_ready = 0;
+        bl_map_take(BL_TIGHT, now - bl_t0);
+    }
     if (!bl_low_all || bl_low < bl_low_all) bl_low_all = bl_low;
 
     for (int k = 0; k < BL_UNITS; k++)
@@ -235,8 +285,32 @@ static void bl_task(void *unused)
     }
 }
 
+/* also called for the crash log (debug.c) */
+void bl_map_save(void)
+{
+    if (!bl_map_ready) return;
+    FILE *f = FIO_CreateFileOrAppend(BL_POOLF);
+    if (f) { FIO_WriteFile(f, bl_map, sizeof(*bl_map) - sizeof(bl_map->e) + bl_map->n * 8); FIO_CloseFile(f); }
+    bl_map_ready = 0;
+}
+
+/* where ML's own blocks are, for the map */
+extern int mem_ml_block(int i, uint32_t *ptr, int *len, const char **file, int *line);
+static void bl_list_ml(void)
+{
+    uint32_t p; int len, line; const char *file;
+    bl_printf("ML blocks:\n");
+    for (int i = 0, n = 1; i < n; i++)
+    {
+        n = mem_ml_block(i, &p, &len, &file, &line);
+        if (p) bl_printf("  %x %d %s:%d\n", p, len, file, line);
+    }
+}
+
 static void bl_write_task(void *unused)
 {
+    int said = -1;
+    bl_map = fio_malloc(sizeof(*bl_map));
     bl_buf[1] = fio_malloc(BL_BUF);
     bl_buf[0] = fio_malloc(BL_BUF);
     if (!bl_buf[0] || !bl_buf[1]) return;
@@ -248,6 +322,17 @@ static void bl_write_task(void *unused)
     {
         msleep(1000);
         if (bl_hold && !bl_stuck) continue;                            /* no card write during a burst */
+        if (bl_on && !bl_hold && !bl_asserted)
+        {
+            bl_map_save();                                             /* the tightest moment of the last burst */
+            if (said != bl_holds && !bl_len[bl_cur])                   /* the text is on the card: now the pool at rest */
+            {
+                said = bl_holds;
+                bl_list_ml();
+                bl_map_take(BL_REST, 0);
+                bl_map_save();
+            }
+        }
         int b = bl_cur;
         if (!bl_len[b]) continue;
         uint32_t old = cli();
