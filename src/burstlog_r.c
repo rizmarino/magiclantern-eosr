@@ -7,6 +7,7 @@
  * failed AllocateMemory they hold the size asked for. debug.c puts that and the log so far into the crash log. */
 #include "burstlog_r.h"
 #ifndef BL_HOST
+#include "bmp.h"
 #include "dryos.h"
 #include "menu.h"
 #include "fio-ml.h"
@@ -103,14 +104,21 @@ static void bl_describe(const struct bl_unit *u, char *s, int size)
         }
 }
 
-/* Map of the AllocateMemory pool: every block's size and the first word of its contents, for ML/LOGS/POOL.BIN (read on the PC,
- * tools/pool_map.py). Blocks lie back to back from +0x60 to the end mark (+0x4C). Taken WITHOUT the pool's lock, so Canon is
- * never kept waiting; a walk that meets a bad size is thrown away and done again. */
-#define BL_MAPN   3000
+/* Map of the AllocateMemory pool for ML/LOGS/POOL.BIN (read on the PC, tools/pool_map.py): every block's size and the first word
+ * of its contents (they lie back to back from +0x60 to the end mark, +0x4C), then Canon's own list of the free blocks. Taken
+ * WITHOUT the pool's lock, so Canon is never kept waiting. A walk that meets a bad size is tried again; the longest one is
+ * kept, with the place where it stopped. test6 allowed 3000 blocks and threw such a walk away: all its maps were empty. */
+#define BL_MAPN   12000
+#define BL_MAPF   800
 #define BL_POOLF  "ML/LOGS/POOL.BIN"
-struct bl_map { uint32_t magic, kind, burst, photo, ms, first, n, pool_free, pool_max, end, tries, us; uint32_t e[BL_MAPN][2]; };
+struct bl_map
+{
+    uint32_t magic, kind, burst, photo, ms, first, n, pool_free, pool_max, end, tries, us, stop, stop_w[2], nfree;
+    uint32_t e[BL_MAPN + BL_MAPF][2];
+};
 enum { BL_REST = 1, BL_TIGHT = 2, BL_FAILED = 3 };
-static struct bl_map *bl_map;
+static struct bl_map *bl_map;               /* outside the pool it describes (bmp.c, r_screen_mem) */
+typedef char bl_map_fits[sizeof(struct bl_map) <= R_SCREEN_DIAG ? 1 : -1];
 static volatile int bl_map_ready;           /* holds a map that is not on the card yet */
 static int bl_map_low;                      /* largest block when the last map of this burst was taken */
 
@@ -118,12 +126,13 @@ static int bl_map_walk(uint32_t m)
 {
     uint32_t a = m + 0x60, end = RD(m + 0x4C);
     int n = 0;
-    bl_map->first = a; bl_map->end = end;
-    if (end <= a || end - a > 0x4000000) return 0;
+    bl_map->first = a; bl_map->end = end; bl_map->stop = 0;
+    if (end <= a || end - a > 0x4000000) { bl_map->stop = a; return 0; }
     while (a < end)
     {
         uint32_t s = RD(a + 8), len = s & ~1u;
-        if (len < 0x10 || (len & 3) || len > end - a || n >= BL_MAPN) return 0;
+        if (len < 0x10 || (len & 3) || len > end - a || n >= BL_MAPN)
+        { bl_map->stop = a; bl_map->stop_w[0] = s; bl_map->stop_w[1] = RD(a + 4); break; }
         bl_map->e[n][0] = s; bl_map->e[n][1] = len > 0x10 ? RD(a + 0x10) : 0;
         n++; a += len;
     }
@@ -131,14 +140,20 @@ static int bl_map_walk(uint32_t m)
 }
 static int bl_map_take(int kind, uint32_t ms)
 {
-    uint32_t m = RD(0x50BC);
+    uint32_t m = RD(0x50BC), t0 = (uint32_t)get_us_clock();
     if (!bl_map || (bl_map_ready && bl_map_ready >= kind) || !bl_pool()) return 0;
     bl_map_ready = 0;
-    bl_map->magic = 0x50414D50; bl_map->kind = kind; bl_map->burst = bl_holds; bl_map->photo = bl_frames; bl_map->ms = ms;
+    bl_map->magic = 0x324D5050; bl_map->kind = kind; bl_map->burst = bl_holds; bl_map->photo = bl_frames; bl_map->ms = ms;
     bl_map->pool_free = bl_pool(); bl_map->pool_max = bl_pool_max();
-    int n = 0, t = 0;
-    while (!n && t < 5) { n = bl_map_walk(m); t++; }
-    bl_map->n = n; bl_map->tries = t; bl_map->us = 0;
+    int n = 0, t = 0, best = 0, f = 0;
+    do { n = bl_map_walk(m); t++; if (n > best) best = n; } while (bl_map->stop && t < 3);
+    if (n < best && t < 6) { n = bl_map_walk(m); t++; }
+    bl_map->n = n; bl_map->tries = t;
+    /* free blocks: a ring through +4, its head is inside the pool's own struct (m + 0x10) */
+    uint32_t end = bl_map->end;
+    for (uint32_t a = RD(m + 0x14); f < BL_MAPF && a >= m + 0x60 && a < end && !(a & 3); a = RD(a + 4), f++)
+    { bl_map->e[n + f][0] = a; bl_map->e[n + f][1] = RD(a + 8); }
+    bl_map->nfree = f; bl_map->us = (uint32_t)get_us_clock() - t0;
     bl_map_ready = kind;
     return n;
 }
@@ -290,7 +305,7 @@ void bl_map_save(void)
 {
     if (!bl_map_ready) return;
     FILE *f = FIO_CreateFileOrAppend(BL_POOLF);
-    if (f) { FIO_WriteFile(f, bl_map, sizeof(*bl_map) - sizeof(bl_map->e) + bl_map->n * 8); FIO_CloseFile(f); }
+    if (f) { FIO_WriteFile(f, bl_map, sizeof(*bl_map) - sizeof(bl_map->e) + (bl_map->n + bl_map->nfree) * 8); FIO_CloseFile(f); }
     bl_map_ready = 0;
 }
 
@@ -310,7 +325,8 @@ static void bl_list_ml(void)
 static void bl_write_task(void *unused)
 {
     int said = -1;
-    bl_map = fio_malloc(sizeof(*bl_map));
+    uint8_t *mm = r_screen_mem(R_SCREEN_DIAGMEM);
+    if (mm) bl_map = UNCACHEABLE(mm);                                /* written to the card by DMA */
     bl_buf[1] = fio_malloc(BL_BUF);
     bl_buf[0] = fio_malloc(BL_BUF);
     if (!bl_buf[0] || !bl_buf[1]) return;
@@ -318,6 +334,7 @@ static void bl_write_task(void *unused)
     int big = bl_pool();
     bl_printf(LT("\n=== power-on, %s, heap free %d K, lowest since power-on %d K, other pool %d K, largest block %d K\n"), build_id, bl_heap() / 1024,
               bl_heap_boot() / 1024, big / 1024, bl_pool_max() / 1024);
+    bl_printf(LT("screen buffers outside the pool: %d (%x)\n"), r_screen_mem_ok, (uint32_t)mm);
     while (1)
     {
         msleep(1000);

@@ -66,7 +66,13 @@ struct MARV *_compositor_create_layer(uint32_t bmp_w, uint32_t bmp_h)
     if(pNewLayer == NULL) return NULL;
     
     // buffer for layer data, +0x100 for alignment
+#if defined(CONFIG_R) && !defined(CONFIG_INSTALLER)
+    uint8_t* pBitmapData = r_screen_mem(R_SCREEN_RGBA);     /* aligned to 0x100 */
+    if (pBitmapData) pBitmapData -= 0x100;                  /* the rounding below adds it again */
+    else pBitmapData = malloc((BMP_VRAM_SIZE * 4) + 0x100);
+#else
     uint8_t* pBitmapData = malloc((BMP_VRAM_SIZE * 4) + 0x100);
+#endif
     if(pBitmapData == NULL) {
         free(pNewLayer); // cleanup
         return NULL;

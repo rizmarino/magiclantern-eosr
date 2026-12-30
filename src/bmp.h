@@ -657,4 +657,16 @@ uint8_t* get_bvram_mirror();
 /* todo: remove it and refactor display filters so zebra overlays read directly from filtered buffer */
 extern int anamorphic_squeeze_bmp_y(int y);
 
+#if defined(CONFIG_R) && !defined(CONFIG_INSTALLER)
+/* bmp.c: ML's screen buffers, one block (0 = no room, use malloc) */
+enum { R_SCREEN_RGBA, R_SCREEN_INDEXED, R_SCREEN_MIRROR, R_SCREEN_SHADOW, R_SCREEN_DIAGMEM };
+#ifdef R_BURSTLOG
+#define R_SCREEN_DIAG 0x1A000           /* burstlog_r.c: the pool map */
+#else
+#define R_SCREEN_DIAG 0
+#endif
+uint8_t *r_screen_mem(int part);
+extern int r_screen_mem_ok;
+#endif
+
 #endif //#ifndef _bmp_h_

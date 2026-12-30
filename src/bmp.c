@@ -109,6 +109,27 @@ void bmp_draw_to_idle(int value) { bmp_idle_flag = value; }
 #ifdef FEATURE_VRAM_RGBA
 struct MARV *rgb_vram_info = NULL;
 static uint8_t *bmp_vram_indexed = NULL;
+#if defined(CONFIG_R) && !defined(CONFIG_INSTALLER)
+/* All of ML's screen buffers in ONE block. The RGBA layer (2 MB) always came from shoot memory; the three indexed buffers (506 KB
+ * each) took 1.5 MB of Canon's AllocateMemory pool, whose largest free block falls to ~30 KB in a full-buffer burst (test5,
+ * camera; a failed request there = Err 70, test4). Still a single block in shoot memory, just larger.
+ * First call from bmp_init (exmem is initialised just before it). Returns 0 if there is no room: callers then use malloc. */
+int r_screen_mem_ok;
+uint8_t *r_screen_mem(int part)
+{
+    static uint8_t *base;
+    static int tried;
+    if (!tried)
+    {
+        tried = 1;
+        uint8_t *p = malloc(BMP_VRAM_SIZE * 7 + R_SCREEN_DIAG + 0x200);      /* a multiple of 0x100 each: no shared cache lines */
+        if (p) base = (uint8_t *)(((uintptr_t)p + 0xFF) & ~0xFF);
+        r_screen_mem_ok = base != 0;
+    }
+    if (!base) return 0;
+    return base + (part == R_SCREEN_RGBA ? 0 : BMP_VRAM_SIZE * (3 + part));
+}
+#endif
 // SJE what is an appropriate priority for this task?
 /* riz/eosr: v19.4 tried 0x17 (above the overlay loop): refreshes got faster (14/s, 9-14 ms) but overlay passes slowed
  * to match (no visible gain) and refreshes interrupting the menu's drawing made the ML menu flicker. Kept at 0x1e. */
@@ -249,7 +270,8 @@ static int r_refresh_diff(const uint8_t *b, uint32_t *rgb, int opaque)
 {
     if (!r_shadow)
     {
-        r_shadow = malloc(BMP_VRAM_SIZE);
+        r_shadow = (uint32_t *)r_screen_mem(R_SCREEN_SHADOW);
+        if (!r_shadow) r_shadow = malloc(BMP_VRAM_SIZE);
         if (!r_shadow) return 0; /* fall back to full conversion */
         r_force_full = 1;
     }
@@ -1765,6 +1787,10 @@ static void bmp_init(void* unused)
     ASSERT(bmp_lock)
     bvram_mirror_init();
 #ifdef FEATURE_VRAM_RGBA
+#if defined(CONFIG_R) && !defined(CONFIG_INSTALLER)
+    bmp_vram_indexed = r_screen_mem(R_SCREEN_INDEXED);
+    if (!bmp_vram_indexed)
+#endif
     bmp_vram_indexed = malloc(BMP_VRAM_SIZE);
     // initialise to transparent, this allows us to draw over
     // existing screen, rather than replace it, due to checks

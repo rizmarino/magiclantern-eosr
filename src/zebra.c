@@ -1097,6 +1097,10 @@ void bvram_mirror_init()
         extern unsigned int ml_reserved_mem;
         bvram_mirror_start = (uint8_t*) (RESTARTSTART + ml_reserved_mem);
         #else
+        #ifdef CONFIG_R
+        bvram_mirror_start = r_screen_mem(R_SCREEN_MIRROR);
+        if (!bvram_mirror_start)
+        #endif
         bvram_mirror_start = (void*)malloc(BMP_VRAM_SIZE);
         #endif
         if (!bvram_mirror_start) 
