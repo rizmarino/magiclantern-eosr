@@ -11,7 +11,7 @@
 #include "logtext.h"
 #include "arm-mcr.h"
 #include "version.h"
-extern int GetFreeMemForAllocateMemory(void);
+#include "heapext_r.h"
 #define RD(a) (*(volatile uint32_t *)(a))
 #define BL_STR(a) ((const char *)(a))
 #endif
@@ -30,7 +30,7 @@ static struct bl_unit bl_snap[BL_UNITS];                              /* taken i
 static volatile int bl_asserted;
 static int bl_snap_heap;
 
-static int bl_on = 1, bl_hold, bl_holds, bl_low, bl_low_all, bl_frames, bl_big;
+static int bl_on = 1, bl_hold, bl_holds, bl_low, bl_low_all, bl_frames, bl_big_low;
 static uint32_t bl_t0, bl_last_frame, bl_worst;
 static char bl_worst_at[80];
 static char *bl_buf[2];
@@ -52,6 +52,12 @@ static void bl_printf(const char *fmt, ...)
 }
 
 static int bl_heap(void)      { return (int)(RD(BL_HEAP + 8) - RD(BL_HEAP + 0x1C)); }
+/* free bytes of the AllocateMemory pool, read straight from its header (GetMemoryInformation takes a lock) */
+static int bl_pool(void)
+{
+    uint32_t m = RD(0x50BC);
+    return m >= 0x1000 && !(m & 3) && m < 0x40000000 ? (int)RD(m + 0x28) : 0;
+}
 static int bl_heap_boot(void) { return (int)(RD(BL_HEAP + 8) - RD(BL_HEAP + 0x18)); }
 
 /* copy one step list; 0 = not in use (or it changed during the copy) */
@@ -102,7 +108,7 @@ static void bl_step(uint32_t now, const uint32_t *p)
     static uint32_t rel;
     static int have, assert_said;
     char s[200];
-    int h = bl_heap(), active = 0, show = 0;
+    int h = bl_heap(), big = bl_pool(), active = 0, show = 0;
 
     if (bl_asserted && !assert_said)
     {
@@ -121,18 +127,19 @@ static void bl_step(uint32_t now, const uint32_t *p)
     {
         if (!bl_hold)
         {
-            bl_hold = 1; bl_holds++; bl_frames = 0; bl_t0 = now; bl_low = h; bl_worst = 0; bl_worst_at[0] = 0;
+            bl_hold = 1; bl_holds++; bl_frames = 0; bl_t0 = now; bl_low = h; bl_big_low = big; bl_worst = 0; bl_worst_at[0] = 0;
             memset(bl_seen, 0, sizeof(bl_seen));
             bl_printf(LT("\n# burst %d, heap free %d K, lowest since power-on %d K, other pool %d K\n"), bl_holds, h / 1024,
-                      bl_heap_boot() / 1024, bl_big / 1024);
+                      bl_heap_boot() / 1024, big / 1024);
         }
         bl_frames += p[0] - rel;
         rel = p[0]; bl_last_frame = now;
-        bl_printf(LT("%d ms: photo %d, room for %d, heap %d K, lowest %d K\n"), (int)(now - bl_t0), bl_frames, (int)p[1],
-                  h / 1024, bl_low / 1024);
+        bl_printf(LT("%d ms: photo %d, room for %d, heap %d K, lowest %d K, other pool %d K\n"), (int)(now - bl_t0), bl_frames, (int)p[1],
+                  h / 1024, bl_low / 1024, big / 1024);
     }
     if (!bl_hold) return;
     if (h < bl_low) bl_low = h;
+    if (big < bl_big_low) bl_big_low = big;
     if (!bl_low_all || bl_low < bl_low_all) bl_low_all = bl_low;
 
     for (int k = 0; k < BL_UNITS; k++)
@@ -166,8 +173,9 @@ static void bl_step(uint32_t now, const uint32_t *p)
     if (!active && !p[2] && now - bl_last_frame > 3000)
     {
         bl_hold = 0;
-        bl_printf(LT("# end: %d photos in %d ms, heap free %d K, lowest %d K (since power-on %d K), longest wait %d ms: %s\n"), bl_frames,
-                  (int)(bl_last_frame - bl_t0), h / 1024, bl_low / 1024, bl_heap_boot() / 1024, (int)bl_worst, bl_worst_at);
+        bl_printf(LT("# end: %d photos in %d ms, heap free %d K, lowest %d K (since power-on %d K), other pool lowest %d K, longest wait %d ms: %s\n"), bl_frames,
+                  (int)(bl_last_frame - bl_t0), h / 1024, bl_low / 1024, bl_heap_boot() / 1024, bl_big_low / 1024,
+                  (int)bl_worst, bl_worst_at);
     }
 }
 
@@ -187,14 +195,15 @@ static void bl_write_task(void *unused)
     bl_buf[1] = fio_malloc(BL_BUF);
     bl_buf[0] = fio_malloc(BL_BUF);
     if (!bl_buf[0] || !bl_buf[1]) return;
-    bl_big = GetFreeMemForAllocateMemory();
-    bl_printf(LT("\n=== power-on, %s, heap free %d K, lowest since power-on %d K, other pool %d K\n"), build_id, bl_heap() / 1024,
-              bl_heap_boot() / 1024, bl_big / 1024);
+    for (int i = 0; i < 100 && !lt_ready(); i++) msleep(100);      /* the log text is loaded by another task */
+    int big = bl_pool();
+    bl_printf(LT("\n=== power-on, %s, heap free %d K, lowest since power-on %d K, other pool %d K, lent %d K (%d)\n"), build_id, bl_heap() / 1024,
+              bl_heap_boot() / 1024, big / 1024, heapext_size / 1024, heapext_err);
     while (1)
     {
         msleep(1000);                   /* a card write per second at most: it must not disturb the burst */
         int b = bl_cur;
-        if (!bl_len[b]) { if (!bl_hold) bl_big = GetFreeMemForAllocateMemory(); continue; }
+        if (!bl_len[b]) continue;
         uint32_t old = cli();
         bl_cur = !b;
         sei(old);
@@ -209,6 +218,7 @@ static MENU_UPDATE_FUNC(bl_update)
     if (!bl_on) return;
     if (!bl_low_all) MENU_SET_VALUE("ON, no burst yet");
     else MENU_SET_VALUE("ON, lowest %dK", bl_low_all / 1024);
+    MENU_SET_HELP("Canon heap %dK free (%dK of it lent by ML), other pool %dK.", bl_heap() / 1024, heapext_size / 1024, bl_pool() / 1024);
 }
 struct menu_entry bl_menu[] = {
     {

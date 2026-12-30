@@ -6,4 +6,5 @@
 #define _logtext_h_
 #define LT(s) ({ static const char lt_s[] __attribute__((section(".logtext"))) = s; (const char *)lt_s; })
 const char *lt_get(const char *fmt);
+int lt_ready(void);                 /* 1 = loading is over (a log line sent earlier from another task has no text) */
 #endif

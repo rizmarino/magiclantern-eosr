@@ -126,6 +126,17 @@ int GetFreeMemForMalloc()
     return m_status->total_size_external - m_status->used_size;
 }
 
+#ifdef CONFIG_R
+/* what the malloc heap has for ML: not the block lent to Canon (heapext_r.c), or ML would move back in and cancel the gain */
+int heapext_size;
+static int GetFreeMemForMalloc_ml()
+{
+    return GetFreeMemForMalloc() - heapext_size;
+}
+#else
+#define GetFreeMemForMalloc_ml GetFreeMemForMalloc
+#endif
+
 // This is for tracking allocs from malloc_aligned(),
 // where we don't return the real start of the block,
 // but later need to know it to use free_aligned()
@@ -224,7 +235,7 @@ static struct mem_allocator allocators[] = {
         .name = "malloc",
         .malloc = _malloc,
         .free = _free,
-        .get_free_space = GetFreeMemForMalloc,
+        .get_free_space = GetFreeMemForMalloc_ml,
         .preferred_min_alloc_size = 0,
         .preferred_max_alloc_size = 512 * 1024,
 #ifdef CONFIG_R

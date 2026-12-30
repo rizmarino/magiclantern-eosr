@@ -16,10 +16,8 @@ extern void _FreeMemory(void *ptr);
 static char *lt_buf;
 static volatile int lt_tried;
 
-static void lt_load(void)
+static void lt_load_file(void)
 {
-    if (lt_tried) return;
-    lt_tried = 1;
     uint32_t n = _logtext_end - _logtext_start, size = 0;
     if (FIO_GetFileSize(LT_FILE, &size) || size != n) return;
     char *d = fio_malloc(n), *m = _AllocateMemory(n);        /* read through a DMA buffer, keep a plain cached copy */
@@ -35,6 +33,15 @@ static void lt_load(void)
     if (ok) lt_buf = m;
     else if (m) _FreeMemory(m);
 }
+
+static void lt_load(void)
+{
+    if (lt_tried) return;
+    lt_tried = 1;
+    lt_load_file();
+    lt_tried = 2;
+}
+int lt_ready(void) { return lt_tried == 2; }
 
 const char *lt_get(const char *fmt)
 {
