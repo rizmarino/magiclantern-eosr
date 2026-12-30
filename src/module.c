@@ -725,7 +725,13 @@ static void _module_load_all(uint32_t list_only)
     
     if (size > 0)
     {
+#ifdef CONFIG_R
+        /* shoot memory whatever the size: under ~700 KB (Lua off) this block went into Canon's AllocateMemory pool (camera,
+         * v5.151-test7), which a full-buffer RAW burst needs. With Lua on it was in shoot memory all along. */
+        void* buf = (void*) tmp_malloc(size);
+#else
         void* buf = (void*) malloc(size);
+#endif
         
         reloc_status = tcc_relocate(state, buf);
         module_code = buf;

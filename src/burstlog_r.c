@@ -8,6 +8,7 @@
 #include "burstlog_r.h"
 #ifndef BL_HOST
 #include "bmp.h"
+#include "heapext_r.h"
 #include "dryos.h"
 #include "menu.h"
 #include "fio-ml.h"
@@ -334,7 +335,7 @@ static void bl_write_task(void *unused)
     int big = bl_pool();
     bl_printf(LT("\n=== power-on, %s, heap free %d K, lowest since power-on %d K, other pool %d K, largest block %d K\n"), build_id, bl_heap() / 1024,
               bl_heap_boot() / 1024, big / 1024, bl_pool_max() / 1024);
-    bl_printf(LT("screen buffers outside the pool: %d (%x)\n"), r_screen_mem_ok, (uint32_t)mm);
+    bl_printf(LT("screen buffers outside the pool: %d (%x), lent to the heap: %d K (%d)\n"), r_screen_mem_ok, (uint32_t)mm, heapext_size / 1024, heapext_err);
     while (1)
     {
         msleep(1000);
@@ -364,7 +365,7 @@ static void bl_write_task(void *unused)
 static MENU_UPDATE_FUNC(bl_update)
 {
     if (bl_asserted) MENU_SET_WARNING(MENU_WARN_INFO, "Canon reported an error since power-on.");
-    if (bl_max_all) MENU_SET_VALUE("%s, lowest %dK", bl_on ? "ON" : "OFF", bl_max_all / 1024);
+    if (bl_low_all) MENU_SET_VALUE("%s, heap low %dK", bl_on ? "ON" : "OFF", bl_low_all / 1024);
     MENU_SET_HELP("Now: heap %dK, other pool %dK, its largest block %dK.", bl_heap() / 1024, bl_pool() / 1024, bl_pool_max() / 1024);
 }
 

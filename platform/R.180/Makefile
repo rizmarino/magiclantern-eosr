@@ -45,6 +45,7 @@ ifdef R_BURSTLOG
 CFLAGS_PLATFORM += -DR_BURSTLOG
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/burstlog_r.o   # v5.151 test: freeze log for full-buffer bursts (lowest heap, stuck step)
 endif
+ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/heapext_r.o   # v5.151 lend Canon's malloc heap 256 KB of the AllocateMemory pool (full-buffer RAW bursts)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/logtext.o     # v5.151 text of the log messages on the card, not in ML's memory (logtext.h)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrtall_r.o   # v5.43 taller HFR readout (Movie > RAW video (R) > HFR rows 3-5; dormant unless chosen)
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/hfrsolo_r.o   # v5.103 HFR raw (R) > Canon recording: Raw only (ML does Canon's HFR mode change)
