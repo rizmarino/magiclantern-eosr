@@ -843,6 +843,7 @@ static void st_fb_task(void *unused)
         }
         else if (in_burst && (int)(now - last_change) > 800)
             in_burst = 0;
+        if (!in_burst) slv_sync(!ST_JOB());
         if (st_fast_sel < 0 || st_fast_sel >= COUNT(st_fast_n)) st_fast_sel = 0;
         int nfast = st_fast_n[st_fast_sel];
         int frames = in_burst ? (int)(rel - burst_rel0) : 0;
@@ -887,12 +888,12 @@ static void st_nolv_apply(int on)
     int err = 0;
     if (on == st_nolv_on) return;
     if (on) err = st_remap_init();
-    if (!err) err = slv_set(on);
+    if (!err) err = slv_set(on, !ST_JOB());
     if (!err)
     {
         st_nolv_on = on;
         err = st_remap_set(st_fps_val[st_fps_applied]);
-        if (err && on) { slv_set(0); st_nolv_on = 0; st_remap_set(st_fps_val[st_fps_applied]); }
+        if (err && on) { slv_set(0, !ST_JOB()); st_nolv_on = 0; st_remap_set(st_fps_val[st_fps_applied]); }
     }
     st_nolv_err = -err;
     st_nolv_sel = st_nolv_saved = st_nolv_on;   /* only a working setting is saved */

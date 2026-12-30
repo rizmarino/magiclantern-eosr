@@ -5,12 +5,13 @@
  * 2026-12-29, test build v5.150-nolv3: 66 frames clean, screen frozen on a picture until the burst ends).
  * Seq 62 (Servo AF) is never touched. Desk study + camera results: ghidra/notes/silent-noLV-desk.md.
  *
- * Canon runs a frame as step lists (ENTER, then AFTER / CONTI per frame, EXIT) and reads a list's pointer when the scene
- * starts. Our lists live in RAM; only pointers in the remapped page 0xE1187000 change:
- *   option on:          AFTER = ours
- *   end of our AFTER:   CONTI, EXIT = ours (a burst that ends before its first AFTER still gets Canon's EXIT)
- *   end of our EXIT:    CONTI, EXIT = Canon's; a switch-off made during the burst takes effect here
- * AFTER, CONTI and EXIT must match: ours has no LvReady / LvSet in AFTER, so EXIT brings live view back. */
+ * Canon runs a frame as step lists (ENTER, then AFTER / CONTI per frame, EXIT) and reads a list's {address, count} when
+ * the scene starts. Our AFTER, CONTI and EXIT live in RAM; their pointers in the remapped page 0xE1187000 are set when the
+ * option is turned on and put back when it is turned off, both ONLY while nothing is being released (slv_sync).
+ * Never swap them during a burst: up to test9 our AFTER / EXIT did, and at a full buffer Canon started its own EXIT with
+ * OUR count (camera 2026-12-30; the entry straddles two cache lines). Its EXIT has no LvReady / LvSet, so LvGo waited for
+ * ever. AFTER has no LvReady / LvSet either, so EXIT brings live view back. An EXIT without an AFTER before it (nothing
+ * taken) must act like Canon's: slv_exit_lv then completes the extra steps without running them. */
 #include "dryos.h"
 #include "mem.h"
 #include "romremap_r.h"
@@ -22,10 +23,19 @@
 #define SLV_LOCK()       uint32_t slv_irq = cli()
 #define SLV_UNLOCK()     sei(slv_irq)
 #define SLV_CALL(f, ctx) ((void (*)(uint32_t *))(f))(ctx)
+/* no step list running: Canon's engine has 4 units of 0x630 bytes, +4 = the list a unit runs, 0 when it is done */
+static int slv_idle(void)
+{
+    uint32_t base = *(volatile uint32_t *)0xEC10;
+    if (base < 0x1000 || base >= 0x80000000 || (base & 3)) return 0;
+    for (int k = 0; k < 4; k++) if (*(volatile uint32_t *)(base + k * 0x630 + 4)) return 0;
+    return 1;
+}
 #endif
 
 enum { SC_ENTER = 0, SC_AFTER, SC_CONTI, SC_EXIT };
 #define F_AFTER_END 0xE0910121          /* PoEventShootEnd, last step of AFTER */
+#define F_STEP_DONE 0xE051720F          /* completes a step: f(ctx), ctx[0] = step number */
 #define F_EXIT_END  0xE091005F          /* LvForceReleaseEnd, last step of EXIT */
 
 struct slv_step { uint32_t func, z0, pred[2], succ[2], name, z1; };     /* Canon's 0x20-byte step */
@@ -77,6 +87,7 @@ static const struct slv_def slv_d_conti[] = {
     { 0xE0226ECD, 0x00000010, 0 },  /* 31 LensReleaseShutter */
     { 0xE02270C9, 0x00000000, 0 },  /* 32 LensReleaseEmdTimeReq */
 };
+#define SLV_EXIT_LV 7                   /* the first 7 steps are not in Canon's EXIT: they go through slv_exit_lv */
 static const struct slv_def slv_d_exit[] = {
     { 0xE090FA25, 0x0000, 0 },      /*  0 LvAeGetSimpleLvAv */
     { 0xE022713F, 0x0000, 0 },      /*  1 LensLvEmdTimeReq */
@@ -100,7 +111,7 @@ static struct slv_lists *slv;
 static uint32_t slv_canon[4][3];        /* the ROM entries of ENTER, AFTER, CONTI, EXIT */
 static uint8_t *slv_page;
 static int slv_ready;
-static volatile int slv_want, slv_burst;        /* option on; between our first AFTER and our EXIT */
+static volatile int slv_want, slv_in, slv_burst;    /* option on; our lists are in; between our AFTER and our EXIT */
 
 static void slv_entry(int scene, uint32_t steps, uint32_t n)
 {
@@ -112,25 +123,18 @@ static void slv_back(int scene) { slv_entry(scene, slv_canon[scene][0], slv_cano
 
 static void slv_after_end(uint32_t *ctx)
 {
-    SLV_LOCK();
-    if (!slv_burst)
-    {
-        slv_entry(SC_CONTI, (uint32_t)slv->conti, COUNT(slv_d_conti));
-        slv_entry(SC_EXIT, (uint32_t)slv->exit, COUNT(slv_d_exit));
-        slv_burst = 1;
-    }
-    SLV_UNLOCK();
+    slv_burst = 1;
     SLV_CALL(F_AFTER_END, ctx);         /* completes the step, may start the next scene */
 }
 static void slv_exit_end(uint32_t *ctx)
 {
-    SLV_LOCK();
-    slv_back(SC_CONTI);
-    slv_back(SC_EXIT);
-    if (!slv_want) slv_back(SC_AFTER);
     slv_burst = 0;
-    SLV_UNLOCK();
     SLV_CALL(F_EXIT_END, ctx);
+}
+/* the EXIT steps that Canon has in AFTER: only when an AFTER of ours left them out */
+static void slv_exit_lv(uint32_t *ctx)
+{
+    SLV_CALL(slv_burst ? slv_d_exit[ctx[0]].func : F_STEP_DONE, ctx);
 }
 
 /* Canon's step for a function, from seq 61's own lists (proves the ROM is the one the lists were made for) */
@@ -153,7 +157,8 @@ static int slv_make(struct slv_step *s, const struct slv_def *d, int n)
         const struct slv_step *c = slv_find(d[i].func);
         if (!c) return 1;
         s[i].func = d[i].func == F_AFTER_END ? (uint32_t)slv_after_end
-                  : d[i].func == F_EXIT_END  ? (uint32_t)slv_exit_end : d[i].func;
+                  : d[i].func == F_EXIT_END  ? (uint32_t)slv_exit_end
+                  : d == slv_d_exit && i < SLV_EXIT_LV ? (uint32_t)slv_exit_lv : d[i].func;
         s[i].name = c->name;
         s[i].pred[0] = d[i].plo; s[i].pred[1] = d[i].phi;
         for (int j = 0; j < n; j++)
@@ -184,22 +189,37 @@ static int slv_setup(void)
     return 0;
 }
 
-/* 0 = ok. Off during a burst: that burst finishes without live view, then Canon's lists are back */
-int slv_set(int on)
+/* bring the pointers in line with the option; quiet = no photo job in progress. 0 = ok or not yet */
+int slv_sync(int quiet)
+{
+    static const uint8_t sc[3] = { SC_AFTER, SC_CONTI, SC_EXIT };
+    int bad = 0;
+    if (!slv_ready || slv_want == slv_in || !quiet) return 0;
+    SLV_LOCK();
+    if (slv_idle())
+    {
+        const uint32_t ours[3][2] = { { (uint32_t)slv->after, COUNT(slv_d_after) }, { (uint32_t)slv->conti, COUNT(slv_d_conti) },
+                                      { (uint32_t)slv->exit, COUNT(slv_d_exit) } };
+        int in = slv_want;
+        for (int i = 0; i < 3; i++) if (in) slv_entry(sc[i], ours[i][0], ours[i][1]); else slv_back(sc[i]);
+        for (int i = 0; in && i < 3; i++)       /* as Canon will read them */
+        {
+            volatile uint32_t *e = (volatile uint32_t *)SLV_ENTRY(sc[i]);
+            if (e[0] != ours[i][0] || e[1] != ours[i][1]) bad = 1;
+        }
+        if (bad) { for (int i = 0; i < 3; i++) slv_back(sc[i]); slv_want = in = 0; }
+        slv_in = in; slv_burst = 0;
+    }
+    SLV_UNLOCK();
+    return bad ? -25 : 0;
+}
+
+/* 0 = ok. During a burst the change waits for the end of it (slv_sync is called again from st_fb_task) */
+int slv_set(int on, int quiet)
 {
     if (!on && !slv_ready) return 0;
     int err = slv_setup();
     if (err) return err;
-    SLV_LOCK();
     slv_want = on;
-    if (on) slv_entry(SC_AFTER, (uint32_t)slv->after, COUNT(slv_d_after));
-    else if (!slv_burst) slv_back(SC_AFTER);
-    SLV_UNLOCK();
-    if (on && *(volatile uint32_t *)SLV_ENTRY(SC_AFTER) != (uint32_t)slv->after)
-    {
-        slv_want = 0;
-        slv_back(SC_AFTER);
-        return -25;
-    }
-    return 0;
+    return slv_sync(quiet);
 }
