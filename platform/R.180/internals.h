@@ -42,6 +42,7 @@
 #define CONFIG_PROP_SHUTTER_HI_BYTE     /* PROP_SHUTTER is a 2-byte value, shutter in the HIGH byte as signed Tv/3 (R encoding) */
 #define CONFIG_PROP_ISO_BYTE1           /* PROP_ISO is a 4-byte value, ISO code in BYTE 1: code 15=ISO100, +3/stop (R encoding) */
 #define CONFIG_PROP_APERTURE_BYTE1      /* PROP_APERTURE is a 2-byte value, Av code in BYTE 1: code 9=f/2.8, +3/stop (R encoding) */
+#define CONFIG_PROP_AE_BYTE1            /* PROP_AE is a 2-byte value, exposure compensation in BYTE 1 as signed 1/3 stops (R encoding) */
 #define CONFIG_HDR_BRACKET_VIA_FILENUMBER  /* job_state unreliable: drive HDR bracketing off the card file_number + related R adaptations */
 
 /** v4.6: Canon closes the dialog under ML's menu (GUI mode 0x68) after a while without keys; poke it every 2 s

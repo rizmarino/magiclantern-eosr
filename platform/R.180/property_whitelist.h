@@ -50,6 +50,9 @@ const uint32_t prop_write_allow[] =
     // aperture: R delivers PROP_APERTURE as 2 bytes with the Av code in byte 1 (9=f/2.8, +3/stop).
     // prop_set_rawaperture converts ML APEX raw -> that code; the handler decodes it back.
     PROP_APERTURE,
+    // exposure compensation: R delivers PROP_AE as 2 bytes with signed 1/3 stops in byte 1 (+1 EV = 0x0300).
+    // lens_set_ae converts ML raw (8 per stop) -> that code; the handler decodes it back.
+    PROP_AE,
     PROP_PICTURE_STYLE,
     PROP_PICSTYLE_SETTINGS_STANDARD,
     PROP_PICSTYLE_SETTINGS_PORTRAIT,
