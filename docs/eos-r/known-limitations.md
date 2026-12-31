@@ -24,7 +24,9 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
   ([raw-video.md](raw-video.md#autofocus-while-recording)).
 - Lossless in photo-mode live view drops ~20 % of frames: use movie mode.
 - Pre-record clips have no audio. Many clips drop 1-3 frames in the first ~0.1 s (marked in the clip).
-- C-RAW bursts held 10 s+ past a full buffer at a raised silent-burst rate can freeze the camera (RAW is fine).
+- **C-RAW bursts that fill the buffer** at a raised silent-burst rate can freeze the camera, also just after you let go while
+  photos are still being saved (seen again on v5.151). Use RAW, or Burst rate Canon 5.0, for long bursts.
+- **No live view** (silent burst, ~8.8 fps): the screen stays frozen on a picture until the burst ends. One-Shot AF and MF only.
 - LV silent pictures: 13 frames max; 12-bit tears in 4K.
 - **High frame rate raw** (Canon HFR, [raw-video.md](raw-video.md)): 2304x786 at 100 / 119.88 fps (binned, ~5 sensor
   pixels per output pixel), or 2304x1106 / 2304x1290 at 89 / 78 fps, or 3:2 2304x1522 at 50 / 60 fps (NTSC only). Raw only keeps ~99.8 % of frames; with Canon's MP4 as well, ~70-77 %. Raw starts ~2.5-3 s after the REC
@@ -43,6 +45,8 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
   See [raw-video.md](raw-video.md#pc-side-converting-lossless-clips).
 
 ## Fixed
+- **Freeze or Err 70 when a RAW burst filled the buffer** (fixed in v5.151): Canon ran out of memory that ML was using. Seen in
+  v5.151 test builds; v5.150 and v5.148 may be affected too. On those versions, let go before the burst slows down, or update.
 - **Raw mode greyed out after power-on** (fixed in v5.150): the saved mode worked but its menu line looked off until it was
   turned off and on again.
 - **Camera stuck after a clip, battery pull needed** (fixed in v5.147): in v5.143, and most likely v5.144, a half-press or AF-ON
@@ -58,8 +62,7 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 - Wide 16:9 stalled once after a Canon dialog had ended the taller frame; a power cycle cleared it.
 
 ## Memory
-ML leaves Canon ~512 KB of its malloc heap free (measured on v5.18). Canon needs about 490 KB for a RAW burst that
-fills the buffer: builds that add tens of KB to ML need that test again (last passed on v5.148, not run on v5.150; on v5.144: 81 RAW photos in
-18 s, buffer full after 46). Disabling unused modules frees memory.
-v5.87 is built ~29 KB smaller than v5.86, which had grown ~57 KB since that measurement (v5.87 not yet measured on the
-camera). ML loads at most 16 modules from `ML/modules` (the kit ships 6).
+Canon needs two kinds of memory for a RAW burst that fills the buffer. Since v5.151 ML keeps its screen buffers and modules out
+of Canon's way and lends Canon 256 KB more, so about 245 KB stays free at the tightest moment (measured on the camera; test
+builds without these changes came down to 1 KB). Builds that use more memory need the full-buffer burst test again: several holds
+of 25 s or more. ML loads at most 16 modules from `ML/modules` (the kit ships 6).

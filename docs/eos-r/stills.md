@@ -11,10 +11,22 @@ Canon's **Silent shutter + High-speed continuous** shoots at 5 fps. ML raises th
 |---|---|---|
 | Burst rate | Canon 5.0, 5.5 ... 10.0 | ~7 fps is the camera's real maximum; 7.5-10 run at ~7 |
 | Fast frames | All, 10, 15, 20 | frames at the faster rate per burst, then Canon 5.0 until you let go |
+| No live view | OFF / ON | ~8.8 fps with One-Shot AF or MF (v5.151); off by default, saved |
 
-Camera-verified: 5.5-7.0 fps measured from Canon's EXIF timestamps; RAW bursts held 10-17 s past a full buffer at
-5.0 and 7.0 fps with no error. Limitation: **C-RAW** held 10 s+ past a full buffer at a raised rate can freeze the
-camera; use RAW, or Fast frames 15/20 for long C-RAW holds.
+### No live view (~8.8 fps)
+Between two silent frames Canon stops and restarts live view, and that limits the burst to ~7 fps. **Shoot > Silent burst >
+No live view** leaves the restart out, so One-Shot AF and MF bursts run at ~8.8 fps until the buffer fills.
+
+- **The screen freezes on a picture during the burst**, so you can't follow a moving subject. Live view comes back when the burst ends.
+- Servo AF keeps live view and uses the Burst rate setting. One-Shot and MF ignore that setting while this is on.
+- The buffer fills sooner (after ~30 RAW photos, 3-4 s). After that the card sets the pace, as without the option.
+
+Camera-verified: 5.5-7.0 fps measured from Canon's EXIF timestamps. On v5.151, eight RAW bursts were held for 22 to 49 s, far
+past a full buffer, without an error (MF, One-Shot and Servo, No live view on and off).
+
+Limitation: **C-RAW bursts at a raised rate can freeze the camera around a full buffer**, also after you let go, while the
+photos are still being saved. It happened on v5.151 at 7.0 fps. Use RAW, or Burst rate Canon 5.0, for long bursts. Three long
+C-RAW holds with No live view on passed, which is too few to call it safe.
 
 ## LV silent pictures
 Raw DNG stills taken from the live-view feed with no shutter at all, in movie mode: a short burst, or
