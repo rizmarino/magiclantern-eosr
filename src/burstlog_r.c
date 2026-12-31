@@ -218,8 +218,8 @@ const char *bl_text(int *len) { int b = bl_cur; *len = bl_len[b]; return bl_buf[
 static void bl_gaps(void)
 {
 #ifndef BL_HOST
-    int with, without, mode = slv_stats(&with, &without);
-    bl_printf(LT("no live view: mode %d, gaps with live view %d, without %d\n"), mode, with, without);
+    int with, without, late, mode = slv_stats(&with, &without, &late);
+    bl_printf(LT("no live view: mode %d, gaps with live view %d, without %d, late readings dropped %d\n"), mode, with, without, late);
 #endif
 }
 

@@ -8,6 +8,11 @@
  * v5.152: live view can also come back in every 2nd or 3rd gap. Step 0 of AFTER decides for that gap (slv_after_0), the
  * CONTI after it goes by the same decision, so a gap either has all of Canon's live view steps or none.
  *
+ * v5.152-test3: LvGoHighSpeed (CONTI) makes the next photo wait for a new exposure reading (PoAeCtrl, WaitRel 0x10). A reading
+ * that misses its live view frame is made up for in the next gap; without live view there none came, and Canon ended the burst
+ * with the shutter still held (camera 2026-12-31: 4 of 4 stops had the flag, 14 of 14 gaps without it went on). So a gap
+ * without live view drops the wait with Canon's own function; the photo uses the last reading, as with "Always".
+ *
  * Canon runs a frame as step lists (ENTER, then AFTER / CONTI per frame, EXIT) and reads a list's {address, count} when
  * the scene starts. Our AFTER, CONTI and EXIT live in RAM; their pointers in the remapped page 0xE1187000 are set when the
  * option is turned on and put back when it is turned off, both ONLY while nothing is being released (slv_sync).
@@ -39,6 +44,17 @@ static int slv_idle(void)
     for (int k = 0; k < 4; k++) if (*(volatile uint32_t *)(base + k * 0x630 + 4)) return 0;
     return 1;
 }
+#endif
+
+#ifndef SLV_AE_WAIT
+#define F_AE_PERMIT 0xE01EDB51          /* PoAeCtrl: 0 = do not wait for a reading (Canon: LvCtrl, "RleaseOnSuspend_Force_Permit") */
+static int slv_ae_wait(void)            /* PoAeCtrl +4: 1 = the next photo waits for a reading */
+{
+    uint32_t p = *(volatile uint32_t *)0xB220;
+    return p >= 0x1000 && p < 0x40000000 && !(p & 3) && *(volatile uint32_t *)(p + 4) == 1;
+}
+#define SLV_AE_WAIT() slv_ae_wait()
+#define SLV_AE_GO()   ((void (*)(int))F_AE_PERMIT)(0)
 #endif
 
 enum { SC_ENTER = 0, SC_AFTER, SC_CONTI, SC_EXIT };
@@ -101,7 +117,7 @@ static volatile int slv_skip;           /* this gap (AFTER + CONTI) is without l
 static volatile int slv_burst;          /* the last AFTER left live view out: EXIT must prepare it */
 static volatile int slv_every;          /* live view in every Nth gap; 0 = never */
 static int slv_gap;                     /* gaps since the burst or its last pause began */
-static int slv_n[2];                    /* gaps with / without live view since power-on (freeze log) */
+static int slv_n[3];                    /* gaps with / without live view, readings not waited for, since power-on (freeze log) */
 
 static void slv_entry(int scene, uint32_t steps, uint32_t n)
 {
@@ -117,6 +133,7 @@ static void slv_after_0(uint32_t *ctx)
     slv_skip = !e || ++slv_gap % e;     /* the first gap is without: as fast as it gets for short bursts */
     slv_n[slv_skip]++;
     bl_state(slv_skip ? 11 : 1);
+    if (slv_skip && SLV_AE_WAIT()) { slv_n[2]++; SLV_AE_GO(); }     /* the scene starts in Canon's photo task: the right one */
     SLV_CALL(F_AFTER_0, ctx);
 }
 static uint32_t slv_canon_func(int scene, uint32_t step) { return ((const struct slv_step *)slv_canon[scene][0])[step].func; }
@@ -247,8 +264,8 @@ int slv_set(int mode, int quiet)
 }
 
 /* gaps with / without live view since power-on while our lists were in; returns 1 if they are in, + 10 x every Nth */
-int slv_stats(int *with, int *without)
+int slv_stats(int *with, int *without, int *late)
 {
-    *with = slv_n[0]; *without = slv_n[1];
+    *with = slv_n[0]; *without = slv_n[1]; *late = slv_n[2];
     return slv_in ? 1 + 10 * slv_every : 0;
 }

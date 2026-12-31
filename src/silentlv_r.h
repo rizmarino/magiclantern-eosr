@@ -7,7 +7,7 @@
 enum { SLV_OFF = 0, SLV_NEVER, SLV_3RD, SLV_2ND, SLV_MODES };     /* saved in the config: 1 was "ON" in v5.151 */
 
 int slv_set(int mode, int quiet);       /* 0, or a negative step number (then nothing is changed); quiet: no photo job */
-int slv_stats(int *with, int *without); /* for the freeze log */
+int slv_stats(int *with, int *without, int *late); /* for the freeze log */
 int slv_sync(int quiet);                /* poll: carries out a change that had to wait for the end of a burst */
 
 #endif
