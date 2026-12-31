@@ -29,7 +29,7 @@ picture style. No DIGIC 8 camera records raw video in upstream ML. This fork add
 | **Live view that fits those frames**: 3:2 screen (rear screen and EVF) for Tall / Open gate, whole-width letterbox for Wide, whole-frame view for 16:9 | [4k-frame-height.md](4k-frame-height.md#what-the-screen-shows) | Camera-verified |
 | **Frame guide**: map of recorded picture vs. screen | [4k-frame-height.md](4k-frame-height.md#frame-guide) | Camera-verified |
 | **Sidebar and Touch menu styles**: touch input, smooth scrolling, five colour schemes (Classic ML menu still available) | [other-features.md](other-features.md#menu-style) | Camera-verified |
-| **Silent burst** above Canon's 5 fps (up to ~7 fps, or ~8.8 fps with live view frozen) | [stills.md](stills.md) | Camera-verified |
+| **Silent burst** above Canon's 5 fps (up to ~7 fps, or ~7.8-8.8 fps with fewer or no live view refreshes) | [stills.md](stills.md) | Camera-verified |
 | **LV silent pictures**: 4K raw DNG burst / pre-capture from movie live view | [stills.md](stills.md) | Camera-verified |
 | **Rack focus** between two stored focus points | [focus-exposure-audio.md](focus-exposure-audio.md) | Camera-verified |
 | Movie **Auto ETTR**, **Kelvin white balance**, raw histogram / zebras | [focus-exposure-audio.md](focus-exposure-audio.md) | Camera-verified |

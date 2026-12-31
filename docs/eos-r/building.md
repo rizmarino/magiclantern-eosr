@@ -31,7 +31,7 @@ if you know what they do. Doom's audio bring-up tests: `-DDOOM_TESTS` in the mod
 | `src/tall4k_r.c` | 4K tall / wide sizes: readouts, 3:2 screen, Wide letterbox, whole-frame view, Frame guide |
 | `src/romremap_r.c` | shared ROM-page remap (MMU) used by the 4K heights and silent burst |
 | `src/silenttest_r.c` | silent burst |
-| `src/silentlv_r.c` | silent burst without live view |
+| `src/silentlv_r.c` | silent burst with fewer or no live view refreshes |
 | `src/heapext_r.c` | lends Canon memory for full-buffer bursts |
 | `src/rackfocus_r.c` | rack focus |
 | `src/rawlv_r.c` | raw histogram / zebras, movie Auto ETTR |

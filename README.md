@@ -38,7 +38,7 @@ records raw video in upstream ML. This fork adds:
 | ⚡ | **Fast readout**: ~12 % less rolling shutter in 4K and the tall frames (dual-pixel AF data off, manual focus) | [raw-video.md](docs/eos-r/raw-video.md#fast-readout-experimental) | Camera-verified at 23.98p |
 | 🖼️ | **Live view that fits those frames** (3:2 screen on the rear screen and EVF, letterbox for Wide) and a **frame guide** | [4k-frame-height.md](docs/eos-r/4k-frame-height.md#what-the-screen-shows) | Camera-verified |
 | 👆 | **New menu**: Sidebar and **Touch** styles, touch input, smooth scrolling, five colour schemes (Classic is one setting away) | [below](#the-new-menu) · [other-features.md](docs/eos-r/other-features.md#menu-style) | Camera-verified |
-| 📸 | **Silent burst** above Canon's 5 fps (up to ~7 fps, or ~8.8 fps with live view frozen) and **LV silent pictures** (4K raw DNG burst / pre-capture) | [stills.md](docs/eos-r/stills.md) | Camera-verified |
+| 📸 | **Silent burst** above Canon's 5 fps (up to ~7 fps, or ~7.8-8.8 fps with fewer or no live view refreshes) and **LV silent pictures** (4K raw DNG burst / pre-capture) | [stills.md](docs/eos-r/stills.md) | Camera-verified |
 | 🎯 | **Rack focus** between two stored focus points | [focus-exposure-audio.md](docs/eos-r/focus-exposure-audio.md) | Camera-verified |
 | ☀️ | Movie **Auto ETTR**, **Kelvin white balance**, raw histogram / zebras, **beeps** | [focus-exposure-audio.md](docs/eos-r/focus-exposure-audio.md) | Camera-verified |
 | 🧰 | Stock ML features ported: exposure presets, overlays, intervalometer, bracketing, Lua scripting, modules | [other-features.md](docs/eos-r/other-features.md) | Camera-verified |

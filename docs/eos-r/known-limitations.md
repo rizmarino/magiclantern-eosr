@@ -26,7 +26,8 @@ cards, and please report them with the card's `ML/LOGS/` and any `CRASHnn.LOG`.
 - Pre-record clips have no audio. Many clips drop 1-3 frames in the first ~0.1 s (marked in the clip).
 - **C-RAW bursts that fill the buffer** at a raised silent-burst rate can freeze the camera, also just after you let go while
   photos are still being saved (seen again on v5.151). Use RAW, or Burst rate Canon 5.0, for long bursts.
-- **No live view** (silent burst, ~8.8 fps): the screen stays frozen on a picture until the burst ends. One-Shot AF and MF only.
+- **No live view** (silent burst): with Always (~8.8 fps) the screen stays frozen on a picture until the burst ends; the Refresh
+  choices (~7.8-8.1 fps) update it every 2nd or 3rd photo. One-Shot AF and MF only.
 - LV silent pictures: 13 frames max; 12-bit tears in 4K.
 - **High frame rate raw** (Canon HFR, [raw-video.md](raw-video.md)): 2304x786 at 100 / 119.88 fps (binned, ~5 sensor
   pixels per output pixel), or 2304x1106 / 2304x1290 at 89 / 78 fps, or 3:2 2304x1522 at 50 / 60 fps (NTSC only). Raw only keeps ~99.8 % of frames; with Canon's MP4 as well, ~70-77 %. Raw starts ~2.5-3 s after the REC
