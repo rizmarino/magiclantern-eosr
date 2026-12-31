@@ -22,7 +22,7 @@ extern int GetSizeOfMaxRegion(int *max_region);
 #endif
 
 #define BL_LOG    "ML/LOGS/BURST.TXT"
-#define BL_BUF    12288             /* 256 ML blocks x ~36 */
+#define BL_BUF    32768             /* 256 ML blocks x ~36, or 4 stops x 2 x 36 changes x ~100 */
 #define BL_HEAP   0x2885C           /* Canon's malloc status: +8 total, +0x18 peak used, +0x1C used */
 #define BL_UNITS  4
 #define BL_STUCK  1500              /* ms without a step finishing before it is logged */
@@ -223,6 +223,71 @@ static void bl_gaps(void)
 #endif
 }
 
+/* Why does Canon end a burst that is still held? Everything its decision (FUN_e01d7bb2) looks at, noted on every change: by the
+ * task every 10 ms and from our own steps (slv: at = 1 AFTER begins (11: without live view), 2 AFTER ends, 3 EXIT ends). The last BL_ST changes are
+ * written when no photo came for 400 ms with room in the buffer, and what followed when the next one comes. Reads only. */
+#define BL_ST 40
+#define BL_SV 14
+struct bl_st { uint32_t ms, at, photo, v[BL_SV]; };
+static struct bl_st bl_st[BL_ST];
+static volatile uint32_t bl_st_n;
+static uint32_t bl_st_said;
+static int bl_stops, bl_stopped;
+static void bl_st_read(uint32_t *v)
+{
+    static const uint32_t f[BL_SV][2] = {
+        { 0xB254, 0 }, { 0xB254, 0x74 },                                    /* release request: state, ended at the press */
+        { 0xB208, 0x4DC }, { 0xB208, 0x52C }, { 0xB208, 0x870 },            /* stop asked for, ?, AF kind */
+        { 0xB208, 0x464 }, { 0xB254, 0x70 },                                /* photos in this burst, limit (0 = none) */
+        { 0xB200, 4 }, { 0xB200, 0x48 },                                    /* WaitRel flags, those that do not count */
+        { 0xB238, 0x90 }, { 0xB238, 8 }, { 0xB238, 0x40 }, { 0xB238, 0x44 },/* LvCtrl: busy flags, state, ?, started */
+        { 0xB21C, 0x6C },                                                   /* the reason Canon noted when it last stopped */
+    };
+    for (int i = 0; i < BL_SV; i++)
+    {
+        uint32_t p = RD(f[i][0]);
+        v[i] = p >= 0x1000 && p < 0x40000000 && !(p & 3) ? RD(p + f[i][1]) : 0xBAD;
+    }
+}
+void bl_state(int at)
+{
+    uint32_t v[BL_SV], now = get_ms_clock();
+    bl_st_read(v);
+    uint32_t old = cli();
+    if (at || !bl_st_n || memcmp(v, bl_st[(bl_st_n - 1) % BL_ST].v, sizeof(v)))
+    {
+        struct bl_st *s = &bl_st[bl_st_n % BL_ST];
+        s->ms = now; s->at = at; s->photo = bl_frames;
+        memcpy(s->v, v, sizeof(v));
+        bl_st_n++;
+    }
+    sei(old);
+}
+static void bl_st_print(void)
+{
+    uint32_t end = bl_st_n, i = bl_st_said;
+    if (end - i > BL_ST - 4) i = end - (BL_ST - 4);
+    for (; i != end; i++)
+    {
+        struct bl_st s = bl_st[i % BL_ST];
+        const uint32_t *v = s.v;
+        bl_printf(LT("  s %d p%d at%d: rel %x %x, stop %x %x af %x, n %d max %d, wait %x/%x, lv %x st %x %x %x, why %x\n"), (int)(s.ms - bl_t0), (int)s.photo, (int)s.at,
+                  v[0], v[1], v[2], v[3], v[4], (int)v[5], (int)v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13]);
+    }
+    bl_st_said = end;
+}
+/* now, places free in the buffer, a photo was just taken */
+static void bl_st_step(uint32_t now, int room, int photo)
+{
+    if (photo && bl_stopped) { bl_printf(LT("went on:\n")); bl_st_print(); bl_stopped = 0; }
+    if (!photo && !bl_stopped && bl_stops < 4 && room > 3 && now - bl_last_frame > 400)
+    {
+        bl_stopped = 1; bl_stops++;
+        bl_printf(LT("STOPPED after photo %d, room for %d:\n"), bl_frames, room);
+        bl_st_print();
+    }
+}
+
 /* one look; now = ms, p = { release counter, free shots, job state } */
 static void bl_step(uint32_t now, const uint32_t *p)
 {
@@ -248,7 +313,7 @@ static void bl_step(uint32_t now, const uint32_t *p)
     {
         if (!bl_hold)
         {
-            bl_hold = 1; bl_holds++; bl_frames = 0; bl_t0 = now; bl_low = h; bl_big_low = big; bl_max_low = mx; bl_stuck = 0; bl_map_low = 160 * 1024; bl_worst = 0; bl_worst_at[0] = 0;
+            bl_hold = 1; bl_holds++; bl_frames = 0; bl_t0 = now; bl_low = h; bl_big_low = big; bl_max_low = mx; bl_stuck = 0; bl_stops = bl_stopped = 0; bl_map_low = 160 * 1024; bl_worst = 0; bl_worst_at[0] = 0;
             memset(bl_seen, 0, sizeof(bl_seen));
             bl_printf(LT("\n# burst %d, heap free %d K, lowest since power-on %d K, other pool %d K, largest block %d K\n"), bl_holds, h / 1024,
                       bl_heap_boot() / 1024, big / 1024, mx / 1024);
@@ -260,6 +325,7 @@ static void bl_step(uint32_t now, const uint32_t *p)
                   h / 1024, bl_low / 1024, big / 1024, bl_big_low / 1024, mx / 1024, bl_max_low / 1024);
     }
     if (!bl_hold) return;
+    bl_st_step(now, (int)p[1], now == bl_last_frame);
     if (h < bl_low) bl_low = h;
     if (big < bl_big_low) bl_big_low = big;
     if (mx < bl_max_low) bl_max_low = mx;
@@ -317,7 +383,7 @@ static void bl_task(void *unused)
     uint32_t p[3];
     while (!ml_shutdown_requested)
     {
-        st_burst_props(p); bl_step(get_ms_clock(), p);
+        bl_state(0); st_burst_props(p); bl_step(get_ms_clock(), p);
         msleep(bl_hold ? 10 : 50);
     }
 }

@@ -19,6 +19,11 @@
 #include "mem.h"
 #include "romremap_r.h"
 #include "silentlv_r.h"
+#ifdef R_BURSTLOG
+#include "burstlog_r.h"
+#else
+#define bl_state(at)
+#endif
 
 #define SLV_SCN      0xE1187A78         /* seq 61: 5 scenes {steps, count, name}: ENTER AFTER CONTI EXIT CANCEL */
 #define SLV_ENTRY(s) (SLV_SCN + (s) * 12)
@@ -111,6 +116,7 @@ static void slv_after_0(uint32_t *ctx)
     int e = slv_every;
     slv_skip = !e || ++slv_gap % e;     /* the first gap is without: as fast as it gets for short bursts */
     slv_n[slv_skip]++;
+    bl_state(slv_skip ? 11 : 1);
     SLV_CALL(F_AFTER_0, ctx);
 }
 static uint32_t slv_canon_func(int scene, uint32_t step) { return ((const struct slv_step *)slv_canon[scene][0])[step].func; }
@@ -119,11 +125,13 @@ static void slv_lv_conti(uint32_t *ctx) { SLV_CALL(slv_skip ? F_STEP_DONE : slv_
 static void slv_after_end(uint32_t *ctx)
 {
     slv_burst = slv_skip;
+    bl_state(2);
     SLV_CALL(F_AFTER_END, ctx);         /* completes the step, may start the next scene */
 }
 static void slv_exit_end(uint32_t *ctx)
 {
     slv_burst = slv_skip = slv_gap = 0;
+    bl_state(3);
     SLV_CALL(F_EXIT_END, ctx);
 }
 /* the EXIT steps that Canon has in AFTER: only when the last AFTER left them out */
