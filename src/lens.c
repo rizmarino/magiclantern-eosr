@@ -1850,10 +1850,27 @@ PROP_HANDLER( PROP_SHUTTER_AUTO )
     lens_display_set_dirty();
 }
 
+#ifdef CONFIG_PROP_AE_BYTE1
+/* The EOS R's PROP_AE is a 2-byte value with the exposure compensation in BYTE 1, as signed 1/3 stops
+ * (+1/3 = 0x0100, +1 = 0x0300, -1/3 = 0xFF00). ML's internal lens_info.ae is 8 per stop. */
+static int ml_raw_to_r_ae(int ml_raw)
+{
+    return ((int) roundf(ml_raw * 3.0f / 8.0f) & 0xFF) << 8;
+}
+static int r_ae_to_ml_raw(int rval)
+{
+    return (int) roundf((int8_t)(rval >> 8) * 8.0f / 3.0f);
+}
+#endif
+
 PROP_HANDLER( PROP_AE )
 {
     const uint32_t value = *(uint32_t *) buf;
+#ifdef CONFIG_PROP_AE_BYTE1
+    lens_info.ae = r_ae_to_ml_raw(value);
+#else
     lens_info.ae = (int8_t)value;
+#endif
     update_stuff();
 }
 
@@ -2963,7 +2980,13 @@ int lens_set_rawshutter( int shutter )
 int lens_set_ae( int ae )
 {
     ae = round_expo_comp(ae);
+#ifdef CONFIG_PROP_AE_BYTE1
+    int rval = ml_raw_to_r_ae(ae);
+    ae = r_ae_to_ml_raw(rval);      /* the code counts 1/3 stops: 1/2 becomes 2/3 */
+    prop_request_change_wait( PROP_AE, &rval, 2, 100);
+#else
     prop_request_change_wait( PROP_AE, &ae, 4, 100);
+#endif
     return lens_info.ae == ae;
 }
 

@@ -207,7 +207,7 @@ extern int winsys_bmp_dirty_bit_neg;
 #define LV_BOTTOM_BAR_DISPLAYED 0x0 // wrong, fake bool
 // this block all copied from 50D, and probably wrong, though likely safe
 #define FASTEST_SHUTTER_SPEED_RAW 160
-#define MAX_AE_EV 2
+#define MAX_AE_EV 3
 #define FLASH_MAX_EV 3
 #define FLASH_MIN_EV -10
 #define COLOR_FG_NONLV 80
