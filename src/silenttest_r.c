@@ -883,6 +883,7 @@ static void st_fps_apply(int sel)
 
 #ifdef ST_REMAP
 /* v5.151 No live view (silentlv_r.c): seq 61 runs without live view at SLV_FPS; seq 62 (Servo) keeps the burst rate */
+static const char *const st_nolv_txt[] = { "", "9.0 fps, no live view", "~8 fps, live view 1 in 3", "~7.7 fps, live view 1 in 2" };
 static void st_nolv_apply(int on)
 {
     int err = 0;
@@ -907,7 +908,8 @@ static void st_fps_boot_task(void *unused)
     msleep(4000);
     if (st_fps_saved < 0 || st_fps_saved >= COUNT(st_fps_val)) st_fps_saved = 0;
     int want = st_fps_applied ? 0 : st_fps_saved;       /* 0: Canon's, or already set from the menu meanwhile */
-    int nolv = !st_nolv_on && st_nolv_saved;
+    if (st_nolv_saved < 0 || st_nolv_saved >= SLV_MODES) st_nolv_saved = 0;
+    int nolv = st_nolv_on ? 0 : st_nolv_saved;
     if (!want && !nolv) return;
     uint32_t sz;
     if (FIO_GetFileSize(ST_FPS_MARKER, &sz) == 0)
@@ -923,16 +925,17 @@ static void st_fps_boot_task(void *unused)
     FILE *f = FIO_CreateFile(ST_FPS_MARKER);
     if (f) FIO_CloseFile(f);
     if (want) { st_fps_sel = want; st_fps_apply(want); }
-    if (nolv) st_nolv_apply(1);
+    if (nolv) st_nolv_apply(nolv);
     FIO_RemoveFile(ST_FPS_MARKER);
     int bad = st_fps_err || st_nolv_err;
-    int v = st_nolv_on ? SLV_FPS : st_fps_val[st_fps_applied];
+    int v = st_fps_val[st_fps_applied];
     if (bad)
         snprintf(st_fps_boot, sizeof(st_fps_boot), "auto-apply ERROR %x %d", st_fps_err, st_nolv_err);
     else
         snprintf(st_fps_boot, sizeof(st_fps_boot), "auto-applied at boot");
     if (bad) NotifyBox(4000, "Silent burst: setting FAILED, see Shoot > Silent burst");
-    else NotifyBox(4000, "Silent burst %d.%d fps applied%s", v / 100, (v / 10) % 10, st_nolv_on ? ", no live view" : "");
+    else if (st_nolv_on) NotifyBox(4000, "Silent burst: %s", st_nolv_txt[st_nolv_on]);
+    else NotifyBox(4000, "Silent burst %d.%d fps applied", v / 100, (v / 10) % 10);
 }
 #endif
 
@@ -1128,7 +1131,8 @@ static MENU_UPDATE_FUNC(st_fps_update)
 static MENU_SELECT_FUNC(st_nolv_select)
 {
     if (st_busy) return;                /* not while a test runs */
-    st_nolv_apply(!st_nolv_on);
+    menu_numeric_toggle(&st_nolv_sel, delta, 0, SLV_MODES - 1);
+    st_nolv_apply(st_nolv_sel);
 }
 static MENU_UPDATE_FUNC(st_nolv_update)
 {
@@ -1148,7 +1152,7 @@ static MENU_UPDATE_FUNC(st_burst_update)
     int v = st_fps_val[st_fps_applied];
     if (st_fps_err) MENU_SET_VALUE("ERROR");
 #ifdef ST_REMAP
-    else if (st_nolv_on) MENU_SET_VALUE("%d.%d fps, no live view", SLV_FPS / 100, (SLV_FPS / 10) % 10);
+    else if (st_nolv_on) MENU_SET_VALUE("%s", st_nolv_txt[st_nolv_on]);
 #endif
     else MENU_SET_VALUE(st_fps_applied ? "%d.%d fps" : "Canon %d.%d", v / 100, (v / 10) % 10);
 }
@@ -1247,11 +1251,12 @@ static struct menu_entry st_shoot_menu[] = {
             {
                 .name    = "No live view",
                 .priv    = &st_nolv_sel,
-                .max     = 1,
+                .max     = SLV_MODES - 1,
+                .choices = CHOICES("OFF", "Always", "Refresh 1 in 3", "Refresh 1 in 2"),
                 .select  = st_nolv_select,
                 .update  = st_nolv_update,
-                .help    = "~9 fps with One-Shot AF / MF: the screen freezes in the burst.",
-                .help2   = "Servo AF keeps live view and the Burst rate. Saved.",
+                .help    = "Faster with One-Shot AF / MF. Always: screen frozen, ~9 fps.",
+                .help2   = "Refresh: new picture every 3rd / 2nd photo. Not Servo. Saved.",
             },
             {
                 .name    = "Fast frames",

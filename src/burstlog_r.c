@@ -8,6 +8,7 @@
 #include "burstlog_r.h"
 #ifndef BL_HOST
 #include "bmp.h"
+#include "silentlv_r.h"
 #include "heapext_r.h"
 #include "dryos.h"
 #include "menu.h"
@@ -213,6 +214,15 @@ const char *bl_screen_msg(void)
 /* the burst so far, for the crash log: it is in memory until the burst is over */
 const char *bl_text(int *len) { int b = bl_cur; *len = bl_len[b]; return bl_buf[b]; }
 
+/* No live view: the setting (0 off, 1 always, 21 = 1 in 2, 31 = 1 in 3) and gaps so far; the difference is the burst's */
+static void bl_gaps(void)
+{
+#ifndef BL_HOST
+    int with, without, mode = slv_stats(&with, &without);
+    bl_printf(LT("no live view: mode %d, gaps with live view %d, without %d\n"), mode, with, without);
+#endif
+}
+
 /* one look; now = ms, p = { release counter, free shots, job state } */
 static void bl_step(uint32_t now, const uint32_t *p)
 {
@@ -242,6 +252,7 @@ static void bl_step(uint32_t now, const uint32_t *p)
             memset(bl_seen, 0, sizeof(bl_seen));
             bl_printf(LT("\n# burst %d, heap free %d K, lowest since power-on %d K, other pool %d K, largest block %d K\n"), bl_holds, h / 1024,
                       bl_heap_boot() / 1024, big / 1024, mx / 1024);
+            bl_gaps();
         }
         bl_frames += p[0] - rel;
         rel = p[0]; bl_last_frame = now;
@@ -296,6 +307,7 @@ static void bl_step(uint32_t now, const uint32_t *p)
         bl_printf(LT("# end: %d photos in %d ms, heap free %d K, lowest %d K (since power-on %d K), other pool lowest %d K, largest block lowest %d K, longest wait %d ms: %s\n"), bl_frames,
                   (int)(bl_last_frame - bl_t0), h / 1024, bl_low / 1024, bl_heap_boot() / 1024, bl_big_low / 1024,
                   bl_max_low / 1024, (int)bl_worst, bl_worst_at);
+        bl_gaps();
     }
 }
 
