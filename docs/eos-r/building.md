@@ -29,7 +29,7 @@ if you know what they do. Doom's audio bring-up tests: `-DDOOM_TESTS` in the mod
 |---|---|
 | `src/rectest_r.c` | raw / lossless video recorder, LV silent pictures |
 | `src/tall4k_r.c` | 4K tall / wide sizes: readouts, 3:2 screen, Wide letterbox, whole-frame view, Frame guide |
-| `src/romremap_r.c` | shared ROM-page remap (MMU) used by the 4K heights and silent burst |
+| `src/romremap_r.c` | shared ROM-page remap (MMU) used by the 4K heights, HFR rows and silent burst; puts itself back if Canon's settings code drops it (v5.153) |
 | `src/silenttest_r.c` | silent burst |
 | `src/silentlv_r.c` | silent burst with fewer or no live view refreshes |
 | `src/heapext_r.c` | lends Canon memory for full-buffer bursts |
