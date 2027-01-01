@@ -825,6 +825,66 @@ static void st_fb_note(int on, uint32_t rel)
     st_fbe[i].ms = get_ms_clock(); st_fbe[i].on = on; st_fbe[i].rel = rel;
     st_fbe_n = i + 1;
 }
+/* v5.153: Canon's settings code can drop every ROM change of ML until the next power-on (romremap_r.c). Looked for every
+ * 10 ms, by this task because it is always there. Photos: wait until the burst is over (slv_again). Movie: at once, also
+ * while recording: the 4K / HFR features have set Canon's path up with these values and expect them to stay */
+static int st_heal1;                    /* cpu1 still to be checked */
+#ifdef R_REMAPTEST
+static volatile int st_drop_at;         /* ms clock: lose them on purpose then */
+static struct { int ms, late, rec, job, own, cpu1; } st_he[8];
+static int st_he_n, st_he_saved, st_he_lost, st_he_own, st_he_busy;
+static void st_heal_log(void *unused)
+{
+    static char s[700];
+    int n = st_he_n, l = 0, ok = 0;
+    for (int i = MAX(st_he_saved, n - 8); i < n; i++)
+        l += snprintf(s + l, sizeof(s) - l, "%d ms: %s, back after %d ms, rec %d job %d, cpu1 %x, total %d+%d\n", st_he[i & 7].ms, st_he[i & 7].own ? "test" : "CANON",
+                      st_he[i & 7].late, st_he[i & 7].rec, st_he[i & 7].job, st_he[i & 7].cpu1, romremap_backs(0), romremap_backs(1));
+    FILE *f = FIO_CreateFileOrAppend("ML/LOGS/REMAP.TXT");
+    if (f) { ok = FIO_WriteFile(f, s, l) == l; FIO_CloseFile(f); }
+    NotifyBox(5000, "ML changes back (%s): %s", st_he[(n - 1) & 7].own ? "test" : "Canon", st_he[(n - 1) & 7].cpu1 ? "cpu1 FAILED" : ok ? "OK, logged" : "OK, NOT logged");
+    st_he_saved = n;                    /* one try */
+    st_he_busy = 0;
+}
+#endif
+static int st_heal(int in_burst)        /* 1 = loaded again now */
+{
+    extern int ml_shutdown_requested;
+    int hold = !is_movie_mode() && (in_burst || ST_JOB()), done = 0;
+    if (ml_shutdown_requested) return 0;
+#ifdef R_REMAPTEST
+    int now = get_ms_clock();
+    if (st_drop_at && now - st_drop_at >= 0 && !hold) { st_drop_at = 0; st_he_own = romremap_drop(); return 0; }
+    if (!st_he_lost && romremap_lost()) st_he_lost = now | 1;
+#endif
+    if (!hold && romremap_lost() && slv_again()) { st_heal1 = romremap_on_cpu1() ? 3 : 0; done = 1; }
+#ifdef R_REMAPTEST
+    if (done)
+    {
+        int i = st_he_n & 7;
+        st_he[i].ms = now; st_he[i].late = MAX(0, now - st_he_lost); st_he[i].rec = !!RECORDING; st_he[i].job = ST_JOB(); st_he[i].own = st_he_own; st_he[i].cpu1 = 0;
+        st_he_lost = st_he_own = 0; st_he_n++;
+    }
+#endif
+    if (st_heal1 && !hold)
+    {
+        int cpu, calls; uint32_t v;
+        int rc = romremap_cpu1(0, &cpu, &v, &calls);
+        st_heal1 = rc ? st_heal1 - 1 : 0;
+#ifdef R_REMAPTEST
+        st_he[(st_he_n - 1) & 7].cpu1 = rc;
+#endif
+    }
+#ifdef R_REMAPTEST
+    extern int rawrec_running(void);
+    if (st_he_n != st_he_saved && !st_he_busy && !st_heal1 && !hold && !RECORDING && !rawrec_running() && now - st_he[(st_he_n - 1) & 7].ms > 3000)
+    {
+        st_he_busy = 1;
+        task_create("st_heal", 0x1e, 0x1000, st_heal_log, 0);
+    }
+#endif
+    return done;
+}
 static void st_fb_task(void *unused)
 {
     uint32_t last_rel = 0, burst_rel0 = 0, last_change = 0;
@@ -832,7 +892,6 @@ static void st_fb_task(void *unused)
     for (;;)
     {
         msleep(10);
-        if (!st_mmu_on) continue;
         uint32_t now = get_ms_clock(), rel = st_cur[P_RELCNT];
         if (!primed) { last_rel = rel; primed = 1; continue; }
         if (rel != last_rel)
@@ -843,6 +902,8 @@ static void st_fb_task(void *unused)
         }
         else if (in_burst && (int)(now - last_change) > 800)
             in_burst = 0;
+        st_heal(in_burst);
+        if (!st_mmu_on) continue;
         if (!in_burst) slv_sync(!ST_JOB());
         if (st_fast_sel < 0 || st_fast_sel >= COUNT(st_fast_n)) st_fast_sel = 0;
         int nfast = st_fast_n[st_fast_sel];
@@ -1229,7 +1290,26 @@ static struct menu_entry st_menu[] = {
 };
 
 #endif
+#if defined(R_REMAPTEST) && defined(ST_REMAP)
+static MENU_SELECT_FUNC(st_drop_select) { if (romremap_on()) st_drop_at = (get_ms_clock() + 10000) | 1; }
+static MENU_UPDATE_FUNC(st_drop_update)
+{
+    int left = st_drop_at ? (st_drop_at - (int)get_ms_clock()) / 1000 : 0;
+    if (!romremap_on()) MENU_SET_WARNING(MENU_WARN_NOT_WORKING, "Nothing to lose yet: switch on a feature first.");
+    if (st_drop_at) MENU_SET_VALUE("in %d s", MAX(left, 0));
+    else MENU_SET_VALUE("back %d+%d", romremap_backs(0), romremap_backs(1));
+}
+#endif
 static struct menu_entry st_shoot_menu[] = {
+#if defined(R_REMAPTEST) && defined(ST_REMAP)
+    {
+        .name   = "Test: lose changes",
+        .select = st_drop_select,
+        .update = st_drop_update,
+        .help   = "Test build. 10 s after SET, ML's ROM changes are dropped as Canon can.",
+        .help2  = "They must come back by themselves. Log: ML/LOGS/REMAP.TXT",
+    },
+#endif
     {
         .name   = "Silent burst",
         .select = menu_open_submenu,

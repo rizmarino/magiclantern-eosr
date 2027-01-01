@@ -9,6 +9,13 @@
 
 int romremap_init(void);                    /* 0, or a negative step number (sticky for this power-on) */
 int romremap_on(void);
+/* v5.153: Canon's settings code loads Canon's own page tables again after it has used the ROM; every remapped page is ROM then */
+int romremap_lost(void);                    /* cpu0: 1 = Canon's tables are in use and Canon is done with the ROM */
+int romremap_again(void);                   /* cpu0: load ours again if lost; 1 = done. cpu1: at the next romremap_cpu1() */
+int romremap_backs(int cpu);                /* times loaded again since power-on */
+#ifdef R_REMAPTEST
+int romremap_drop(void);                    /* TEST: lose them on purpose, with Canon's own function, on the cores that have them */
+#endif
 const char *romremap_stage(void);           /* last setup step, for error messages */
 uint8_t *romremap_ram(uint32_t rom_addr);   /* RAM alias of a remapped ROM address, NULL if not remapped */
 void romremap_flush(void *ram, size_t n);   /* after writing through romremap_ram() */

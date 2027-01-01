@@ -145,6 +145,31 @@ int romremap_init(void)
 }
 
 int romremap_on(void) { return rmp_on; }
+
+/* v5.153: FUN_e004070a / FUN_e00406cc (registered at RAM 0x4EA8 by PROPAD) run around ROM access by Canon's settings code.
+ * The second one loads Canon's tables at 0xE0000000 (FUN_e0060a40) and then clears 0x4210; rmp_on does not notice. Camera
+ * (cropburst test26): loaded again on both cores, three times out of three. */
+#define RR_CANON    0xE0000000
+#define RR_ROMBUSY  0x4210              /* 1 from before the first table switch until after the last one */
+static volatile int rmp_back[2];
+static int rmp_lost(void)               /* this core; interrupts off for an answer that still holds */
+{
+    uint32_t t1;
+    asm volatile("mrc p15, 0, %0, c2, c0, 1" : "=r"(t1));
+    return (t1 & ~0x3FFFu) == RR_CANON && !*(volatile uint32_t *)RR_ROMBUSY;
+}
+int romremap_lost(void) { return rmp_on && get_cpu_id() == 0 && rmp_lost(); }
+int romremap_backs(int cpu) { return rmp_back[cpu & 1]; }
+int romremap_again(void)
+{
+    if (!rmp_on || get_cpu_id() != 0) return 0;
+    uint32_t old = cli();
+    int lost = rmp_lost();
+    if (lost) { change_mmu_tables(rmp_l1 + RR_L1_SIZE - 0x100, rmp_l1, 0); rmp_back[0]++; }
+    sei(old);
+    if (lost) _sync_caches();
+    return lost;
+}
 const char *romremap_stage(void) { return rmp_stage; }
 
 /* v5.83 research diagnostics (F1 write not visible through 0xE00D0AE8 on camera v5.82): the live translation of va
@@ -210,7 +235,10 @@ extern int clear_RPC_request(void);
  * answer carrying the caller's own number counts. */
 static volatile int rr1_cpu, rr1_calls;
 static volatile uint32_t rr1_val, rr1_probe_addr, rr1_seq, rr1_ans;
-static volatile int rmp_on1;
+static volatile int rmp_on1, rr1_ours, rr1_busy;
+#ifdef R_REMAPTEST
+static volatile int rr1_drop;
+#endif
 int romremap_probe_op;                   /* v5.68: cpu1 probe cache op on the probed line: 0 clean+invalidate, 1 invalidate, 2 none */
 static void rr1_func(void *unused)
 {
@@ -222,12 +250,16 @@ static void rr1_func(void *unused)
     {
         int cpu = get_cpu_id();
         rr1_cpu = cpu;
-        if (cpu == 1 && rmp_on && !rmp_on1)   /* v4.72: later calls only probe */
+        if (cpu == 1 && rmp_on)     /* v4.72: later calls only probe; v5.153: or switch again when Canon has loaded its own */
         {
-            uint32_t old = cli();
-            change_mmu_tables(rmp_l1 + RR_L1_SIZE - 0x100 + 0x80, rmp_l1, 1);
+            uint32_t old = cli(), t1;
+            int lost = rmp_on1 && rmp_lost();
+            if (!rmp_on1 || lost) change_mmu_tables(rmp_l1 + RR_L1_SIZE - 0x100 + 0x80, rmp_l1, 1);
+            asm volatile("mrc p15, 0, %0, c2, c0, 1" : "=r"(t1));
+            rr1_ours = (t1 & ~0x3FFFu) == (uint32_t)rmp_l1;
             sei(old);
             rmp_on1 = 1;
+            if (lost) rmp_back[1]++;
         }
         uint32_t a = rr1_probe_addr;
         /* v5.48: drop cpu1's own (possibly stale) copy of the probed line first. cpu0's romremap_flush only cleans to
@@ -246,6 +278,9 @@ static void rr1_func(void *unused)
         /* v5.49: code pages are patched too: drop cpu1's I-cache and branch predictor every call (cheap) */
         __asm__ volatile("mcr p15, 0, %0, c7, c5, 0\n\tmcr p15, 0, %0, c7, c5, 6\n\tdsb\n\tisb" :: "r"(0) : "memory");
         rr1_val = a ? *(volatile uint32_t *)a : 0;
+#ifdef R_REMAPTEST
+        if (cpu == 1 && rr1_drop) { rr1_drop = 0; ((void (*)(void))0xE0060A41)(); }
+#endif
         __sync_synchronize();
         rr1_ans = s;
         __sync_synchronize();
@@ -257,7 +292,18 @@ int romremap_cpu1(uint32_t probe_addr, int *cpu, uint32_t *val, int *calls)
 {
     if (!rmp_on) return -1;
     if (get_cpu_id() != 0) return -2;
-    rr1_cpu = -1; rr1_calls = 0;
+    /* v5.153: one request at a time. Loading the tables again asks from another task than the 4K / HFR switches */
+    for (int i = 0; ; i++)
+    {
+        uint32_t old = cli();
+        int mine = !rr1_busy;
+        if (mine) rr1_busy = 1;
+        sei(old);
+        if (mine) break;
+        if (i >= 200) return -4;
+        msleep(10);
+    }
+    rr1_cpu = -1; rr1_calls = 0; rr1_ours = 0;
     rr1_probe_addr = probe_addr;
     __sync_synchronize();
     uint32_t s = rr1_seq + 1;
@@ -268,15 +314,30 @@ int romremap_cpu1(uint32_t probe_addr, int *cpu, uint32_t *val, int *calls)
     for (int i = 0; i < 100 && rr1_ans != s; i++) msleep(10);
     __sync_synchronize();
     int done = rr1_ans == s;
+    int ours = rr1_ours;
     *cpu = rr1_cpu; *val = rr1_val; *calls = rr1_calls;
+    rr1_busy = 0;
     if (!done) return 0x100 | (st & 0xff);
-    return rmp_on1 ? 0 : -3;
+    return ours ? 0 : -3;
 }
+#ifdef R_REMAPTEST
+int romremap_drop(void)
+{
+    int c, n; uint32_t v;
+    if (!rmp_on) return 0;
+    if (rmp_on1) { rr1_drop = 1; romremap_cpu1(0, &c, &v, &n); rr1_drop = 0; }
+    ((void (*)(void))0xE0060A41)();
+    return 1;
+}
+#endif
 int romremap_on_cpu1(void) { return rmp_on1; }
 
 #else
 int romremap_init(void) { return -1; }
 int romremap_on(void) { return 0; }
+int romremap_lost(void) { return 0; }
+int romremap_again(void) { return 0; }
+int romremap_backs(int cpu) { return 0; }
 const char *romremap_stage(void) { return "no MMU"; }
 uint8_t *romremap_ram(uint32_t rom_addr) { return NULL; }
 void romremap_flush(void *ram, size_t n) { }

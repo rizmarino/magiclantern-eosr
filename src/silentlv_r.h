@@ -9,5 +9,6 @@ enum { SLV_OFF = 0, SLV_NEVER, SLV_3RD, SLV_2ND, SLV_MODES };     /* saved in th
 int slv_set(int mode, int quiet);       /* 0, or a negative step number (then nothing is changed); quiet: no photo job */
 int slv_stats(int *with, int *without, int *late); /* for the freeze log */
 int slv_sync(int quiet);                /* poll: carries out a change that had to wait for the end of a burst */
+int slv_again(void);                    /* romremap_again(), but never while Canon works through a step list of ours; 1 = done */
 
 #endif

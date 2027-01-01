@@ -41,6 +41,9 @@ ML_BOOT_OBJ = boot-d678.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/function_overrides.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/rectest_r.o $(BUILD_DIR)/silenttest_r.o
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/silentlv_r.o   # v5.151 Shoot > Silent burst > No live view
+ifdef R_REMAPTEST
+CFLAGS_PLATFORM += -DR_REMAPTEST   # v5.153 test: Shoot > Test: lose changes, ML/LOGS/REMAP.TXT
+endif
 ifdef R_BURSTLOG
 CFLAGS_PLATFORM += -DR_BURSTLOG
 ML_SRC_EXTRA_OBJS += $(BUILD_DIR)/burstlog_r.o   # v5.151 test: freeze log for full-buffer bursts (lowest heap, stuck step)

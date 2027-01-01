@@ -250,6 +250,21 @@ int slv_sync(int quiet)
     return bad ? -25 : 0;
 }
 
+/* v5.153: Canon has dropped our page tables, so its own step lists are in. Ours come back only between bursts: a burst that
+ * mixed the two would skip live view steps Canon has started, or prepare live view twice */
+int slv_again(void)
+{
+    int done = 0;
+    SLV_LOCK();
+    if (!slv_in || slv_idle())
+    {
+        done = romremap_again();
+        if (done) slv_burst = slv_skip = slv_gap = 0;
+    }
+    SLV_UNLOCK();
+    return done;
+}
+
 /* mode: 0 = Canon's live view, or SLV_NEVER / SLV_3RD / SLV_2ND. 0 = ok. On / off during a burst waits for the end of it
  * (slv_sync is called again from st_fb_task); between two modes it counts from the next gap */
 int slv_set(int mode, int quiet)
